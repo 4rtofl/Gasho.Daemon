@@ -88,6 +88,11 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    // agy's hook answers before anything else is read: nothing may keep it from answering.
+    if args.len() > 0 && args[0] == gasho.agy.HOOK_WORD {
+        gasho.agy.hook_main(args)
+        return 0u8
+    }
     // The daemon's own settings, read by every command; a value set in the shell wins.
     let file = gasho.util.join(state_dir(), "daemon.env")
     try { gasho.envfile.load(file)? } catch {
@@ -111,7 +116,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
     if name == "register" {
         register(args, env_code)?
     } else if name == "run" {
-        return run_daemon()?
+        return run_daemon(args)?
     } else if name == "hooks" {
         if second != "relay" {
             hooks_command(args)?
@@ -163,6 +168,29 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
             .Ok(said) => out_line(said)
             .Err(e) => { fail Failed { message: e.clone() } }
         }
+    } else if name == "antigravity-hooks" {
+        let layout = gasho.install.layout_of()
+        let program = gasho.install.lasting_program(gasho.install.this_install(layout), layout)
+        match try gasho.agy.hooks_command(args, state_dir(), program) {
+            .Ok(lines) => {
+                for line in lines { out_line(line) }
+            }
+            .Err(e) => {
+                if e.message.is_empty() { fail usage_error() }
+                fail Failed { message: e.message.clone() }
+            }
+        }
+    } else if name == "mock-agent" {
+        // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents/).
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        let code = gasho.mock.mock_main(rest)
+        return (if code < 0 { 0 } else if code > 255 { 255 } else { code }).to_u8()
+    } else if name == "acp-relay" {
+        // The relay that keeps `agy acp` or `qwen --acp` running while gasho-daemon starts again.
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return gasho.acp.relay.main(rest)
     } else if name == "attach" {
         if second != "" {
             try { gasho.attach.attach(state_dir(), second)? } catch {
@@ -180,10 +208,6 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
     } else if name == "install" || name == "doctor" || name == "service" || name == "update" {
         return setup_command(args, env_code)? ?? 0u8
     } else {
-        for known in ["antigravity-hooks", "antigravity-hook", "mock-agent"] {
-            // unported: the other commands
-            if name == known { fail Failed { message: "unported: $name" } }
-        }
         fail usage_error()
     }
     0u8
@@ -245,7 +269,7 @@ priv fn relay(url: str) needs { std.sys.Net, std.sys.Unix, std.sys.Stdio, std.sy
     }
 }
 
-priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { Failed } {
+priv fn run_daemon(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { Failed } {
     let layout = gasho.install.layout_of()
     let install = gasho.install.this_install(layout)
     let service = gasho.selfupdate.run_as_service()
@@ -266,6 +290,7 @@ priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.s
             fail Failed { message: e.message.clone() }
         }
     }
+    let hub_server = creds.server.clone()
     let cfg = match try gasho.config.load_config(creds) {
         .Ok(c) => c
         .Err(e) => {
@@ -273,6 +298,27 @@ priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.s
             fail Failed { message: e.message.clone() }
         }
     }
-    // unported: the mock agents (GASHO_MOCK_AGENTS)
-    gasho.daemon.run(move cfg)
+    // The mock agents in place of the real ones, when asked for (mock_agents/).
+    let mocks = if gasho.mock.enabled(gasho.c.env(gasho.mock.ENABLE_ENV), args) {
+        let folder = gasho.mock.sample_folder()
+        let delay = gasho.c.env(gasho.mock.DELAY_ENV)
+        let program = gasho.install.lasting_program(install, layout)
+        match gasho.mock.prepare(mut cfg, program, folder, delay) {
+            .Ok(home) => {
+                let said = "mock agents are on: Claude Code, Codex and Antigravity are mocks in $home; their samples are in $folder"
+                gasho.util.log(said)
+                // The mock Senjus, for the screen tools (mock_agents/senju.blood).
+                gasho.mock.senju_start(home, hub_server)
+            }
+            .Err(e) => {
+                if counted { gasho.selfupdate.record_failure(layout, gasho.daemon.DAEMON_VERSION, e, gasho.time.now_ms()) }
+                fail Failed { message: e.clone() }
+            }
+        }
+    } else {
+        gasho.mock.senju_none()
+    }
+    let code = gasho.daemon.run(move cfg)
+    gasho.mock.senju_stop(move mocks)
+    code
 }

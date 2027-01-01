@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Inputs while a session comes back, and what is read as agy gives it (antigravity/tests.rs).
+namespace gasho.antigravity
+
+// Rust: antigravity::tests::qwen_code_turns_thinking_off_only_when_asked_by_name_and_never_shows_its_default_as_an_effort
+test "Qwen Code turns thinking off only when asked by name" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let offered: Vec<str> = ["none".clone(), "low".clone(), "high".clone(), "xhigh".clone()]
+        let q = qwen().levels.clone()
+        assert level_for(q, "none", offered) == .Some("none".clone())
+        assert level_for(q, "medium", offered) == .Some("low".clone())
+        let two: Vec<str> = ["high".clone(), "xhigh".clone()]
+        assert level_for(q, "low", two) == .Some("high".clone())
+        assert level_for(q, "max", offered) == .Some("xhigh".clone())
+        let three: Vec<str> = ["low".clone(), "high".clone(), "xhigh".clone()]
+        assert level_for(q, "none", three).is_none()
+        assert level_for(antigravity().levels, "none", offered).is_none()
+
+        let config = gasho.json.parse("[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"qwen4\",\"options\":[{\"value\":\"qwen4\",\"name\":\"Qwen4\"}]},{\"id\":\"reasoning_effort\",\"category\":\"thought_level\",\"currentValue\":\"default\",\"options\":[{\"value\":\"none\"},{\"value\":\"default\"},{\"value\":\"low\"},{\"value\":\"high\"}]}]")?
+        let known: Vec<KnownModel> = Vec.new()
+        assert learn(mut known, config, true)
+        let model = known[0].agent_model(q)
+        assert gasho.json.write(gasho.proto.AgentModel.write(model)).contains("\"efforts\":[\"none\",\"low\",\"high\"]")
+        assert model.default_effort.is_none()
+    }
+}
+
+// Rust: antigravity::tests::qwen_code_s_shell_command_is_read_from_the_update_that_gives_its_input_not_from_the_call_it_prepares
+test "Qwen Code's shell command is read from the update that gives its input" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let first = gasho.json.parse("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c1\",\"status\":\"pending\",\"title\":\"Shell\",\"kind\":\"execute\",\"rawInput\":{},\"_meta\":{\"toolName\":\"run_shell_command\",\"phase\":\"preparing\"}}")?
+        let given = gasho.json.parse("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c1\",\"status\":\"in_progress\",\"title\":\"Shell: echo hi (Say hi)\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"echo hi\",\"description\":\"Say hi\"},\"_meta\":{\"toolName\":\"run_shell_command\"}}")?
+        assert preparing(first)
+        assert !preparing(given)
+        assert command_line(first).is_none()
+        assert command_line(given) == .Some("echo hi".clone())
+        let block = match tool_use(given) { .Some(b) => b, .None => gasho.proto.TranscriptBlock.Image }
+        match block {
+            .ToolUse(u) => {
+                assert u.name == "run_shell_command"
+                assert u.summary == .Some("Shell: echo hi (Say hi)".clone())
+                assert u.input.contains("echo hi")
+            }
+            _ => { assert false }
+        }
+        let other = gasho.json.parse("{\"toolCallId\":\"c2\",\"rawInput\":{\"command\":\"x\"},\"_meta\":{\"toolName\":\"web_fetch\"}}")?
+        assert command_line(other).is_none()
+    }
+}
+
+// Rust: antigravity::tests::a_session_of_qwen_code_is_started_with_the_rule_as_an_argument_and_tells_its_agent
+test "a session of Qwen Code is started with the rule as an argument" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.launch()
+        let starts = s.fk.starts()
+        let args = starts[starts.len() - 1].args.clone()
+        let at: u64 = args.len()
+        for i in 0..args.len() {
+            if args[i] == "--append-system-prompt" { at = i }
+        }
+        assert at + 1 < args.len()
+        assert args[at + 1] == "worktree のルール"
+        assert match s.fk.conv(id) { .Some(c) => c.append.is_none(), .None => false }
+        assert s.info(id).agent == .Some(.Qwen)
+        for n in 0..s.fk.count("session/set_config_option") {
+            assert !s.fk.params("session/set_config_option", n).contains("\"configId\":\"mode\"")
+        }
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::levels_versions_and_times_are_read_as_agy_gives_them
+test "levels, versions and times are read as agy gives them" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let l = antigravity().levels.clone()
+        let high: Vec<str> = ["high".clone(), "xhigh".clone()]
+        assert level_for(l, "low", high) == .Some("high".clone())
+        let fast: Vec<str> = ["fast".clone()]
+        assert level_for(l, "low", fast).is_none()
+        let three: Vec<str> = ["low".clone(), "medium".clone(), "high".clone()]
+        let all: Vec<str> = ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()]
+        assert level_for(l, "max", all) == .Some("xhigh".clone())
+        assert level_for(l, "max", three) == .Some("high".clone())
+        assert level_for(l, "xhigh", three) == .Some("high".clone())
+        assert level_for(l, "low", three) == .Some("low".clone())
+        assert level_for(l, "nonsense", three).is_none()
+        assert agy_version_of("1.5.25\n") == .Some("1.5.25".clone())
+        assert agy_version_of("Antigravity CLI 1.2.3") == .Some("1.2.3".clone())
+        assert agy_version_of("oops").is_none()
+        assert ms_of_iso("2026-12-08T02:32:55Z") == .Some(1796697175000)
+        assert ms_of_iso("1970-01-01T00:00:01.5Z") == .Some(1500)
+        assert ms_of_iso("1970-01-01T09:00:00+09:00") == .Some(0)
+    }
+}
+
+// Rust: antigravity::tests::a_listing_given_up_on_still_ends_the_agy_started_for_it is not ported (see status).
+
+// Rust: antigravity::tests::an_input_sent_while_a_session_comes_back_is_sent_once_it_goes_on_with_its_conversation
+test "an input sent while a session comes back is sent once it goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.hibernated()
+        s.fk.hold("session/resume")
+        s.s.wake(id)
+        assert s.until({ x => x.fk.count("session/resume") == 1 })
+        let r = s.send(id, "戻る途中")
+        assert r.queued == .Some(true)
+        assert s.s.waiting_inputs() == 1
+        fk_sleep(100)
+        assert s.fk.count("session/prompt") == 1
+        s.fk.release_held("session/resume")
+        assert s.until({ x => x.fk.count("session/prompt") == 2 })
+        assert s.idle(id)
+        assert s.until({ x => x.joined(id).contains("Assistant:応答：戻る途中") })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_session_woken_is_not_hibernated_again_at_once_nor_while_it_comes_back
+test "a session woken is not hibernated again at once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.hibernated()
+        s.s.inner.with_mutex { mut i =>
+            if i.index_of(id) is .Some(k) {
+                i.sessions[k].info.last_activity_at = .Some(0)
+                i.sessions[k].saved.last_activity_at = 0
+                i.sessions[k].saved.launched_at = 0
+            }
+        }
+        s.fk.hold("session/resume")
+        s.s.wake(id)
+        assert s.until({ x => x.fk.count("session/resume") == 1 })
+        s.s.hibernate_idle(0)
+        assert s.fk.running() == 1
+        s.fk.release_held("session/resume")
+        assert s.until({ x => x.info(id).hibernation.is_none() })
+        s.s.hibernate_idle(60000)
+        assert s.info(id).hibernation.is_none()
+        assert s.fk.running() == 1
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_input_taken_from_the_queue_as_agy_ends_goes_back_to_it_and_leaves_the_session_idle
+test "an input taken from the queue as agy ends goes back to it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let conn: u64 = 0
+        let serial: u64 = 0
+        s.s.inner.with_mutex { mut i =>
+            if i.index_of(id) is .Some(k) {
+                conn = i.sessions[k].conn
+                serial = i.sessions[k].serial
+            }
+        }
+        s.s.close_conn(conn)
+        assert s.until({ x => x.info(id).hibernation.is_some() })
+        assert !s.s.send_prompt(id, serial, conn, fk_said("届かない"), 1)
+        assert s.info(id).status is .Idle
+        assert s.info(id).pending_inputs == .Some(1)
+        assert s.texts(id).is_empty()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_update_does_not_wait_for_an_input_kept_by_a_session_that_cannot_start_and_it_is_sent_once_it_can
+test "an update does not wait for an input kept by a session that cannot start" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.hibernated()
+        s.fk.set({ mut w => w.missing = true })
+        let r = s.send(id, "残る発言")
+        assert r.queued == .Some(true)
+        assert s.until({ x => fk_hibernated(x, id) && x.info(id).resume_error.is_some() })
+        assert s.info(id).pending_inputs == .Some(1)
+        assert s.s.waiting_inputs() == 0
+
+        s.s.detach_all()
+        s.start_again()
+        assert s.until({ x => fk_hibernated(x, id) && x.info(id).resume_error.is_some() })
+        assert s.info(id).pending_inputs == .Some(1)
+        assert s.s.waiting_inputs() == 0
+
+        s.fk.set({ mut w => w.missing = false })
+        s.s.wake(id)
+        assert s.until({ x => x.joined(id).contains("User:残る発言") })
+        assert s.info(id).pending_inputs.is_none()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_page_of_a_negative_size_is_empty
+test "a page of a negative size is empty" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = s.send(id, "最初")
+        assert s.idle(id)
+        let page = s.s.page(id, .None, -1)
+        assert page.entries.is_empty() && page.error.is_none()
+        assert page.total == 2
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_effort_level_gasho_does_not_know_is_refused_before_agy_starts
+test "an effort level Gasho does not know is refused before agy starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let e = match s.launch_with(.None, .Some("ultra".clone()), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        assert e.contains("ultra")
+        assert s.fk.started() == 0
+        s.close()
+    }
+}

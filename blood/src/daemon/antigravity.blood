@@ -2,35 +2,1579 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The sessions of Antigravity, Qwen Code and the mock agents (antigravity.rs).
-// Owned by the task "Antigravity・Qwen・モック": write what is unported here.
+// Antigravity's, Qwen Code's and Codex's-over-codex-acp sessions in the daemon (daemon/antigravity.rs, and the parts of
+// daemon/codex.rs that go over codex-acp): finding the agents, starting a session, opening a past conversation again, and
+// what is asked of a session.
+//
+// The sessions themselves are gasho.antigravity's, linear handles that the daemon's state (plain data) cannot hold:
+// `run` keeps them (Acps) beside the state. What is asked of one of their sessions is put into State.requests (by
+// on_hub, and by `intercept` for what goes through gasho.daemon.sessions.spawn_flow), and `flush` runs each on a thread
+// of its own, as the calls of the agents wait.
 
 namespace gasho.daemon.antigravity
 
-pub struct State {}
+/// How often the repository, branch and worktree of the sessions are read again.
+const AGY_DETAILS_MS: u64 = 15000
+/// How often agy and qwen are looked for again.
+const AGY_DETECT_MS: u64 = 60000
+/// How long a listing of an agent's past conversations may take.
+const HISTORY_WAIT_MS: u64 = 8000
+const MAX_INPUT: u64 = 20000
+const RECORDS_KEPT: u64 = 600
+
+const NOT_INSTALLED: str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。"
+const UNKNOWN: str = "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。"
+const QWEN_NOT_INSTALLED: str = "この working server には Qwen Code（qwen）が入っていません。working server の端末で npm install -g @qwen-code/qwen-code を実行して入れてください。"
+const QWEN_UNKNOWN: str = "Qwen Code の状態を確かめられませんでした。working server の端末で qwen --version を実行して確かめてください。"
+const QWEN_NO_CHAT: str = "Qwen Code のセッションは、チャットとしては起動できません。"
+const QWEN_NO_ORCHESTRATION: str = "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。"
+const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オーケストレーションを使えません。"
+const HANDED_ON: str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。"
+
+/// Which agent's sessions (Codex: those run over codex-acp).
+@derive(std.Eq, std.Copy)
+pub enum Who {
+    Agy
+    Qwen
+    Codex
+}
+
+pub struct State {
+    /// The sessions as last told (the handles have the truth).
+    pub agy: Vec<gasho.proto.SessionInfo>
+    pub qwen: Vec<gasho.proto.SessionInfo>
+    pub codex: Vec<gasho.proto.SessionInfo>
+    pub codex_models: Option<Vec<gasho.proto.AgentModel>>
+    pub agy_models: Option<Vec<gasho.proto.AgentModel>>
+    pub qwen_models: Option<Vec<gasho.proto.AgentModel>>
+    /// The agents as last looked for; None: not installed, or not looked for yet.
+    pub agy_info: Option<gasho.proto.AgentInfo>
+    pub qwen_info: Option<gasho.proto.AgentInfo>
+    /// What waits for the handles (`flush`).
+    pub requests: Vec<Request>
+    /// What else the orchestration goes by of each session (read with the sessions), and the usage limit that its last
+    /// turn stopped at.
+    pub facts: Vec<gasho.codex.sessions.Facts>
+    pub hits: Map<str, gasho.orchestration.Hit>
+    /// The turn each session began last, for its title.
+    pub last_turns: Map<str, gasho.proto.TranscriptTurn>
+    /// The latest entries of each session's conversation, as they were appended (and as loaded): what the main thread
+    /// reads of what was said (sessions_said), as the handles are the threads'.
+    pub records: Map<str, Vec<gasho.proto.TranscriptEntry>>
+    /// What each session waits on as `gasho-daemon session list` tells it (with the questions of those that ask them as
+    /// a permission): a copy of Sessions.asked.
+    pub asked: Map<str, Vec<gasho.proto.PermissionRequestInfo>>
+    pub changed: bool
+    pub models_changed: bool
+    /// The timers that came due, done in `flush`.
+    pub due: Vec<str>
+}
+
+pub enum Request {
+    Hub(gasho.proto.HubToDaemon)
+    Flow(gasho.daemon.sessions.Flow)
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool }
+    Resume { id: str, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
+    /// The sessions of `from` go on with `to` (Codex's over codex-acp, else Antigravity's): its login went away.
+    MoveAccount { from: str, to: Option<str>, codex: bool }
+    Hibernate { after_ms: i64 }
+    /// The account that agy said is not logged in is read again.
+    LoggedOut(Option<str>)
+    /// A session of Codex to start while the setting codex-acp is on (daemon/codex.rs launch_codex).
+    CodexLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, to: gasho.daemon.sessions.ReplyTo }
+    /// session.fork of a session of Codex over codex-acp.
+    CodexFork { id: str, name: Option<str>, chrome: bool, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
+    /// Codex was found: codex-acp's models are read while they are not known, else the app-server's.
+    CodexModels
+    /// `parent` is the session that started the sessions `ids` from now on.
+    Parent { ids: Vec<str>, parent: gasho.proto.SessionParent }
+    /// The models of Antigravity or Qwen Code are asked for (orchestration).
+    ReadModels { who: Who, to: gasho.daemon.sessions.ReplyTo }
+}
 
 pub fn new() -> State {
-    State {}
+    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), facts: Vec.new(), hits: Map.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
 }
 
-/// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
-    .Some(move m)
+priv fn among(list: Vec<gasho.proto.SessionInfo>, id: str) -> bool {
+    for i in list {
+        if i.session_id == id { return true }
+    }
+    false
 }
 
-/// What this part's threads post back to the main loop (gasho.daemon.Event.Antigravity). Add variants here.
-pub enum Event {
-    Nothing
+/// Whether agy or qwen can be used: without one, a conversation is none of theirs.
+pub fn available(s: State) -> bool {
+    let agy = match s.agy_info { .Some(i) => i.status == .Available, .None => false }
+    let qwen = match s.qwen_info { .Some(i) => i.status == .Available, .None => false }
+    agy || qwen
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
-    match move e {
-        .Nothing => {}
+/// Whether the session is one of an agent over ACP: Antigravity's, Qwen Code's, or Codex's over codex-acp.
+pub fn has(s: State, id: str) -> bool {
+    among(s.agy, id) || among(s.qwen, id) || among(s.codex, id)
+}
+
+/// Whose the session is; one not listed is taken as Antigravity's.
+pub fn who_of(s: State, id: str) -> Who {
+    if among(s.qwen, id) { return .Qwen }
+    if among(s.codex, id) { return .Codex }
+    .Agy
+}
+
+/// The sessions of Antigravity, then those of Qwen Code, as they are told.
+pub fn view(s: State, mut out: Vec<gasho.proto.SessionInfo>) {
+    for i in s.agy { out.push(i.clone()) }
+    for i in s.qwen { out.push(i.clone()) }
+    for i in s.codex { out.push(i.clone()) }
+}
+
+pub fn info_of(s: State, id: str) -> Option<gasho.proto.SessionInfo> {
+    for i in s.agy { if i.session_id == id { return .Some(i.clone()) } }
+    for i in s.qwen { if i.session_id == id { return .Some(i.clone()) } }
+    for i in s.codex { if i.session_id == id { return .Some(i.clone()) } }
+    .None
+}
+
+// ---- what they can do -----------------------------------------------------------------------------------------------
+
+priv fn operations(models: Option<Vec<gasho.proto.AgentModel>>, agy: bool) -> Vec<gasho.proto.AgentOperation> {
+    let ops: Vec<gasho.proto.AgentOperation> = Vec.new()
+    let any = match models { .Some(m) => !m.is_empty(), .None => false }
+    if any { ops.push(.Model) }
+    ops.push(.Effort)
+    ops.push(.Files)
+    ops.push(.Skills)
+    ops.push(.Simplify)
+    ops.push(.Plan)
+    ops.push(.Goal)
+    if agy {
+        ops.push(.Orchestration)
+        ops.push(.Chat)
+    }
+    ops
+}
+
+pub fn agy_operations(models: Option<Vec<gasho.proto.AgentModel>>) -> Vec<gasho.proto.AgentOperation> {
+    operations(models, true)
+}
+
+pub fn qwen_operations(models: Option<Vec<gasho.proto.AgentModel>>) -> Vec<gasho.proto.AgentOperation> {
+    operations(models, false)
+}
+
+/// The agents in the capabilities.
+pub fn add_agents(s: State, mut agents: gasho.proto.MachineAgents) {
+    if s.agy_info is .Some(i) {
+        let info = i.clone()
+        info.can_launch = .Some(true)
+        info.operations = .Some(agy_operations(s.agy_models))
+        info.models = s.agy_models.clone()
+        agents.antigravity = .Some(move info)
+    }
+    if s.qwen_info is .Some(i) {
+        let info = i.clone()
+        info.can_launch = .Some(true)
+        info.operations = .Some(qwen_operations(s.qwen_models))
+        info.models = s.qwen_models.clone()
+        agents.qwen = .Some(move info)
     }
 }
 
-/// A timer of this part: one whose name starts with "antigravity." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+// ---- finding the agents ---------------------------------------------------------------------------------------------
+
+priv fn agent_output(bin: str, args: Vec<str>, extra: Vec<str>) -> Result<str, gasho.proc.RunError> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), extra)
+    let o = gasho.proc.Run { timeout_ms: 10000u64, max_buffer: 10485760u64, env: .Some(move env), own_group: true }
+    match try { gasho.proc.run(bin, args, o)? } {
+        .Ok(ran) => .Ok(ran.stdout.clone())
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+/// Antigravity CLI here; none when it is not installed. `agy models` tells its login and asks Google's servers, so it is
+/// run only when `check_login`, when the version changed, or when agy was not found logged in before.
+pub fn detect_antigravity(bin: str, env: Vec<str>, before: Option<gasho.proto.AgentInfo>, check_login: bool) -> Option<gasho.proto.AgentInfo> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let version: Option<str> = match agent_output(bin, ["--version".clone()], env.clone()) {
+        .Ok(out) => gasho.antigravity.agy_version_of(out)
+        .Err(e) => {
+            if e.not_found { return .None }
+            return .Some(gasho.proto.AgentInfo { status: .Unknown })
+        }
+    }
+    if before is .Some(b) {
+        if !check_login && b.status == .Available && b.version == version {
+            return .Some(gasho.proto.AgentInfo { status: .Available, version: version })
+        }
+    }
+    let status: gasho.proto.AgentStatus = match agent_output(bin, ["models".clone()], env.clone()) {
+        .Ok(_) => .Available
+        .Err(e) => if e.code == .Some(1i64) { .LoginRequired } else { .Unknown }
+    }
+    // agy may update itself while it runs agy models: its version is read again.
+    let again: Option<str> = match agent_output(bin, ["--version".clone()], env.clone()) {
+        .Ok(out) => gasho.antigravity.agy_version_of(out)
+        .Err(_) => .None
+    }
+    .Some(gasho.proto.AgentInfo { status: status, version: match again { .Some(v) => .Some(v.clone()), .None => version } })
+}
+
+/// Qwen Code here; none when it is not installed. Whether it has a model is said by a session that starts.
+pub fn detect_qwen(bin: str) -> Option<gasho.proto.AgentInfo> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match agent_output(bin, ["--version".clone()], Vec.new()) {
+        .Ok(out) => .Some(gasho.proto.AgentInfo { status: .Available, version: gasho.antigravity.agy_version_of(out) })
+        .Err(e) => {
+            if e.not_found { return .None }
+            .Some(gasho.proto.AgentInfo { status: .Unknown })
+        }
+    }
+}
+
+// ---- the handles ----------------------------------------------------------------------------------------------------
+
+pub linear struct Acps {
+    agy: gasho.antigravity.Sessions
+    qwen: gasho.antigravity.Sessions
+    codex: gasho.antigravity.Sessions
+}
+
+priv linear struct Forward {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    heard: std.sync.Channel<gasho.antigravity.Happened>
+    who: Who
+}
+
+/// What the sessions tell, passed to the main loop until every sender is gone.
+priv fn forward(move f: Forward) needs { gasho.c.C } {
+    let Forward { post, heard, who } = move f
+    loop {
+        match try heard.recv() {
+            .Ok(h) => {
+                let _ = gasho.rt.send(post, gasho.daemon.Event.Antigravity(Event.Heard { who: who, h: move h }), { move e => gasho.daemon.drop_event(move e) })
+            }
+            .Err(_) => break
+        }
+    }
+    heard.close_drain({ move h => let _ = h })
+    gasho.rt.done(move post)
+}
+
+priv fn forward_lost(move f: Forward) {
+    let Forward { post, heard, who: _ } = move f
+    gasho.rt.done(move post)
+    heard.close_drain({ move h => let _ = h })
+}
+
+priv fn open_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, flavor: gasho.antigravity.Flavor, who: Who) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let env = gasho.terminals.own_clean_env()
+    let state = d.cfg.state_dir.clone()
+    let plugin_dir = gasho.session_args.plugin_dir()
+    let rules: gasho.antigravity.Rules = match who {
+        .Agy => .Antigravity { plugin_dir: plugin_dir }
+        .Qwen => .Qwen { plugin_dir: plugin_dir }
+        .Codex => .Codex { plugin_dir: plugin_dir }
+    }
+    let (file, relay_dir, bin): (str, str, str) = match who {
+        .Agy => ("antigravity-sessions.json".clone(), "antigravity".clone(), d.cfg.agy_bin.clone())
+        .Qwen => ("qwen-sessions.json".clone(), "qwen".clone(), d.cfg.qwen_bin.clone())
+        .Codex => ("codex-acp-sessions.json".clone(), "codex".clone(), d.cfg.codex_acp_bin.clone())
+    }
+    let host = gasho.antigravity.Host {
+        file: gasho.util.join(state, file),
+        version: gasho.daemon.DAEMON_VERSION.clone(),
+        rules: rules,
+        mcp: .Some(gasho.session_args.GashoMcp { program: gasho.terminals.lasting_program(), tools: gasho.mcp.Tools {} }),
+        mcp_tools: tools_now(d),
+        // The screen tools are Claude Code's, Codex's and Antigravity's.
+        screen_keys: who != .Qwen,
+        control_socket: .Some(gasho.control.socket_of(state)),
+        bin: bin,
+        env: env.clone(),
+        account_envs: Map.new(),
+        hook_program: gasho.terminals.lasting_program(),
+        settings_dir: .Some(state.clone()),
+        describing: .Git,
+    }
+    let terminals = gasho.terminals.Terminals.new(state, env.clone(), gasho.terminals.native_host(), true)
+    let launch = gasho.acp.relay.process_launch(gasho.terminals.this_release_program(), env, .Own(terminals))
+    let dir = gasho.util.join(gasho.util.join(state, "acp-relays"), relay_dir)
+    let relays: Vec<gasho.acp.relay.Relays> = Vec.new()
+    relays.push(gasho.acp.relay.Relays.new(dir, move launch))
+    let heard = std.sync.Channel.unbounded<gasho.antigravity.Happened>()
+    let sink = heard.sink()
+    let sessions = gasho.antigravity.Sessions.new(flavor, move host, .Program, move sink, move relays)
+    let f = Forward { post: gasho.rt.post(l), heard: move heard, who: who }
+    let _ = gasho.rt.spawn(mut l, move f, forward, forward_lost)
+    sessions
+}
+
+/// The tools a conversation started now is given.
+priv fn tools_now(d: gasho.daemon.Daemon) -> gasho.mcp.Tools {
+    let all = gasho.mcp.Tools.all()
+    all.screen = gasho.daemon.screen.screen_ready(d)
+    all
+}
+
+/// The environment of each account of Antigravity, as a start of it has it now.
+priv fn give_accounts(d: gasho.daemon.Daemon, a: Acps) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    a.agy.set_account_env(.None, gasho.daemon.accounts.agy_env(d, .None))
+    for id in d.accounts.book.ids(.Antigravity) {
+        a.agy.set_account_env(.Some(id.clone()), gasho.daemon.accounts.agy_env(d, .Some(id.clone())))
+    }
+    // The account's CODEX_HOME, as Codex's app-server is started with.
+    let default_codex = d.accounts.book.default_id(.Codex)
+    a.codex.set_account_env(.None, d.accounts.book.prepare(.Codex, default_codex))
+    for id in d.accounts.book.ids(.Codex) {
+        a.codex.set_account_env(.Some(id.clone()), d.accounts.book.prepare(.Codex, id))
+    }
+    let tools = tools_now(d)
+    a.agy.set_tools(tools)
+    a.qwen.set_tools(tools)
+    a.codex.set_tools(tools)
+}
+
+/// The sessions kept from before are loaded, and the agents are looked for.
+pub fn open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) -> Acps needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let agy = open_one(mut d, mut l, gasho.antigravity.antigravity(), .Agy)
+    let qwen = open_one(mut d, mut l, gasho.antigravity.qwen(), .Qwen)
+    let codex = open_one(mut d, mut l, gasho.codex.acp.flavor(), .Codex)
+    let a = Acps { agy: move agy, qwen: move qwen, codex: move codex }
+    give_accounts(d, a)
+    run_job(mut d, mut l, a, .Load)
+    detect(mut d, mut l, a, false)
+    gasho.rt.after(mut l, "antigravity.details", "", AGY_DETAILS_MS, AGY_DETAILS_MS)
+    gasho.rt.after(mut l, "antigravity.detect", "", AGY_DETECT_MS, AGY_DETECT_MS)
+    a
+}
+
+/// Leaves the agents in relays running, and ends the others.
+pub fn close(move a: Acps) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let Acps { agy, qwen, codex } = move a
+    agy.shutdown()
+    qwen.shutdown()
+    codex.shutdown()
+}
+
+priv fn detect(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, check_login: bool) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let env = gasho.daemon.accounts.agy_env(d, .None)
+    run_job(mut d, mut l, a, .Detect { agy: d.cfg.agy_bin.clone(), qwen: d.cfg.qwen_bin.clone(), env: env, before: d.antigravity.agy_info.clone(), check_login: check_login })
+}
+
+// ---- what is asked --------------------------------------------------------------------------------------------------
+
+/// The messages of the Gasho server that this part answers; the others are given back.
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+    let mine = match m {
+        .TranscriptGet(q) => has(d.antigravity, q.session_id)
+        .SessionSkills(q) => has(d.antigravity, q.session_id)
+        .SessionInterrupt(q) => has(d.antigravity, q.session_id)
+        .SessionStopTask(q) => has(d.antigravity, q.session_id)
+        .SessionWake(q) => has(d.antigravity, q.session_id)
+        .PermissionAnswer(q) => has(d.antigravity, q.session_id)
+        .SessionCancelInput(q) => has(d.antigravity, q.session_id)
+        _ => false
+    }
+    if mine {
+        d.antigravity.requests.push(Request.Hub(move m))
+        return .None
+    }
+    .Some(move m)
+}
+
+/// A launch of one of these agents, or what a flow would do to one of their sessions: taken from the flows of Claude
+/// Code's sessions. Gives back the rest.
+pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Flow) -> Option<gasho.daemon.sessions.Flow> needs { std.sys.Fs } {
+    let mine = match flow {
+        .Launch { r, to: _ } => match r.agent {
+            .Some(.Antigravity) => !r.chrome
+            .Some(.Qwen) => !r.chrome
+            _ => false
+        }
+        .Input { r, to: _ } => has(d.antigravity, r.session_id)
+        .Rename { r, to: _ } => has(d.antigravity, r.session_id)
+        .Remove { id, to: _ } => has(d.antigravity, id)
+        .Asleep(f) => match f {
+            .Interrupt { id, to: _ } => has(d.antigravity, id)
+            .StopTasks { id, task_id: _, to: _ } => has(d.antigravity, id)
+            .Fork { id, name: _, chrome: _, account: _, to: _ } => has(d.antigravity, id)
+            // A conversation Claude Code has no transcript for may be theirs, or Codex's.
+            .Resume { id, account: _, open, to: _ } => !open && others_available(d) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
+            .HibernateIdle { after_ms } => {
+                d.antigravity.requests.push(Request.Hibernate { after_ms: after_ms })
+                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Hibernate { after_ms: after_ms })
+                false
+            }
+            _ => false
+        }
+        _ => false
+    }
+    if !mine { return .Some(move flow) }
+    match move flow {
+        .Asleep(.Resume { id, account, open: _, to }) => d.antigravity.requests.push(Request.Resume { id: id, account: account, to: move to })
+        other => d.antigravity.requests.push(Request.Flow(move other))
+    }
+    .None
+}
+
+/// session.resume of a session of these agents (`resume_asked` found it in this part's).
+pub fn resume(mut d: gasho.daemon.Daemon, session_id: str, move account: Option<str>, move to: gasho.daemon.sessions.ReplyTo) {
+    d.antigravity.requests.push(Request.Resume { id: session_id.clone(), account: move account, to: move to })
+}
+
+/// session.fork of a session of Codex over codex-acp.
+pub fn fork_codex(mut d: gasho.daemon.Daemon, session_id: str, move name: Option<str>, chrome: bool, move account: Option<str>, move to: gasho.daemon.sessions.ReplyTo) {
+    d.antigravity.requests.push(Request.CodexFork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to })
+}
+
+/// Whether the session is one of Codex's over codex-acp.
+pub fn over_codex_acp(s: State, id: str) -> bool {
+    among(s.codex, id)
+}
+
+/// Runs what waits for the handles, and reads the sessions again when they changed.
+pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let due: Vec<str> = Vec.new()
+    while d.antigravity.due.try_pop() is .Some(n) { due.push(move n) }
+    for name in due {
+        if name == "antigravity.details" { run_job(mut d, mut l, a, .Details) }
+        if name == "antigravity.detect" { detect(mut d, mut l, a, false) }
+    }
+    if !d.antigravity.requests.is_empty() { give_accounts(d, a) }
+    // Oldest first.
+    let asked: Vec<Request> = Vec.new()
+    while d.antigravity.requests.try_pop() is .Some(r) { asked.push(move r) }
+    while asked.try_pop() is .Some(r) { request(mut d, mut l, a, move r) }
+    if d.antigravity.changed {
+        d.antigravity.changed = false
+        d.antigravity.agy = a.agy.sessions()
+        d.antigravity.qwen = a.qwen.sessions()
+        d.antigravity.codex = a.codex.sessions()
+        fill_records(mut d, a)
+        fill_asked(mut d, a)
+        fill_facts(mut d, a)
+        gasho.daemon.sessions.emit_sessions(mut d)
+    }
+    if d.antigravity.models_changed {
+        d.antigravity.models_changed = false
+        d.antigravity.agy_models = a.agy.models()
+        d.antigravity.qwen_models = a.qwen.models()
+        d.antigravity.codex_models = a.codex.models()
+        gasho.daemon.sessions.emit_capabilities(mut d)
+    }
+}
+
+priv fn fill_facts(mut d: gasho.daemon.Daemon, a: Acps) needs { std.sys.Clock } {
+    let facts: Vec<gasho.codex.sessions.Facts> = Vec.new()
+    let hits: Map<str, gasho.orchestration.Hit> = Map.new()
+    for i in d.antigravity.agy { facts.push(facts_from(d, a.agy, i, mut hits)) }
+    for i in d.antigravity.qwen { facts.push(facts_from(d, a.qwen, i, mut hits)) }
+    for i in d.antigravity.codex { facts.push(facts_from(d, a.codex, i, mut hits)) }
+    d.antigravity.facts = move facts
+    d.antigravity.hits = move hits
+}
+
+priv fn facts_from(d: gasho.daemon.Daemon, s: gasho.antigravity.Sessions, i: gasho.proto.SessionInfo, mut hits: Map<str, gasho.orchestration.Hit>) -> gasho.codex.sessions.Facts needs { std.sys.Clock } {
+    let id = i.session_id.clone()
+    let spent = false
+    if s.stopped_at_limit(id) is .Some(h) {
+        spent = true
+        let _ = hits.put(id.clone(), h.clone())
+    }
+    let account: str = match i.account { .Some(x) => x.clone(), .None => d.accounts.book.default_id(if i.agent == .Some(.Codex) { .Codex } else { .Antigravity }) }
+    gasho.codex.sessions.Facts { id: id.clone(), orchestration: s.orchestration(id), chat: i.profile == .Some(gasho.proto.SessionProfile.Chat), cwd: i.cwd.clone(), access: s.access(id), subtask: s.subtask(id), spent: spent, tables: s.has_tables(id), g2rusl: s.has_g2rusl(id), no_screen: s.has_no_screen(id), account: account }
+}
+
+/// The usage limit that the last turn of the session `id` stopped at.
+pub fn hit_of(s: State, id: str) -> Option<gasho.orchestration.Hit> {
+    match s.hits.lookup(id) { .Some(h) => .Some(h.clone()), .None => .None }
+}
+
+priv fn fill_asked(mut d: gasho.daemon.Daemon, a: Acps) {
+    let asked: Map<str, Vec<gasho.proto.PermissionRequestInfo>> = Map.new()
+    for s in d.antigravity.agy { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.agy.asked(s.session_id)) } }
+    for s in d.antigravity.qwen { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.qwen.asked(s.session_id)) } }
+    for s in d.antigravity.codex { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.codex.asked(s.session_id)) } }
+    d.antigravity.asked = move asked
+}
+
+/// The records of the sessions that none were appended to yet (those loaded from before).
+priv fn fill_records(mut d: gasho.daemon.Daemon, a: Acps) needs { std.mem.Arena } {
+    for i in d.antigravity.agy { fill_record(mut d, a.agy, i.session_id) }
+    for i in d.antigravity.qwen { fill_record(mut d, a.qwen, i.session_id) }
+    for i in d.antigravity.codex { fill_record(mut d, a.codex, i.session_id) }
+}
+
+priv fn fill_record(mut d: gasho.daemon.Daemon, s: gasho.antigravity.Sessions, id: str) needs { std.mem.Arena } {
+    if d.antigravity.records.lookup(id).is_some() { return }
+    let p = s.page(id, .None, RECORDS_KEPT.to_i64())
+    if p.entries.is_empty() { return }
+    let _ = d.antigravity.records.put(id.clone(), p.entries.clone())
+}
+
+priv fn success(session_id: Option<str>) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: true, session_id: session_id.clone() }
+}
+
+priv fn failure(e: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: false, error: .Some(e.clone()) }
+}
+
+priv fn hub_reply(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) {
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
+}
+
+priv fn reply_to(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move to: gasho.daemon.sessions.ReplyTo, move result: gasho.proto.CommandResult) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
+    gasho.daemon.sessions.answer_request(mut d, mut l, move to, move result)
+}
+
+priv fn name_of(d: gasho.daemon.Daemon, id: str) -> str {
+    match who_of(d.antigravity, id) {
+        .Agy => "Antigravity".clone()
+        .Qwen => "Qwen Code".clone()
+        .Codex => "Codex".clone()
+    }
+}
+
+/// A handle of the sessions of `who`, to release.
+priv fn handle_of(a: Acps, who: Who) -> gasho.antigravity.Sessions {
+    match who {
+        .Agy => a.agy.share()
+        .Qwen => a.qwen.share()
+        .Codex => a.codex.share()
+    }
+}
+
+priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move r: Request) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move r {
+        .Hub(m) => hub(mut d, mut l, a, move m)
+        .Flow(f) => flow(mut d, mut l, a, move f)
+        .History { request_id, conversations, folder, subfolders } => {
+            let agy = match d.antigravity.agy_info { .Some(i) => i.status == .Available, .None => false }
+            let qwen = match d.antigravity.qwen_info { .Some(i) => i.status == .Available, .None => false }
+            let codex: Option<CodexAsk> = codex_ask(d)
+            run_job(mut d, mut l, a, .History { request_id: request_id, conversations: conversations, folder: folder, subfolders: subfolders, agy: agy, qwen: qwen, codex: move codex })
+        }
+        .Resume { id, account, to } => resume_one(mut d, mut l, a, id, move account, move to)
+        .Hibernate { after_ms } => run_job(mut d, mut l, a, .Hibernate { after_ms: after_ms })
+        .Parent { ids, parent } => run_job(mut d, mut l, a, .Parent { ids: move ids, parent: parent })
+        .ReadModels { who, to } => run_job(mut d, mut l, a, .ReadModels { who: who, folder: gasho.util.join(d.cfg.state_dir, gasho.accounts.CATALOG_DIR), to: move to })
+        .MoveAccount { from, to, codex } => run_job(mut d, mut l, a, .MoveAccount { from: from, to: to, who: if codex { .Codex } else { .Agy } })
+        .LoggedOut(account) => {
+            let id = gasho.daemon.accounts.agy_account(d, account)
+            if id != gasho.daemon.accounts.agy_account(d, .None) {
+                d.hub.notes.push("Antigravity's account $id is not logged in")
+                gasho.daemon.accounts.refresh_all(mut d, mut l)
+                return
+            }
+            logged_out(mut d, false)
+        }
+        .CodexLaunch { a: launch, dir, chat, to } => {
+            let bin: str = d.cfg.codex_acp_bin.clone()
+            run_job(mut d, mut l, a, .CodexLaunch { a: move launch, dir: dir, chat: chat, bin: bin, to: move to })
+        }
+        .CodexFork { id, name, chrome, account, to } => {
+            if chrome {
+                reply_to(mut d, mut l, move to, failure("Codex のセッションは、Claude in Chrome つきではフォークできません。"))
+                return
+            }
+            let picked = match gasho.daemon.accounts.account_to_start(d, .Some(.Codex), account, a.codex.account_of(id)) {
+                .Ok(p) => p.clone()
+                .Err(e) => {
+                    reply_to(mut d, mut l, move to, failure(e))
+                    return
+                }
+            }
+            let source = info_of(d.antigravity, id)
+            run_job(mut d, mut l, a, .Fork { id: id, name: move name, account: picked, source: move source, to: move to })
+        }
+        .CodexModels => {
+            let on = gasho.settings.read(d.cfg.state_dir).codex_acp
+            let home = gasho.c.env("HOME") ?? "".clone()
+            let account = d.accounts.book.default_id(.Codex)
+            let bin: str = d.cfg.codex_acp_bin.clone()
+            run_job(mut d, mut l, a, .CodexModels { on: on, bin: bin, home: home, account: account })
+        }
+    }
+}
+
+/// Whether an agent other than Claude Code could have a conversation: Codex, Antigravity or Qwen Code is usable.
+priv fn others_available(d: gasho.daemon.Daemon) -> bool {
+    usable(d.antigravity.agy_info) || usable(d.antigravity.qwen_info) || usable(d.codex.info)
+}
+
+priv fn usable(info: Option<gasho.proto.AgentInfo>) -> bool {
+    match info { .Some(i) => i.status == .Available, .None => false }
+}
+
+/// Codex's past conversations are asked of codex-acp while its sessions start over it: with what it takes. None while
+/// Codex cannot be used.
+priv fn codex_ask(d: gasho.daemon.Daemon) -> Option<CodexAsk> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let available = match d.codex.info { .Some(i) => i.status == .Available, .None => false }
+    if !available { return .None }
+    let open: Set<str> = Set.new()
+    for i in d.codex.infos { let _ = open.insert(i.session_id.clone()) }
+    .Some(CodexAsk { acp: gasho.settings.read(d.cfg.state_dir).codex_acp, bin: d.cfg.codex_acp_bin.clone(), account: d.accounts.book.default_id(.Codex), open: move open })
+}
+
+/// asleep.rs resume, for what is this part's or Codex's: a session of these wakes; a conversation Claude Code has no
+/// transcript for is looked for among Antigravity's and Qwen Code's, then Codex's.
+priv fn resume_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, id: str, move account: Option<str>, move to: gasho.daemon.sessions.ReplyTo) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if has(d.antigravity, id) {
+        let who = who_of(d.antigravity, id)
+        if who != .Qwen {
+            let agent: gasho.proto.AgentKind = if who == .Codex { .Codex } else { .Antigravity }
+            let picked = match gasho.daemon.accounts.account_to_start(d, .Some(agent), account.clone(), .None) {
+                .Ok(p) => p.clone()
+                .Err(e) => {
+                    reply_to(mut d, mut l, move to, failure(e))
+                    return
+                }
+            }
+            if who == .Agy && account.is_some() {
+                if a.agy.set_account(id, .Some(picked)) is .Err(e) {
+                    reply_to(mut d, mut l, move to, failure(e))
+                    return
+                }
+            }
+        }
+        run_job(mut d, mut l, a, .WakeFor { id: id.clone(), who: who, to: move to })
+        return
+    }
+    // Asked for with an account, Codex's thread opens with it.
+    let codex_account: Option<str> = match account {
+        .Some(_) => match gasho.daemon.accounts.account_to_start(d, .Some(.Codex), account.clone(), .None) {
+            .Ok(p) => .Some(p.clone())
+            .Err(e) => {
+                reply_to(mut d, mut l, move to, failure(e))
+                return
+            }
+        }
+        .None => .None
+    }
+    let agy = match d.antigravity.agy_info { .Some(i) => i.status == .Available, .None => false }
+    let qwen = match d.antigravity.qwen_info { .Some(i) => i.status == .Available, .None => false }
+    let agy_account = gasho.daemon.accounts.agy_account(d, account)
+    let chats: str = gasho.util.join(d.cfg.state_dir, "chat-folders.json")
+    let codex: Option<CodexAsk> = codex_ask(d)
+    run_job(mut d, mut l, a, .Reopen { id: id.clone(), account: agy_account, chats: chats, agy: agy, qwen: qwen, codex: move codex, codex_account: move codex_account, to: move to })
+}
+
+/// The agent said it is not logged in, or has no model (-32000): told at once, without asking it again.
+priv fn logged_out(mut d: gasho.daemon.Daemon, qwen: bool) {
+    let was: Option<gasho.proto.AgentInfo> = if qwen { d.antigravity.qwen_info.clone() } else { d.antigravity.agy_info.clone() }
+    match was {
+        .Some(i) => {
+            if i.status == .LoginRequired { return }
+            let now = i.clone()
+            now.status = .LoginRequired
+            if qwen { d.antigravity.qwen_info = .Some(now) } else { d.antigravity.agy_info = .Some(now) }
+        }
+        .None => { return }
+    }
+    let name = if qwen { "Qwen Code" } else { "Antigravity CLI" }
+    d.hub.notes.push("$name is not logged in, or has no model")
+    gasho.daemon.sessions.emit_capabilities(mut d)
+}
+
+priv fn hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move m: gasho.proto.HubToDaemon) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move m {
+        .TranscriptGet(q) => {
+            let who = who_of(d.antigravity, q.session_id)
+            run_job(mut d, mut l, a, .Page { who: who, q: move q })
+        }
+        .SessionSkills(q) => {
+            let s = handle_of(a, who_of(d.antigravity, q.session_id))
+            let r = s.skills(q.session_id)
+            s.release()
+            hub_reply(mut d, q.request_id, move r)
+        }
+        .SessionInterrupt(q) => {
+            let who = who_of(d.antigravity, q.session_id)
+            run_job(mut d, mut l, a, .Interrupt { id: q.session_id.clone(), who: who, to: .Hub(q.request_id.clone()) })
+        }
+        .SessionStopTask(q) => {
+            let name = name_of(d, q.session_id)
+            hub_reply(mut d, q.request_id, failure("$name のセッションには、バックグラウンドの作業の一覧がありません。"))
+        }
+        .SessionWake(q) => {
+            let who = who_of(d.antigravity, q.session_id)
+            run_job(mut d, mut l, a, .WakeFor { id: q.session_id.clone(), who: who, to: .Hub(q.request_id.clone()) })
+        }
+        .SessionCancelInput(q) => {
+            let who = who_of(d.antigravity, q.session_id)
+            run_job(mut d, mut l, a, .CancelInput { id: q.session_id.clone(), input: q.input_id.clone(), who: who, to: .Hub(q.request_id.clone()) })
+        }
+        .PermissionAnswer(q) => {
+            // Not once it is told: what it says to that may come first.
+            let at = gasho.time.now_ms()
+            let s = handle_of(a, who_of(d.antigravity, q.session_id))
+            let failed = s.answer(q.session_id, q.permission_id, q.decision, q.answers.clone())
+            s.release()
+            if failed.is_none() && q.decision == .Deny { gasho.daemon.sessions.reroutes_refused(mut d, q.session_id, at) }
+            let r = match move failed {
+                .Some(e) => failure(e)
+                .None => success(.None)
+            }
+            hub_reply(mut d, q.request_id, move r)
+        }
+        other => { let _ = other }
+    }
+}
+
+priv fn flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move f: gasho.daemon.sessions.Flow) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move f {
+        .Launch { r, to } => launch(mut d, mut l, a, move r, move to)
+        .Input { r, to } => input(mut d, mut l, a, move r, move to)
+        .Rename { r, to } => {
+            match gasho.managed.session_name(r.name) {
+                .Ok(name) => {
+                    let who = who_of(d.antigravity, r.session_id)
+                    run_job(mut d, mut l, a, .Rename { id: r.session_id.clone(), name: name.clone(), who: who, to: move to })
+                }
+                .Err(e) => reply_to(mut d, mut l, move to, failure(e))
+            }
+        }
+        .Remove { id, to } => {
+            let who = who_of(d.antigravity, id)
+            d.hub.notes.push("removing ${name_of(d, id)}'s session $id; its conversation stays with the agent")
+            let attachments = gasho.util.join(d.cfg.attachments_dir, id)
+            run_job(mut d, mut l, a, .Remove { id: id, who: who, attachments: attachments, to: move to })
+        }
+        .Asleep(f) => {
+            match move f {
+                .Interrupt { id, to } => {
+                    let who = who_of(d.antigravity, id)
+                    run_job(mut d, mut l, a, .Interrupt { id: id, who: who, to: move to })
+                }
+                .StopTasks { id, task_id: _, to } => {
+                    let name = name_of(d, id)
+                    reply_to(mut d, mut l, move to, failure("$name のセッションには、バックグラウンドの作業の一覧がありません。"))
+                }
+                .Fork { id, name: _, chrome: _, account: _, to } => {
+                    let name = name_of(d, id)
+                    reply_to(mut d, mut l, move to, failure("$name のセッションは、フォークできません。"))
+                }
+                other => { let _ = other }
+            }
+        }
+        other => { let _ = other }
+    }
+}
+
+// ---- launching ------------------------------------------------------------------------------------------------------
+
+priv fn folder_exists(dir: str) -> bool needs { std.sys.Fs } { gasho.fsx.is_dir(dir) }
+
+priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move r: gasho.daemon.sessions.LaunchRequest, move to: gasho.daemon.sessions.ReplyTo) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if r.profile is .Some(.Unrecognized) {
+        reply_to(mut d, mut l, move to, failure("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。"))
+        return
+    }
+    let qwen = r.agent is .Some(.Qwen)
+    let options = r.options.clone()
+    // The tables and interactive cards of the session that launched it.
+    if r.launched_by is .Some(by) {
+        if d.sessions.managed.find(by) is .Some(k) {
+            options.tables = options.tables || d.sessions.managed.list[k].tables
+            options.g2rusl = options.g2rusl || d.sessions.managed.list[k].g2rusl
+        }
+        options.tables = options.tables || a.agy.has_tables(by) || a.qwen.has_tables(by)
+        options.g2rusl = options.g2rusl || a.agy.has_g2rusl(by) || a.qwen.has_g2rusl(by)
+    }
+    let account = match gasho.daemon.accounts.account_to_start(d, r.agent.clone(), r.account.clone(), .None) {
+        .Ok(x) => x.clone()
+        .Err(e) => {
+            reply_to(mut d, mut l, move to, failure(e))
+            return
+        }
+    }
+    let chat = (r.profile is .Some(.Chat)) || match d.sessions.launch.chat_folders {
+        .Some(c) => c.contains(gasho.util.resolve(r.cwd))
+        .None => false
+    }
+    if options.orchestration && (chat || qwen) {
+        reply_to(mut d, mut l, move to, failure(if chat { CHAT_NO_ORCHESTRATION } else { QWEN_NO_ORCHESTRATION }))
+        return
+    }
+    let dir = gasho.util.resolve(r.cwd)
+    if !folder_exists(dir) {
+        reply_to(mut d, mut l, move to, failure("フォルダーがありません：$dir"))
+        return
+    }
+    let name: Option<str> = match r.name {
+        .Some(n) => if gasho.js.trim(n).is_empty() {
+            .None
+        } else {
+            match gasho.managed.session_name(n) {
+                .Ok(x) => .Some(x.clone())
+                .Err(e) => {
+                    reply_to(mut d, mut l, move to, failure(e))
+                    return
+                }
+            }
+        }
+        .None => .None
+    }
+    if qwen && chat {
+        reply_to(mut d, mut l, move to, failure(QWEN_NO_CHAT))
+        return
+    }
+    let parent: Option<gasho.proto.SessionParent> = match r.launched_by {
+        .Some(by) => match info_of(d.antigravity, by) {
+            .Some(i) => .Some(gasho.proto.SessionParent { session_id: by.clone(), cwd: i.cwd.clone() })
+            .None => gasho.daemon.sessions.parent_at(mut d, by)
+        }
+        .None => .None
+    }
+    let default_account = gasho.daemon.accounts.agy_account(d, .None)
+    let picked = gasho.daemon.accounts.agy_account(d, .Some(account.clone()))
+    let l1 = LaunchJob {
+        qwen: qwen,
+        dir: dir,
+        name: name,
+        effort: r.effort.clone(),
+        model: r.model.clone(),
+        defaults: gasho.daemon.sessions.agent_default(d, if qwen { .Qwen } else { .Antigravity }),
+        parent: parent,
+        chat: chat,
+        options: options,
+        account: if qwen || r.account.is_none() && picked == default_account && !d.accounts.book.has(.Antigravity, picked) { .None } else { .Some(picked.clone()) },
+        other_account: !qwen && picked != default_account,
+        known: if qwen { d.antigravity.qwen_info.clone() } else { d.antigravity.agy_info.clone() },
+        agy_bin: d.cfg.agy_bin.clone(),
+        qwen_bin: d.cfg.qwen_bin.clone(),
+        env: gasho.daemon.accounts.agy_env(d, .None),
+        hooks_file: d.cfg.agy_hooks_file.clone(),
+        state_dir: d.cfg.state_dir.clone(),
+        to: move to,
+    }
+    run_job(mut d, mut l, a, .Launch(move l1))
+}
+
+pub struct LaunchJob {
+    pub qwen: bool
+    pub dir: str
+    pub name: Option<str>
+    pub effort: Option<str>
+    pub model: Option<str>
+    pub defaults: Option<gasho.proto.AgentDefault>
+    pub parent: Option<gasho.proto.SessionParent>
+    pub chat: bool
+    pub options: gasho.managed.StartOptions
+    /// The account of Antigravity to start with, kept with the session.
+    pub account: Option<str>
+    pub other_account: bool
+    pub known: Option<gasho.proto.AgentInfo>
+    pub agy_bin: str
+    pub qwen_bin: str
+    pub env: Vec<str>
+    pub hooks_file: str
+    pub state_dir: str
+    pub to: gasho.daemon.sessions.ReplyTo
+}
+
+// ---- inputs ---------------------------------------------------------------------------------------------------------
+
+/// The type of an image the agent can see (PNG, JPEG, GIF or WebP), by its first bytes.
+priv fn image_type(file: str) -> Option<str> needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(file)
+    let b = match read { .Some(x) => x.clone(), .None => { return .None } }
+    if starts(b, [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8], 0) { return .Some("image/png".clone()) }
+    if starts(b, [255u8, 216u8, 255u8], 0) { return .Some("image/jpeg".clone()) }
+    if starts(b, [71u8, 73u8, 70u8, 56u8, 55u8, 97u8], 0) || starts(b, [71u8, 73u8, 70u8, 56u8, 57u8, 97u8], 0) { return .Some("image/gif".clone()) }
+    if starts(b, [82u8, 73u8, 70u8, 70u8], 0) && starts(b, [87u8, 69u8, 66u8, 80u8], 8) { return .Some("image/webp".clone()) }
+    .None
+}
+
+priv fn starts(head: Vec<u8>, want: Vec<u8>, at: u64) -> bool {
+    if head.len() < at + want.len() { return false }
+    for i in 0..want.len() {
+        if head[at + i] != want[i] { return false }
+    }
+    true
+}
+
+/// The result with the switches left out said (launch.rs's without).
+pub fn without_left(move r: gasho.proto.CommandResult, left: Vec<(gasho.proto.SwitchField, str)>) -> gasho.proto.CommandResult {
+    let out = move r
+    if left.is_empty() { return out }
+    let fields: Vec<gasho.proto.SwitchField> = match out.unapplied { .Some(u) => u.clone(), .None => Vec.new() }
+    let why: Vec<str> = Vec.new()
+    if out.warning is .Some(w) { why.push(w.clone()) }
+    for l in left {
+        fields.push(l.0.clone())
+        why.push(l.1.clone())
+    }
+    out.unapplied = .Some(fields)
+    out.warning = .Some(std.text.join(why, "\n"))
+    out
+}
+
+priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move r: gasho.daemon.sessions.SentInput, move to: gasho.daemon.sessions.ReplyTo) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let id = r.session_id.clone()
+    let screen = match r.from { .Screen => true, _ => false }
+    // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+    if !screen && gasho.daemon.orchestration.handed_to(d, id).is_some() {
+        reply_to(mut d, mut l, move to, failure(HANDED_ON))
+        return
+    }
+    let switches = r.switches.clone()
+    let left: Vec<(gasho.proto.SwitchField, str)> = Vec.new()
+    if switches.goal {
+        if gasho.daemon.sessions.no_goal(gasho.js.trim(r.text)) is .Some(why) {
+            switches.goal = false
+            left.push((gasho.proto.SwitchField.Goal, why.clone()))
+        }
+    }
+    if switches.orchestration == .Some(true) {
+        if gasho.daemon.orchestration.orchestration_refused(mut d, id) is .Some(why) {
+            switches.orchestration = .None
+            left.push((gasho.proto.SwitchField.Orchestration, gasho.orchestration.not_given(why)))
+        }
+    }
+    let body = gasho.js.trim(r.text)
+    let files = r.files.clone()
+    if body.is_empty() && files.is_empty() {
+        reply_to(mut d, mut l, move to, failure("入力が空です。"))
+        return
+    }
+    if gasho.js.utf16_len(body) > MAX_INPUT {
+        reply_to(mut d, mut l, move to, failure(gasho.managed.TOO_LONG))
+        return
+    }
+    let who = who_of(d.antigravity, id)
+    let codex = who == .Codex
+    // A text after "!" runs in the shell only when typed in Gasho's screen, as for Codex's app-server; agy and qwen ask
+    // before every command and run none.
+    let shell = screen && codex
+    let problem: Option<str> = if shell { gasho.managed.shell_input_problem(body, files.len()) } else { .None }
+    if problem is .Some(refused) {
+        reply_to(mut d, mut l, move to, failure(refused))
+        return
+    }
+    let unapplied: Vec<gasho.proto.SwitchField> = Vec.new()
+    // Codex's effort levels are its own (agentEffort): Claude Code's is not taken, as over its app-server.
+    if codex && switches.effort.is_some() { unapplied.push(gasho.proto.SwitchField.Effort) }
+    if switches.model.is_some() { unapplied.push(gasho.proto.SwitchField.Model) }
+    if switches.ultracode.is_some() { unapplied.push(gasho.proto.SwitchField.Ultracode) }
+    if switches.fast.is_some() { unapplied.push(gasho.proto.SwitchField.Fast) }
+    // codex-acp has no /goal.
+    let goal = switches.goal && !codex
+    if switches.goal && !goal {
+        left.push((gasho.proto.SwitchField.Goal, "この Codex（codex-acp）はゴールを使えないため、メッセージとして送りました。".clone()))
+    }
+    let input = gasho.antigravity.AgyInput.of_text(if goal { "/goal $body" } else { body.clone() })
+    input.id = if r.request_id.is_empty() { .None } else { .Some(r.request_id.clone()) }
+    input.shell = shell
+    input.simplify = switches.simplify
+    if !files.is_empty() {
+        let paths = match gasho.daemon.sessions.save_attachments_in(d.cfg.attachments_dir, id, files) {
+            .Ok(p) => p.clone()
+            .Err(e) => {
+                reply_to(mut d, mut l, move to, failure(e))
+                return
+            }
+        }
+        let chat = match info_of(d.antigravity, id) { .Some(i) => i.profile.is_some(), .None => false }
+        if chat {
+            let other = false
+            for p in paths { if image_type(p).is_none() { other = true } }
+            if other {
+                for p in paths { let _ = try std.sys.Fs.remove(p) }
+                reply_to(mut d, mut l, move to, failure(gasho.sessions.chat.AGY_IMAGES_ONLY))
+                return
+            }
+        }
+        for p in paths {
+            match image_type(p) {
+                .Some(mime) => {
+                    let bytes: Vec<u8> = match try std.sys.Fs.read(p) {
+                        .Ok(b) => b
+                        .Err(e) => {
+                            reply_to(mut d, mut l, move to, failure("$e"))
+                            return
+                        }
+                    }
+                    input.images.push(gasho.antigravity.AgyImage { mime_type: mime.clone(), path: p.clone(), data: std.enc.base64_str(bytes, .Standard) })
+                }
+                .None => input.files.push(p.clone())
+            }
+        }
+    }
+    // An effort level this version does not know is left, and said to be.
+    let effort: Option<str> = match switches.effort {
+        .Some(e) => {
+            if codex {
+                .None
+            } else if e == "<unrecognized>" || e.is_empty() {
+                unapplied.push(gasho.proto.SwitchField.Effort)
+                .None
+            } else {
+                .Some(e.clone())
+            }
+        }
+        .None => .None
+    }
+    let switch = gasho.antigravity.AgySwitch { model: switches.agent_model.clone(), agent_effort: switches.agent_effort.clone(), effort: effort, plan: switches.plan, orchestration: switches.orchestration }
+    run_job(mut d, mut l, a, .Input { id: id, who: who, input: move input, switch: move switch, unapplied: move unapplied, left: move left, to: move to })
+}
+
+// ---- what runs on a thread ------------------------------------------------------------------------------------------
+
+enum Work {
+    Load
+    Details
+    Detect { agy: str, qwen: str, env: Vec<str>, before: Option<gasho.proto.AgentInfo>, check_login: bool }
+    Launch(LaunchJob)
+    CodexLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, bin: str, to: gasho.daemon.sessions.ReplyTo }
+    CodexModels { on: bool, bin: str, home: str, account: str }
+    Fork { id: str, name: Option<str>, account: str, source: Option<gasho.proto.SessionInfo>, to: gasho.daemon.sessions.ReplyTo }
+    Input { id: str, who: Who, input: gasho.antigravity.AgyInput, switch: gasho.antigravity.AgySwitch, unapplied: Vec<gasho.proto.SwitchField>, left: Vec<(gasho.proto.SwitchField, str)>, to: gasho.daemon.sessions.ReplyTo }
+    Page { who: Who, q: gasho.proto.HubToDaemonTranscriptGet }
+    Interrupt { id: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
+    Parent { ids: Vec<str>, parent: gasho.proto.SessionParent }
+    ReadModels { who: Who, folder: str, to: gasho.daemon.sessions.ReplyTo }
+    MoveAccount { from: str, to: Option<str>, who: Who }
+    Rename { id: str, name: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
+    Remove { id: str, who: Who, attachments: str, to: gasho.daemon.sessions.ReplyTo }
+    CancelInput { id: str, input: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
+    WakeFor { id: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
+    Reopen { id: str, account: str, chats: str, agy: bool, qwen: bool, codex: Option<CodexAsk>, codex_account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool, agy: bool, qwen: bool, codex: Option<CodexAsk> }
+    Hibernate { after_ms: i64 }
+}
+
+/// What Codex's past conversations are asked with.
+pub struct CodexAsk {
+    /// The setting codex-acp is on.
+    pub acp: bool
+    pub bin: str
+    /// The default account.
+    pub account: str
+    /// The sessions open over the app-server, which are listed among the sessions.
+    pub open: Set<str>
+}
+
+linear struct Job {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    agy: gasho.antigravity.Sessions
+    qwen: gasho.antigravity.Sessions
+    codex: gasho.antigravity.Sessions
+    work: Work
+}
+
+priv fn run_job(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, a: Acps, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let job = Job { post: gasho.rt.post(l), agy: a.agy.share(), qwen: a.qwen.share(), codex: a.codex.share(), work: move work }
+    if !gasho.rt.spawn(mut l, move job, job_thread, job_lost) { d.hub.notes.push("could not start a thread for Antigravity") }
+}
+
+priv fn job_lost(move job: Job) needs { std.sys.Threads } {
+    let Job { post, agy, qwen, codex, work } = move job
+    let _ = work
+    gasho.rt.done(move post)
+    agy.release()
+    qwen.release()
+    codex.release()
+}
+
+priv fn tell(p: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.c.C } {
+    let _ = gasho.rt.send(p, gasho.daemon.Event.Antigravity(move e), { move x => gasho.daemon.drop_event(move x) })
+}
+
+priv fn result_of(p: gasho.rt.Post<gasho.daemon.Event>, move to: gasho.daemon.sessions.ReplyTo, move result: gasho.proto.CommandResult) needs { gasho.c.C } {
+    tell(p, Event.Reply { to: move to, result: move result })
+}
+
+priv fn job_thread(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let Job { post, agy, qwen, codex, work } = move job
+    provide { std.mem.Arena } {
+        run_work(post, Acps { agy: agy.share(), qwen: qwen.share(), codex: codex.share() }, move work)
+    }
+    gasho.rt.done(move post)
+    agy.release()
+    qwen.release()
+    codex.release()
+}
+
+/// codex-acp's version when it is there to be run: "" when its --version says none.
+priv fn detect_codex_acp(bin: str) -> Option<str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match agent_output(bin, ["--version".clone()], Vec.new()) {
+        .Ok(out) => .Some(gasho.codex.acp.codex_acp_version_of(out) ?? "".clone())
+        .Err(_) => .None
+    }
+}
+
+priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move work {
+        .Load => {
+            a.agy.load()
+            a.qwen.load()
+            a.codex.load()
+            tell(post, .Loaded)
+        }
+        .Details => {
+            a.agy.refresh_details()
+            a.qwen.refresh_details()
+            a.codex.refresh_details()
+            tell(post, .Loaded)
+        }
+        .Detect { agy: agy_bin, qwen: qwen_bin, env, before, check_login } => {
+            tell(post, Event.DetectedQwen(detect_qwen(qwen_bin)))
+            tell(post, Event.DetectedAgy(detect_antigravity(agy_bin, env, before, check_login)))
+        }
+        .Launch(j) => {
+            let s = if j.qwen { a.qwen.share() } else { a.agy.share() }
+            start_one(post, s, move j)
+        }
+        .CodexLaunch { a: launch, dir, chat, bin, to } => start_codex(post, a.codex.share(), move launch, dir, chat, bin, move to)
+        .CodexModels { on, bin, home, account } => {
+            if on && a.codex.models().is_none() && detect_codex_acp(bin).is_some() {
+                if a.codex.read_models(home, .Some(account)) is .Err(e) { gasho.util.log("could not read codex-acp's models $e") }
+            }
+            if a.codex.models().is_none() { tell(post, .NeedServerModels) }
+        }
+        .Fork { id, name, account, source, to } => {
+            let r = match source {
+                .Some(x) => match gasho.daemon.codex.fork_name_of(x, name) {
+                    .Ok(checked) => match a.codex.fork(id, checked, .Some(account)) {
+                        .Ok(fork_id) => {
+                            gasho.util.log("forked Codex's session $id over codex-acp as \"$checked\" ($fork_id)")
+                            tell(post, .Launched)
+                            success(.Some(fork_id.clone()))
+                        }
+                        .Err(e) => {
+                            gasho.util.log("could not fork Codex's session $id over codex-acp $e")
+                            failure("Codex のセッションをフォークできませんでした：$e")
+                        }
+                    }
+                    .Err(e) => failure(e)
+                }
+                .None => failure("このセッションは見つかりません。")
+            }
+            result_of(post, move to, move r)
+        }
+        .Input { id, who, input, switch, unapplied, left, to } => {
+            let s = handle_of(a, who)
+            let r = s.input(id, input, switch)
+            s.release()
+            if r.ok {
+                if !unapplied.is_empty() {
+                    let all = unapplied.clone()
+                    if r.unapplied is .Some(u) { for f in u { all.push(f.clone()) } }
+                    r.unapplied = .Some(move all)
+                }
+                result_of(post, move to, without_left(move r, left))
+            } else {
+                result_of(post, move to, move r)
+            }
+        }
+        .Page { who, q: get } => {
+            let s = handle_of(a, who)
+            let p = s.read_page(get.session_id, get.before, get.limit)
+            // The turns are told only to a screen that asks for them.
+            let turns: Option<Vec<gasho.proto.TranscriptTurn>> = if get.turns == .Some(true) && p.error.is_none() {
+                .Some(s.turns(get.session_id) ?? Vec.new())
+            } else {
+                .None
+            }
+            s.release()
+            tell(post, Event.Page { id: get.session_id.clone(), p: gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: get.request_id.clone(), session_id: get.session_id.clone(), start: p.start, total: p.total, turns: move turns } })
+        }
+        .Parent { ids, parent } => {
+            for who in [Who.Agy, Who.Qwen, Who.Codex] {
+                let s = handle_of(a, who)
+                let mine: Vec<str> = Vec.new()
+                for id in ids { mine.push(id.clone()) }
+                s.set_parent(mine, parent.clone())
+                s.release()
+            }
+        }
+        .ReadModels { who, folder, to } => {
+            let s = handle_of(a, who)
+            let read: Result<(), str> = match try gasho.sessions.model_catalog.make_folder(folder) {
+                .Ok(_) => match s.read_models(folder, .None) {
+                    .Ok(_) => .Ok(())
+                    .Err(e) => .Err(e.clone())
+                }
+                .Err(e) => .Err(e.message.clone())
+            }
+            s.release()
+            tell(post, .Loaded)
+            result_of(post, move to, match read { .Ok(_) => success(.None), .Err(e) => failure(e) })
+        }
+        .MoveAccount { from, to, who } => {
+            let s = handle_of(a, who)
+            let _ = s.move_account(from, to)
+            s.release()
+        }
+        .Interrupt { id, who, to } => {
+            let s = handle_of(a, who)
+            let r = s.interrupt(id)
+            s.release()
+            result_of(post, move to, move r)
+        }
+        .Rename { id, name, who, to } => {
+            let s = handle_of(a, who)
+            let r = s.rename(id, name)
+            s.release()
+            result_of(post, move to, move r)
+        }
+        .Remove { id, who, attachments, to } => {
+            let s = handle_of(a, who)
+            let r = s.remove(id)
+            s.release()
+            let _ = try std.sys.Fs.remove_tree(attachments)
+            tell(post, .Loaded)
+            result_of(post, move to, move r)
+        }
+        .CancelInput { id, input, who, to } => {
+            let s = handle_of(a, who)
+            let taken = s.cancel_input(id, input)
+            s.release()
+            if taken {
+                gasho.util.log("cancelled an input waiting for $id")
+                result_of(post, move to, success(.None))
+            } else {
+                result_of(post, move to, failure("この指示は、もう送ったため取り消せません。"))
+            }
+        }
+        .WakeFor { id, who, to } => {
+            let s = handle_of(a, who)
+            s.wake(id)
+            s.release()
+            result_of(post, move to, success(.Some(id.clone())))
+        }
+        .Reopen { id, account, chats, agy: agy_there, qwen: qwen_there, codex, codex_account, to } => {
+            let loaded = gasho.sessions.chat.load(chats)
+            let gasho.sessions.chat.Loaded { folders, warning: _ } = move loaded
+            let done: Option<gasho.proto.CommandResult> = .None
+            if agy_there { done = reopen_one(a.agy, id, folders.clone(), .Some(account.clone())) }
+            if done.is_none() && qwen_there { done = reopen_one(a.qwen, id, folders.clone(), .None) }
+            tell(post, .Loaded)
+            if done is .Some(r) {
+                result_of(post, move to, r.clone())
+            } else {
+                match codex {
+                    .Some(c) => {
+                        // Over codex-acp (session/load) while Codex's sessions start over it: a thread started over the
+                        // app-server goes on there too, as it is the same thread of Codex.
+                        if c.acp && detect_codex_acp(c.bin).is_some() {
+                            let picked: str = match codex_account { .Some(x) => x.clone(), .None => c.account.clone() }
+                            let r = match a.codex.reopen(id, folders, .Some(picked)) {
+                                .Ok(got) => {
+                                    gasho.util.log("opened Codex's thread $got again over codex-acp")
+                                    tell(post, .Launched)
+                                    success(.Some(got.clone()))
+                                }
+                                .Err(e) => {
+                                    gasho.util.log("could not open Codex's thread $id again over codex-acp $e")
+                                    failure(e)
+                                }
+                            }
+                            result_of(post, move to, move r)
+                        } else {
+                            tell(post, Event.CodexResume { id: id.clone(), account: codex_account.clone(), to: move to })
+                        }
+                    }
+                    .None => result_of(post, move to, failure(gasho.sessions.history.NO_RECORD))
+                }
+            }
+        }
+        .History { request_id, conversations, folder, subfolders, agy: agy_there, qwen: qwen_there, codex } => {
+            let more: Vec<gasho.proto.PastConversation> = Vec.new()
+            if agy_there { for c in a.agy.history(folder, subfolders) { more.push(c.clone()) } }
+            if qwen_there { for c in a.qwen.history(folder, subfolders) { more.push(c.clone()) } }
+            // Codex's are among `conversations` already unless its sessions start over codex-acp.
+            if codex is .Some(c) {
+                if c.acp && detect_codex_acp(c.bin).is_some() {
+                    // A thread open over the app-server is listed among the sessions.
+                    for x in a.codex.history_as(folder, subfolders, .Some(c.account.clone())) {
+                        if !c.open.contains(x.session_id) { more.push(x.clone()) }
+                    }
+                }
+            }
+            tell(post, Event.History { request_id: request_id, conversations: move conversations, more: move more })
+        }
+        .Hibernate { after_ms } => {
+            a.agy.hibernate_idle(after_ms)
+            a.qwen.hibernate_idle(after_ms)
+            a.codex.hibernate_idle(after_ms)
+            tell(post, .Loaded)
+        }
+    }
+    let Acps { agy, qwen, codex } = move a
+    agy.release()
+    qwen.release()
+    codex.release()
+}
+
+priv fn reopen_one(s: gasho.antigravity.Sessions, id: str, chats: gasho.sessions.chat.ChatFolders, account: Option<str>) -> Option<gasho.proto.CommandResult> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let name = s.flavor_of().name
+    match s.reopen(id, chats, account) {
+        .Ok(got) => {
+            gasho.util.log("opened $name's conversation $got again")
+            .Some(success(.Some(got.clone())))
+        }
+        .Err(e) => {
+            if e == gasho.sessions.history.NO_RECORD { return .None }
+            gasho.util.log("could not open $name's conversation $id again $e")
+            .Some(failure(e))
+        }
+    }
+}
+
+/// launch_codex_acp: starts a session of Codex over codex-acp while it is found; else over the app-server.
+priv fn start_codex(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigravity.Sessions, move a: gasho.codex.sessions.Launch, dir: str, chat: bool, bin: str, move to: gasho.daemon.sessions.ReplyTo) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match detect_codex_acp(bin) {
+        .Some(version) => gasho.util.log("Codex's session starts over codex-acp $version")
+        .None => {
+            gasho.util.log("codex-acp is not found ($bin): Codex's session starts over its app-server")
+            tell(post, Event.CodexServerLaunch { a: move a, dir: dir.clone(), chat: chat, to: move to })
+            s.release()
+            return
+        }
+    }
+    let r = gasho.antigravity.StartRequest { cwd: a.cwd.clone(), name: a.name.clone(), effort: a.effort.clone(), model: a.model.clone(), defaults: a.defaults.clone(), parent: a.launched_by.clone(), chat: a.chat, options: a.options.clone(), account: a.account.clone() }
+    match s.start(r) {
+        .Ok(started) => {
+            gasho.util.log("started Codex's session ${started.id} over codex-acp in $dir${if chat { " as a chat" } else { "" }}")
+            if chat { tell(post, Event.ChatFolder(dir.clone())) }
+            tell(post, .Launched)
+            result_of(post, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: started.warning.clone() })
+        }
+        .Err(e) => {
+            gasho.util.log("could not start a session of Codex over codex-acp $e")
+            if e == gasho.codex.acp.LOGIN {
+                tell(post, .CodexLoggedOut)
+                result_of(post, move to, failure(e))
+            } else {
+                result_of(post, move to, failure("Codex のセッションを起動できませんでした：$e"))
+            }
+        }
+    }
+    s.release()
+}
+
+/// launch_antigravity: looks for the agent again when it was not found usable, puts Gasho's hook in agy's hooks file, and
+/// starts the session.
+priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigravity.Sessions, move j: LaunchJob) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let LaunchJob { qwen, dir, name, effort, model, defaults, parent, chat, options, account, other_account, known, agy_bin, qwen_bin, env, hooks_file, state_dir, to } = move j
+    let flavor = s.flavor_of()
+    let info: Option<gasho.proto.AgentInfo> = known.clone()
+    let status: Option<gasho.proto.AgentStatus> = match info { .Some(i) => .Some(i.status), .None => .None }
+    if qwen {
+        // Qwen Code says whether it has a model only when a session starts: it is tried then.
+        if status.is_none() || status == .Some(.Unknown) {
+            info = detect_qwen(qwen_bin)
+            status = match info { .Some(i) => .Some(i.status), .None => .None }
+            tell(post, Event.DetectedQwen(info.clone()))
+        }
+        match status {
+            .None => {
+                result_of(post, move to, failure(QWEN_NOT_INSTALLED))
+                s.release()
+                return
+            }
+            .Some(.Available) => {}
+            .Some(.LoginRequired) => {}
+            _ => {
+                result_of(post, move to, failure(QWEN_UNKNOWN))
+                s.release()
+                return
+            }
+        }
+    } else if !other_account {
+        // It may have been installed or logged in to since it was last looked for.
+        if status != .Some(.Available) {
+            info = detect_antigravity(agy_bin, env, info, true)
+            status = match info { .Some(i) => .Some(i.status), .None => .None }
+            tell(post, Event.DetectedAgy(info.clone()))
+        }
+        match status {
+            .None => {
+                result_of(post, move to, failure(NOT_INSTALLED))
+                s.release()
+                return
+            }
+            .Some(.LoginRequired) => {
+                result_of(post, move to, failure(gasho.antigravity.LOGIN))
+                s.release()
+                return
+            }
+            .Some(.Available) => {}
+            _ => {
+                result_of(post, move to, failure(UNKNOWN))
+                s.release()
+                return
+            }
+        }
+    } else if status.is_none() {
+        // Another account's login is told by agy itself, when the session starts.
+        result_of(post, move to, failure(NOT_INSTALLED))
+        s.release()
+        return
+    }
+    // Gasho's hook in agy's hooks file, before agy reads it for the new conversation.
+    let hooked: Option<str> = if qwen { .None } else { gasho.agy.ensure(hooks_file, state_dir, gasho.terminals.lasting_program()) }
+    let r = gasho.antigravity.StartRequest { cwd: dir.clone(), name: name, effort: effort, model: model, defaults: defaults, parent: parent, chat: chat, options: options, account: account }
+    match s.start(r) {
+        .Ok(started) => {
+            gasho.util.log("started ${flavor.name}'s session ${started.id} in $dir${if chat { " as a chat" } else { "" }}")
+            if chat { tell(post, Event.ChatFolder(dir.clone())) }
+            let warning: Option<str> = match hooked {
+                .Some(h) => match started.warning {
+                    .Some(w) => .Some("$w\n$h")
+                    .None => .Some(h.clone())
+                }
+                .None => started.warning.clone()
+            }
+            tell(post, .Launched)
+            result_of(post, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: warning })
+        }
+        .Err(e) => {
+            gasho.util.log("could not start a session of ${flavor.name} $e")
+            if e == gasho.antigravity.LOGIN || e == gasho.antigravity.QWEN_LOGIN || e == gasho.antigravity.QWEN_NO_KEY {
+                result_of(post, move to, failure(e))
+            } else {
+                result_of(post, move to, failure("${flavor.name} のセッションを起動できませんでした：$e"))
+            }
+        }
+    }
+    s.release()
+}
+
+// ---- events ---------------------------------------------------------------------------------------------------------
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Antigravity).
+pub enum Event {
+    Heard { who: Who, h: gasho.antigravity.Happened }
+    Reply { to: gasho.daemon.sessions.ReplyTo, result: gasho.proto.CommandResult }
+    Page { id: str, p: gasho.proto.DaemonToHubTranscriptPage }
+    /// The sessions may have changed.
+    Loaded
+    /// A session was started: the folders are read again.
+    Launched
+    DetectedAgy(Option<gasho.proto.AgentInfo>)
+    DetectedQwen(Option<gasho.proto.AgentInfo>)
+    /// A folder where a chat was started.
+    ChatFolder(str)
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, more: Vec<gasho.proto.PastConversation> }
+    CodexResume { id: str, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
+    /// codex-acp is not found: the session starts over the app-server.
+    CodexServerLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, to: gasho.daemon.sessions.ReplyTo }
+    /// Codex's models are read from its app-server.
+    NeedServerModels
+    /// codex-acp said Codex is not logged in: its login is read again.
+    CodexLoggedOut
+}
+
+priv fn same_info(a: Option<gasho.proto.AgentInfo>, b: Option<gasho.proto.AgentInfo>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x.status == y.status && x.version == y.version, .None => false }
+        .None => b.is_none()
+    }
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .Heard { who, h } => heard(mut d, mut l, who, move h)
+        .CodexResume { id, account, to } => gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.Asleep(gasho.daemon.sessions.AsleepFlow.CodexResume { id: id, account: account, to: move to }))
+        .CodexServerLaunch { a, dir, chat, to } => {
+            // A start of Codex's is asked for with its key (gasho.daemon.codex).
+            if to is .CodexCall(key) {
+                d.codex.tasks.push(gasho.daemon.codex.AccountTask.ServerLaunch { key: key.clone(), dir: dir, chat: chat, a: move a })
+            } else {
+                reply_to(mut d, mut l, move to, failure("Codex のセッションを起動できませんでした。"))
+            }
+        }
+        .NeedServerModels => d.codex.due.push("codex.models".clone())
+        .CodexLoggedOut => d.codex.due.push("codex.detect".clone())
+        .Reply { to, result } => reply_to(mut d, mut l, move to, move result)
+        .Page { id, p } => {
+            if p.turns is .Some(t) { p.turns = .Some(gasho.daemon.sessions.titled(mut d, id, t)) }
+            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
+        }
+        .Loaded => d.antigravity.changed = true
+        .Launched => {
+            d.antigravity.changed = true
+            gasho.daemon.sessions.refresh_folders(mut d, mut l)
+        }
+        .DetectedAgy(info) => {
+            if !same_info(d.antigravity.agy_info, info) {
+                match info {
+                    .Some(a) => d.hub.notes.push("Antigravity CLI ${a.version ?? "(version unknown)".clone()}: ${gasho.daemon.antigravity.status_word(a.status)}")
+                    .None => d.hub.notes.push("Antigravity CLI is not installed")
+                }
+                d.antigravity.agy_info = move info
+                gasho.daemon.sessions.emit_capabilities(mut d)
+            }
+        }
+        .DetectedQwen(info) => {
+            if !same_info(d.antigravity.qwen_info, info) {
+                match info {
+                    .Some(a) => d.hub.notes.push("Qwen Code ${a.version ?? "(version unknown)".clone()}: ${gasho.daemon.antigravity.status_word(a.status)}")
+                    .None => d.hub.notes.push("Qwen Code is not installed")
+                }
+                d.antigravity.qwen_info = move info
+                gasho.daemon.sessions.emit_capabilities(mut d)
+            }
+        }
+        .ChatFolder(dir) => gasho.daemon.sessions.add_chat_folder(mut d, dir)
+        .History { request_id, conversations, more } => gasho.daemon.sessions.history_listed(mut d, request_id, move conversations, move more)
+    }
+}
+
+pub fn status_word(s: gasho.proto.AgentStatus) -> str {
+    let v = gasho.proto.AgentStatus.write(s)
+    match v.as_str() { .Some(x) => x.clone(), .None => "".clone() }
+}
+
+priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, who: Who, move h: gasho.antigravity.Happened) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move h {
+        .Changed => d.antigravity.changed = true
+        .Event(event) => {
+            if event.event == "UserPromptSubmit" { gasho.daemon.sessions.turn_started(mut d, event.session_id) }
+            // agy ends a turn that stops at a usage limit as one that is done.
+            if event.event == "Stop" || event.event == "StopFailure" {
+                gasho.daemon.sessions.subtask_stopped(mut d, event.session_id)
+                gasho.daemon.sessions.commander_ended(mut d, event.session_id, true)
+            }
+            d.hub.send(gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: move event }))
+        }
+        .Append { id, entries } => {
+            let had: Vec<gasho.proto.TranscriptEntry> = match d.antigravity.records.remove(id.clone()) { .Some(x) => move x, .None => Vec.new() }
+            let _ = d.antigravity.records.put(id.clone(), gasho.daemon.sessions.keep_records(move had, entries, RECORDS_KEPT))
+            d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
+        }
+        .Turn { id, turn } => {
+            let _ = d.antigravity.last_turns.put(id.clone(), turn.clone())
+            d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: move id, turn: move turn }))
+        }
+        .TurnEnded { id, reply } => gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply)
+        .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
+        .LoggedOut(account) => {
+            match who {
+                .Qwen => logged_out(mut d, true)
+                .Agy => d.antigravity.requests.push(Request.LoggedOut(account))
+                .Codex => {
+                    // Codex's login is read again, as for its app-server.
+                    d.hub.notes.push("Codex said it is not logged in (${account ?? "the default account".clone()})")
+                    d.codex.due.push("codex.detect".clone())
+                }
+            }
+        }
+        .ModelsChanged => d.antigravity.models_changed = true
+        .BindKey { key, id } => gasho.daemon.screen.bind_screen_key(mut d, key, id)
+    }
+}
+
+/// A timer of this part: one whose name starts with "antigravity." (gasho.rt.after). It is done in `flush`, which has the
+/// handles.
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {
+    d.antigravity.due.push(name.clone())
+}
 
 /// The connection to the Gasho server was made.
-pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {
+    d.antigravity.changed = true
+}

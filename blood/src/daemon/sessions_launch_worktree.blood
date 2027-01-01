@@ -197,10 +197,12 @@ pub fn control_name_worktree_flow(dir: str, name: Option<str>) -> str needs { Ma
 
 /// The sessions inside `top`: those Gasho started (`outside` false), or those tracked that it did not.
 pub fn sessions_inside(d: gasho.daemon.Daemon, top: str, outside: bool) -> Vec<str> {
-    // unported: the sessions of Codex and the agents over ACP (their sessions are not kept yet).
     let own: Vec<str> = []
     for m in d.sessions.managed.list {
         if gasho.util.is_inside(m.cwd, top) { own.push(m.session_id.clone()) }
+    }
+    for i in others(d) {
+        if gasho.util.is_inside(i.cwd, top) { own.push(i.session_id.clone()) }
     }
     if !outside { return own }
     let out: Vec<str> = []
@@ -219,6 +221,9 @@ pub fn session_names(d: gasho.daemon.Daemon) -> Vec<(str, str)> {
         }
     }
     for m in d.sessions.managed.list { names.push((m.session_id.clone(), m.name.clone())) }
+    for i in others(d) {
+        if i.name is .Some(n) { names.push((i.session_id.clone(), n.clone())) }
+    }
     names
 }
 
@@ -280,8 +285,8 @@ pub fn attachment_dirs(d: gasho.daemon.Daemon, session_id: str) -> Vec<str> {
     Vec.new()
 }
 
-/// launch.rs prune_attachments: removes attachment folders of sessions no longer running from Gasho. unported: called at
-/// start only once the sessions of the other agents are loaded, as theirs would be taken as left behind.
+/// launch.rs prune_attachments: removes attachment folders of sessions no longer running from Gasho. Those of the other
+/// agents' sessions are told by the files their parts keep, which may not have been read into memory yet.
 pub fn prune_attachments(d: gasho.daemon.Daemon) needs { std.sys.Fs } {
     let entries = match try std.sys.Fs.list(d.cfg.attachments_dir) { .Ok(e) => e, .Err(_) => { return } }
     let kept: Set<str> = std.Set.new()
@@ -291,9 +296,27 @@ pub fn prune_attachments(d: gasho.daemon.Daemon) needs { std.sys.Fs } {
             for x in p { kept.insert(x.clone()) }
         }
     }
+    let others: Vec<str> = []
+    for name in ["codex-threads.json", "antigravity-sessions.json", "qwen-sessions.json", "codex-acp-sessions.json"] {
+        let file = gasho.util.join(d.cfg.state_dir, name.clone())
+        if gasho.fsx.read_text(file) is .Some(t) { others.push(t.clone()) }
+    }
     for e in entries {
-        if gasho.sessions.claude_tmp.is_session_id(e.name) && !kept.contains(e.name) {
+        let theirs = false
+        for t in others {
+            if t.contains(e.name) { theirs = true }
+        }
+        if gasho.sessions.claude_tmp.is_session_id(e.name) && !kept.contains(e.name) && !theirs {
             let _ = try std.sys.Fs.remove_tree(gasho.util.join(d.cfg.attachments_dir, e.name))
         }
     }
+}
+
+/// The sessions of Codex and the agents over ACP, as their parts tell of them.
+pub fn others(d: gasho.daemon.Daemon) -> Vec<gasho.proto.SessionInfo> {
+    let all: Vec<gasho.proto.SessionInfo> = d.codex.infos.clone()
+    for i in d.antigravity.agy { all.push(i.clone()) }
+    for i in d.antigravity.qwen { all.push(i.clone()) }
+    for i in d.antigravity.codex { all.push(i.clone()) }
+    all
 }

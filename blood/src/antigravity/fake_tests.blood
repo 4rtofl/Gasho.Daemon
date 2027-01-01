@@ -1,0 +1,977 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A stand-in for `agy acp` and `qwen --acp` (acp_rpc/tests.rs's FakeAgy): what it says has the shapes seen of the real
+// ones. A process of it is a pair of pipes; what it keeps of its conversations outlives the process. One thread runs
+// every process, and the tests read and change what it is through the same lock. Never the real agent.
+namespace gasho.antigravity
+
+pub struct FkConv {
+    pub id: str
+    pub cwd: str
+    pub title: Option<str>
+    /// (user, agent or update; the text, or the update's JSON).
+    pub said: Vec<(str, str)>
+    pub model: str
+    /// Empty on a model without thinking levels.
+    pub level: str
+    /// What `_meta.antigravity.systemPrompt.append` gave it.
+    pub append: Option<str>
+    pub mode: str
+}
+
+enum FkStage {
+    /// Waits to be let go on, having begun to write.
+    Gate
+    /// A permission it asked for, by this request id.
+    Permission { ask: str, call: str }
+    /// A question it asked as a form.
+    Question { ask: str, call: str }
+    /// Writes until it is cancelled or another prompt comes.
+    Long
+}
+
+pub struct FkTurn {
+    id: gasho.json.Value
+    session: str
+    text: str
+    kinds: str
+    stage: FkStage
+    steered: Option<(gasho.json.Value, str)>
+}
+
+pub struct FkProc {
+    input: i32
+    /// -1 once closed.
+    output: i32
+    rx: std.bytes.Bytes
+    alive: bool
+    turn: Option<FkTurn>
+    next_ask: u64
+    forms: bool
+}
+
+pub struct FkStart {
+    pub cwd: str
+    pub chat: bool
+    pub account: Option<str>
+    pub instructions: str
+    pub args: Vec<str>
+    pub env: Vec<str>
+}
+
+pub struct FkWorld {
+    pub logged_in: bool = true
+    pub login_message: Option<str> = .None
+    pub without_auto: bool = false
+    pub refuse_auto: bool = false
+    pub ignore_auto: bool = false
+    pub refuse: Option<str> = .None
+    pub refuse_open: u64 = 0
+    pub without_models: bool = false
+    /// The models whose turns end at once with this text.
+    pub spent: Map<str, str>
+    /// The models whose turns end with this error (JSON) of session/prompt.
+    pub fails: Map<str, str>
+    /// The processes started, and those still running.
+    pub started: u64 = 0
+    pub running: u64 = 0
+    pub starts: Vec<FkStart>
+    pub received: Vec<gasho.json.Value>
+    pub convs: Vec<FkConv>
+    pub closed: Vec<str>
+    /// Methods whose next request is held, unanswered, until `release_held`.
+    pub hold: Vec<str>
+    held: Vec<(u64, gasho.json.Value)>
+    released: Vec<str>
+    pub asked: u64 = 0
+    /// The tool that a turn whose prompt says "道具を使って" calls, and what it answers.
+    pub tool: Option<(str, str)> = .None
+    gate_open: u64 = 0
+    next: u64 = 0
+    procs: Vec<FkProc>
+    stop: bool = false
+    /// The agent's command is gone: it does not start.
+    pub missing: bool = false
+    /// The processes are the mock of agy's (mock_agents/agy.blood), which keeps its conversations in this folder, and
+    /// not this stand-in.
+    pub mock: Option<str> = .None
+}
+
+priv struct FkMock {
+    dir: str
+    input: i32
+    output: i32
+}
+
+priv fn fk_run_mock(move m: FkMock) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    provide { std.mem.Arena } {
+        let FkMock { dir, input, output } = move m
+        let app = gasho.mock.acp_app_new(gasho.mock.agy_store_in(dir), false)
+        let held = std.bytes.Bytes.new()
+        loop {
+            let open = app.poll(input, mut held, 100u64)
+            for line in app.server.out { let _ = gasho.tn.write_all(output, std.bytes.of_str(line)) }
+            app.server.out = []
+            if !open { break }
+        }
+        app.close()
+        gasho.c.C.fd_close(input)
+        gasho.c.C.fd_close(output)
+    }
+}
+
+priv fn fk_lost_mock(move m: FkMock) needs { gasho.c.C } {
+    let FkMock { dir: _, input, output } = move m
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(output)
+}
+
+priv fn fk_world() -> FkWorld {
+    FkWorld { spent: Map.new(), fails: Map.new(), starts: Vec.new(), received: Vec.new(), convs: Vec.new(), closed: Vec.new(), hold: Vec.new(), held: Vec.new(), released: Vec.new(), procs: Vec.new() }
+}
+
+pub linear struct Fk {
+    world: std.sync.Shared<std.sync.Mutex<FkWorld>>
+    wake: i32
+    thread: std.sys.Thread<()>
+    bridge: std.sys.Thread<()>
+    launch: std.sync.Sink<PipeRequest>
+}
+
+priv linear struct FkRun {
+    world: std.sync.Shared<std.sync.Mutex<FkWorld>>
+    wake: i32
+}
+
+priv linear struct FkBridge {
+    world: std.sync.Shared<std.sync.Mutex<FkWorld>>
+    wake: i32
+    asked: std.sync.Channel<PipeRequest>
+}
+
+priv fn fk_ends(packed: i64) -> (i32, i32) { ((packed & 0xffffffff).to_i32(), (packed >> 32).to_i32()) }
+
+priv fn fk_poke(wake: i32) needs { gasho.c.C } {
+    let byte: Vec<u8> = [1]
+    let _ = gasho.c.C.fd_write(wake, byte)
+}
+
+priv fn fk_bridge(move b: FkBridge) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    let FkBridge { world, wake, asked } = move b
+    let mocks: Vec<std.sys.Thread<()>> = Vec.new()
+    loop {
+        match try asked.recv() {
+            .Ok(r) => {
+                let PipeRequest { cwd, chat, account, instructions, args, env, reply } = move r
+                let mock: Option<str> = .None
+                world.with_mutex { mut w => mock = w.mock.clone() }
+                let fds = match mock {
+                    .Some(dir) => {
+                        let (agent_in, client_out) = fk_ends(gasho.c.C.pipe())
+                        let (client_in, agent_out) = fk_ends(gasho.c.C.pipe())
+                        let job = FkMock { dir: dir.clone(), input: agent_in, output: agent_out }
+                        match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, fk_run_mock) {
+                            .Ok(t) => mocks.push(move t)
+                            .Err(e) => {
+                                let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                                fk_lost_mock(move arg)
+                            }
+                        }
+                        (client_in, client_out)
+                    }
+                    .None => fk_process(world, wake, FkStart { cwd: move cwd, chat: chat, account: move account, instructions: move instructions, args: move args, env: move env })
+                }
+                let _ = reply.try_send(fds)
+                reply.release()
+            }
+            .Err(_) => break
+        }
+    }
+    asked.close_drain({ move r => fk_drop_request(move r) })
+    match mocks.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+    world.release_mutex()
+}
+
+priv fn fk_drop_request(move r: PipeRequest) {
+    let PipeRequest { cwd: _, chat: _, account: _, instructions: _, args: _, env: _, reply } = move r
+    reply.release()
+}
+
+/// A new process: (what the client reads, what the client writes); negative when the command is gone.
+priv fn fk_process(world: std.sync.Shared<std.sync.Mutex<FkWorld>>, wake: i32, move start: FkStart) -> (i32, i32) needs { gasho.c.C } {
+    let mine: Vec<FkStart> = Vec.new()
+    mine.push(move start)
+    let out = (-1i32, -1i32)
+    world.with_mutex { mut w =>
+        if !w.missing {
+            let (agent_in, client_out) = fk_ends(gasho.c.C.pipe())
+            let (client_in, agent_out) = fk_ends(gasho.c.C.pipe())
+            while mine.try_pop() is .Some(s) { w.starts.push(move s) }
+            w.started += 1
+            w.running += 1
+            w.procs.push(FkProc { input: agent_in, output: agent_out, rx: std.bytes.Bytes.new(), alive: true, turn: .None, next_ask: 1, forms: false })
+            out = (client_in, client_out)
+        }
+    }
+    fk_poke(wake)
+    out
+}
+
+pub fn Fk.start() -> Fk needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    let (read, write) = fk_ends(gasho.c.C.pipe())
+    gasho.c.C.fd_nonblock(read, 1)
+    let world = std.sync.Shared.new_mutex(fk_world())
+    let run = FkRun { world: world.share(), wake: read }
+    let thread = fk_spawn_run(move run)
+    let asked = std.sync.Channel.unbounded<PipeRequest>()
+    let launch = asked.sink()
+    let bridge = FkBridge { world: world.share(), wake: write, asked: move asked }
+    let bridge_thread = fk_spawn_bridge(move bridge)
+    Fk { world: move world, wake: write, thread: move thread, bridge: move bridge_thread, launch: move launch }
+}
+
+priv fn fk_spawn_run(move run: FkRun) -> std.sys.Thread<()> needs { std.sys.Threads, gasho.c.C } {
+    match std.sys.Thread.spawn(move run, std.sys.Thread.Options {}, fk_run) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_run(move arg)
+        }
+    }
+}
+
+priv fn fk_spawn_bridge(move b: FkBridge) -> std.sys.Thread<()> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    match std.sys.Thread.spawn(move b, std.sys.Thread.Options {}, fk_bridge) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_bridge(move arg)
+        }
+    }
+}
+
+/// What gasho-daemon is given to start the agent with.
+pub fn Fk.launcher(f: Fk) -> Launcher { .Pipes(f.launch.share()) }
+
+/// Ends every process and the threads. The sessions must have been released.
+pub fn Fk.stop(move f: Fk) needs { std.sys.Threads, gasho.c.C } {
+    let Fk { world, wake, thread, bridge, launch } = move f
+    launch.release()
+    std.sys.Thread.join(move bridge)
+    world.with_mutex { mut w => w.stop = true }
+    fk_poke(wake)
+    std.sys.Thread.join(move thread)
+    gasho.c.C.fd_close(wake)
+    world.release_mutex()
+}
+
+// ---- what the tests read and change ---------------------------------------------------------------------------------
+
+pub fn Fk.set(f: Fk, change: (mut FkWorld) -> ()) {
+    f.world.with_mutex { mut w => change(mut w) }
+}
+
+pub fn Fk.running(f: Fk) -> u64 {
+    let n: u64 = 0
+    f.world.with_mutex { mut w => n = w.running }
+    n
+}
+
+pub fn Fk.started(f: Fk) -> u64 {
+    let n: u64 = 0
+    f.world.with_mutex { mut w => n = w.started }
+    n
+}
+
+pub fn Fk.asked(f: Fk) -> u64 {
+    let n: u64 = 0
+    f.world.with_mutex { mut w => n = w.asked }
+    n
+}
+
+/// The messages received of `method`, in order.
+pub fn Fk.received(f: Fk, method: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    f.world.with_mutex { mut w =>
+        for m in w.received {
+            if m.str_at("method") == .Some(method.clone()) { out.push(m.clone()) }
+        }
+    }
+    out
+}
+
+pub fn Fk.count(f: Fk, method: str) -> u64 { f.received(method).len() }
+
+/// The params of the `n`th message of `method` received, as JSON.
+pub fn Fk.params(f: Fk, method: str, n: u64) -> str {
+    let all = f.received(method)
+    if n >= all.len() { return "".clone() }
+    match all[n].get("params") { .Some(p) => gasho.json.write(p), .None => "".clone() }
+}
+
+/// The last answer (a result) received, as JSON; "" when there is none.
+pub fn Fk.last_answer(f: Fk) -> str {
+    let out = ""
+    f.world.with_mutex { mut w =>
+        for m in w.received {
+            if m.get("result") is .Some(_) { out = gasho.json.write(m) }
+        }
+    }
+    out
+}
+
+pub fn Fk.conv(f: Fk, id: str) -> Option<FkConv> {
+    let out: Option<FkConv> = .None
+    f.world.with_mutex { mut w =>
+        if fk_conv_at(w, id) is .Some(c) { out = .Some(w.convs[c].clone()) }
+    }
+    out
+}
+
+pub fn Fk.starts(f: Fk) -> Vec<FkStart> {
+    let out: Vec<FkStart> = Vec.new()
+    f.world.with_mutex { mut w =>
+        for s in w.starts { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Adds a conversation an earlier process kept.
+pub fn Fk.keep(f: Fk, id: str, cwd: str, title: str, said: Vec<(str, str)>) {
+    f.world.with_mutex { mut w =>
+        w.convs.push(FkConv { id: id.clone(), cwd: cwd.clone(), title: .Some(title.clone()), said: said.clone(), model: "gemini-4-neon".clone(), level: "high".clone(), append: .None, mode: "default".clone() })
+    }
+}
+
+priv fn fk_latest(w: FkWorld) -> Option<u64> {
+    let latest: Option<u64> = .None
+    for p in 0..w.procs.len() {
+        if w.procs[p].output >= 0 { latest = .Some(p) }
+    }
+    latest
+}
+
+/// Writes a piece of the agent's answer in a conversation, from its latest process.
+pub fn Fk.say(f: Fk, session: str, text: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        if fk_latest(w) is .Some(p) { fk_chunk(mut w, p, session, "agent_message_chunk", text) }
+    }
+}
+
+/// Tells an update (JSON) of the session from its latest process.
+pub fn Fk.tell(f: Fk, session: str, body: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        if fk_latest(w) is .Some(p) { fk_update(mut w, p, session, body) }
+    }
+}
+
+/// Puts a conversation of its latest process in `mode`, as the person does in agy's own screen.
+pub fn Fk.switch_mode(f: Fk, session: str, mode: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        if fk_conv_at(w, session) is .Some(c) {
+            w.convs[c].mode = mode.clone()
+            let config = fk_config(w, c)
+            if fk_latest(w) is .Some(p) { fk_update(mut w, p, session, "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$config}") }
+        }
+    }
+}
+
+/// Asks the client `method` from its latest process, by the request id `id`.
+pub fn Fk.ask(f: Fk, id: str, method: str, params: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        w.asked += 1
+        if fk_latest(w) is .Some(p) { fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${fk_q(id)},\"method\":${fk_q(method)},\"params\":$params}") }
+    }
+}
+
+/// Lets a turn waiting at its "区切り" go on.
+pub fn Fk.let_go(f: Fk) needs { gasho.c.C } {
+    f.world.with_mutex { mut w => w.gate_open += 1 }
+    fk_poke(f.wake)
+}
+
+/// Holds the agent's next answer to `method`.
+pub fn Fk.hold(f: Fk, method: str) {
+    f.world.with_mutex { mut w => w.hold.push(method.clone()) }
+}
+
+pub fn Fk.release_held(f: Fk, method: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w => w.released.push(method.clone()) }
+    fk_poke(f.wake)
+}
+
+/// Ends the latest process by itself (as agy does when it fails): its output closes.
+pub fn Fk.end_latest(f: Fk) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        if fk_latest(w) is .Some(p) { fk_close_output(mut w, p) }
+    }
+    fk_poke(f.wake)
+}
+
+// ---- the agent ------------------------------------------------------------------------------------------------------
+
+priv fn fk_q(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+
+priv fn fk_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+priv fn fk_line(mut w: FkWorld, p: u64, line: str) needs { gasho.c.C } {
+    if w.procs[p].output < 0 { return }
+    let _ = gasho.tn.write_all(w.procs[p].output, std.bytes.of_str("$line\n"))
+}
+
+priv fn fk_result(mut w: FkWorld, p: u64, id: gasho.json.Value, value: str) needs { gasho.c.C } {
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"result\":$value}")
+}
+
+priv fn fk_error(mut w: FkWorld, p: u64, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"error\":{\"code\":$code,\"message\":${fk_q(message)}}}")
+}
+
+priv fn fk_update(mut w: FkWorld, p: u64, session: str, body: str) needs { gasho.c.C } {
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${fk_q(session)},\"update\":$body}}")
+}
+
+priv fn fk_chunk(mut w: FkWorld, p: u64, session: str, kind: str, text: str) needs { gasho.c.C } {
+    fk_update(mut w, p, session, "{\"sessionUpdate\":${fk_q(kind)},\"content\":{\"type\":\"text\",\"text\":${fk_q(text)}}}")
+}
+
+priv fn fk_conv_at(w: FkWorld, session: str) -> Option<u64> {
+    for i in 0..w.convs.len() {
+        if w.convs[i].id == session { return .Some(i) }
+    }
+    .None
+}
+
+priv fn fk_levels(model: str) -> Vec<str> {
+    if model.starts_with("gemini-pro-orchestrator") { return [] }
+    if model == "gemini-4-carbon" || model.starts_with("claude-") { return ["low".clone(), "medium".clone(), "high".clone()] }
+    ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()]
+}
+
+/// The level agy keeps switching a conversation from a model at `level` to `model`.
+priv fn fk_level_after(level: str, model: str) -> str {
+    let levels = fk_levels(model)
+    if levels.is_empty() { return "".clone() }
+    if level.is_empty() { return if model == "gemini-4-neon" { "high".clone() } else { "medium".clone() } }
+    let order: Vec<str> = ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()]
+    let wanted: u64 = 0
+    for i in 0..order.len() {
+        if order[i] == level { wanted = i }
+    }
+    let best = levels[0].clone()
+    for i in 0..(wanted + 1) {
+        for l in levels {
+            if l == order[i] { best = l.clone() }
+        }
+    }
+    best
+}
+
+priv fn fk_modes(w: FkWorld) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    out.push(("default".clone(), "Default".clone()))
+    out.push(("accept-edits".clone(), "Accept Edits".clone()))
+    if !w.without_auto { out.push(("auto".clone(), "Auto".clone())) }
+    out.push(("plan".clone(), "Plan".clone()))
+    out
+}
+
+priv fn fk_capital(s: str) -> str {
+    if s == "xhigh" { "Extra".clone() } else if s == "low" { "Low".clone() } else if s == "medium" { "Medium".clone() } else if s == "high" { "High".clone() } else { s.clone() }
+}
+
+const FK_MODELS: str = "[{\"value\":\"gemini-4-neon\",\"name\":\"Gemini 4 Neon\"},{\"value\":\"gemini-4-carbon\",\"name\":\"Gemini 4 Carbon\"},{\"value\":\"gemini-4-hydrogen\",\"name\":\"Gemini 4 Hydrogen\"},{\"value\":\"gemini-pro-orchestrator-neon\",\"name\":\"Gemini Pro Orchestrator Neon\"},{\"value\":\"gemini-pro-orchestrator\",\"name\":\"Gemini Pro Orchestrator\"},{\"value\":\"gemini-pro-orchestrator-argon\",\"name\":\"Gemini Pro Orchestrator Argon\"},{\"value\":\"claude-opus-5-5\",\"name\":\"Claude Opus 5.5\"},{\"value\":\"claude-sonnet-5-5\",\"name\":\"Claude Sonnet 5.5\"}]"
+
+priv fn fk_known_model(value: str) -> bool {
+    value == "gemini-4-neon" || value == "gemini-4-carbon" || value == "gemini-4-hydrogen" || value == "gemini-pro-orchestrator-neon" || value == "gemini-pro-orchestrator" || value == "gemini-pro-orchestrator-argon" || value == "claude-opus-5-5" || value == "claude-sonnet-5-5"
+}
+
+/// The options of a conversation, as agy tells them.
+priv fn fk_config(w: FkWorld, c: u64) -> str {
+    let all: Vec<str> = Vec.new()
+    let model = w.convs[c].model.clone()
+    if !w.without_models {
+        all.push("{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":${fk_q(model)},\"options\":$FK_MODELS}")
+    }
+    let levels = fk_levels(model)
+    if !levels.is_empty() {
+        let options: Vec<str> = Vec.new()
+        for l in levels { options.push("{\"value\":${fk_q(l)},\"name\":${fk_q(fk_capital(l))}}") }
+        all.push("{\"id\":\"thought_level\",\"name\":\"Thinking Level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":${fk_q(w.convs[c].level)},\"options\":[${std.text.join(options, ",")}]}")
+    }
+    let modes: Vec<str> = Vec.new()
+    for m in fk_modes(w) { modes.push("{\"value\":${fk_q(m.0)},\"name\":${fk_q(m.1)}}") }
+    all.push("{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":${fk_q(w.convs[c].mode)},\"options\":[${std.text.join(modes, ",")}]}")
+    "[${std.text.join(all, ",")}]"
+}
+
+priv fn fk_opened(w: FkWorld, c: u64) -> str {
+    let modes: Vec<str> = Vec.new()
+    for m in fk_modes(w) { modes.push("{\"id\":${fk_q(m.0)},\"name\":${fk_q(m.1)},\"description\":\"\"}") }
+    "{\"sessionId\":${fk_q(w.convs[c].id)},\"models\":{\"availableModels\":[],\"currentModelId\":\"gemini-4-neon-high\"},\"modes\":{\"availableModes\":[${std.text.join(modes, ",")}],\"currentModeId\":${fk_q(w.convs[c].mode)}},\"configOptions\":${fk_config(w, c)},\"_meta\":{\"antigravity\":{\"tier\":{}}}}"
+}
+
+priv fn fk_after_start(mut w: FkWorld, p: u64, session: str) needs { gasho.c.C } {
+    fk_update(mut w, p, session, "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"goal\",\"description\":\"Run until the specified goal is completely finished.\"},{\"name\":\"compact\",\"description\":\"Compact the conversation now.\"}]}")
+    fk_update(mut w, p, session, "{\"sessionUpdate\":\"usage_update\",\"used\":0,\"size\":1048576}")
+}
+
+priv fn fk_usage(total: i64) -> str {
+    "{\"inputTokens\":${total - 20},\"outputTokens\":20,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"thoughtTokens\":5,\"totalTokens\":$total}"
+}
+
+/// Ends the turn of process `p` with `reply`, and answers the prompt sent while it went on.
+priv fn fk_finish(mut w: FkWorld, p: u64, reply: str, stop: str) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    w.procs[p].turn = .None
+    if !reply.is_empty() {
+        fk_chunk(mut w, p, turn.session, "agent_message_chunk", reply)
+        if fk_conv_at(w, turn.session) is .Some(c) { w.convs[c].said.push(("agent".clone(), reply.clone())) }
+    }
+    fk_update(mut w, p, turn.session, "{\"sessionUpdate\":\"usage_update\",\"used\":9769,\"size\":1048576}")
+    fk_result(mut w, p, turn.id, "{\"stopReason\":${fk_q(stop)},\"usage\":${fk_usage(19461)}}")
+}
+
+/// Ends a turn that has its reply: a prompt sent meanwhile is answered after what is being written.
+priv fn fk_reply(mut w: FkWorld, p: u64, reply: str) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    match turn.steered {
+        .Some(second) => {
+            w.procs[p].turn = .None
+            fk_chunk(mut w, p, turn.session, "agent_message_chunk", "${reply}足された発言：${second.1}")
+            fk_update(mut w, p, turn.session, "{\"sessionUpdate\":\"usage_update\",\"used\":9900,\"size\":1048576}")
+            fk_result(mut w, p, second.0, "{\"stopReason\":\"end_turn\",\"usage\":${fk_usage(30000)}}")
+        }
+        .None => fk_finish(mut w, p, reply, "end_turn")
+    }
+}
+
+priv fn fk_set_stage(mut w: FkWorld, p: u64, move stage: FkStage) {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    w.procs[p].turn = .Some(FkTurn { id: turn.id.clone(), session: turn.session.clone(), text: turn.text.clone(), kinds: turn.kinds.clone(), stage: move stage, steered: turn.steered.clone() })
+}
+
+priv fn fk_begin_turn(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    let title: Option<str> = .None
+    if fk_conv_at(w, session) is .Some(c) {
+        w.convs[c].said.push(("user".clone(), turn.text.clone()))
+        if w.convs[c].title.is_none() {
+            // Its first 10 characters.
+            let bytes = std.bytes.of_str(turn.text)
+            let end: u64 = 0
+            let n: u64 = 0
+            while end < bytes.len() {
+                if (bytes[end] & 0xc0) != 0x80 {
+                    if n == 10 { break }
+                    n += 1
+                }
+                end += 1
+            }
+            let head = turn.text[0..end].clone()
+            w.convs[c].title = .Some("題：$head")
+            title = .Some("題：$head")
+        }
+    }
+    if title is .Some(t) { fk_update(mut w, p, session, "{\"sessionUpdate\":\"session_info_update\",\"title\":${fk_q(t)}}") }
+    fk_chunk(mut w, p, session, "agent_thought_chunk", "Thinking about it.")
+    if turn.text.contains("区切り") {
+        fk_chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        fk_set_stage(mut w, p, .Gate)
+    } else {
+        fk_after_gate(mut w, p)
+    }
+}
+
+priv fn fk_after_gate(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    let text = turn.text.clone()
+    if text.contains("工程を書いて") {
+        let call = "\"toolCallId\":\"call_steps${text.len()}\",\"name\":\"mcp_gasho_set_steps\",\"title\":\"set_steps\",\"kind\":\"other\",\"rawInput\":{\"steps\":[{\"title\":\"入口を調べる\",\"status\":\"completed\"},{\"title\":\"入口を直す\",\"status\":\"in_progress\"}]}"
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"status\":\"pending\",$call}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"工程を受けました（2 件中 1 件完了）。\"}}],$call}")
+    }
+    if text.contains("道具を使って") {
+        if w.tool is .Some(tool) {
+            let call = fk_q("call_${tool.0}")
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":$call,\"name\":${fk_q(tool.0)},\"title\":${fk_q(tool.0)},\"kind\":\"other\",\"status\":\"pending\",\"rawInput\":{}}")
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":$call,\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${fk_q(tool.1)}}}]}")
+        }
+    }
+    if fk_conv_at(w, session) is .Some(c) {
+        let model = w.convs[c].model.clone()
+        if w.fails.lookup(model) is .Some(error) {
+            w.procs[p].turn = .None
+            fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(turn.id)},\"error\":$error}")
+            return
+        }
+        if w.spent.lookup(model) is .Some(last) {
+            fk_finish(mut w, p, last, "end_turn")
+            return
+        }
+    }
+    let call_id = "call_${w.procs[p].next_ask * 1000 + text.len()}"
+    if text.contains("権限") || text.contains("/tmp") {
+        let body = if text.contains("/tmp") {
+            "\"toolCallId\":${fk_q(call_id)},\"name\":\"write_file\",\"args\":{\"Path\":\"/tmp/agy-check.txt\",\"Content\":\"x\"},\"kind\":\"edit\",\"title\":\"File ../../../tmp/agy-check.txt\",\"locations\":[{\"path\":\"/tmp/agy-check.txt\"}]"
+        } else {
+            "\"toolCallId\":${fk_q(call_id)},\"name\":\"run_command\",\"args\":{\"CommandLine\":\"touch x.txt\"},\"kind\":\"execute\",\"title\":\"touch x.txt\",\"rawInput\":{\"CommandLine\":\"touch x.txt\",\"WaitMsBeforeAsync\":5000}"
+        }
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"status\":\"in_progress\",$body}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"pending\",$body}")
+        let ask = "${w.procs[p].next_ask}"
+        w.procs[p].next_ask += 1
+        w.asked += 1
+        let params = "{\"sessionId\":${fk_q(session)},\"toolCall\":{\"sessionUpdate\":\"tool_call\",\"status\":\"pending\",$body},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}"
+        fk_set_stage(mut w, p, .Permission { ask: ask.clone(), call: "$body" })
+        fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${fk_q(ask)},\"method\":\"session/request_permission\",\"params\":$params}")
+    } else if text.contains("質問") {
+        let asked = "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"A\",\"B\"],\"question\":\"A と B のどちらで進めますか？\"}]}"
+        let q_call = "call_q${text.len()}"
+        let body = "\"toolCallId\":${fk_q(q_call)},\"name\":\"ask_question\",\"kind\":\"other\",\"title\":\"Run ask_question\",\"rawInput\":$asked,\"args\":$asked"
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"status\":\"in_progress\",$body}")
+        if !w.procs[p].forms {
+            fk_finish(mut w, p, "質問\n- [1] A\n- [2] B", "end_turn")
+            return
+        }
+        let ask = "${w.procs[p].next_ask}"
+        w.procs[p].next_ask += 1
+        w.asked += 1
+        let named = if text.contains("番号なし") { "".clone() } else { "\"toolCallId\":${fk_q(q_call)}," }
+        let params = "{\"sessionId\":${fk_q(session)},$named\"mode\":\"form\",\"message\":\"The agent has a question.\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"q1\":{\"type\":\"string\",\"title\":\"A と B のどちらで進めますか？\",\"oneOf\":[{\"const\":\"1\",\"title\":\"A\"},{\"const\":\"2\",\"title\":\"B\"}]},\"q1_other\":{\"type\":\"string\",\"title\":\"Other\",\"description\":\"Optional free-form answer to: A と B のどちらで進めますか？\"}}}}"
+        fk_set_stage(mut w, p, .Question { ask: ask.clone(), call: "$body" })
+        fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${fk_q(ask)},\"method\":\"elicitation/create\",\"params\":$params}")
+    } else if text.contains("長く") {
+        fk_chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        fk_set_stage(mut w, p, .Long)
+        let steered = match w.procs[p].turn { .Some(t) => t.steered.is_some(), .None => false }
+        if steered { fk_reply(mut w, p, "書きおわり。") }
+    } else {
+        fk_reply(mut w, p, "応答：$text（${turn.kinds}）")
+    }
+}
+
+priv fn fk_on_answer(mut w: FkWorld, p: u64, id: gasho.json.Value, m: gasho.json.Value) needs { gasho.c.C } {
+    let key = id.as_str() ?? "".clone()
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    let result: gasho.json.Value = match m.get("result") { .Some(r) => r.clone(), .None => gasho.json.Value.Null }
+    match turn.stage {
+        .Permission { ask, call } => {
+            if ask != key { return }
+            let option: str = match result.get("outcome") { .Some(o) => o.str_at("optionId") ?? "".clone(), .None => "".clone() }
+            if option == "allow" {
+                fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Command exited with code 0.\"}}],\"rawOutput\":{\"exit_code\":0},$call}")
+                fk_reply(mut w, p, "許可を受けました")
+            } else {
+                fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"failed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"permission check failed for unsandboxed \\\"touch x.txt\\\": user denied permission to run command\"}}],$call}")
+                let outcome: str = match result.get("outcome") { .Some(o) => o.str_at("outcome") ?? "".clone(), .None => "".clone() }
+                if outcome == "cancelled" {
+                    fk_finish(mut w, p, "", "cancelled")
+                    return
+                }
+                fk_reply(mut w, p, if turn.text.contains("断られたら答える") { "やめておきます。" } else { "" })
+            }
+        }
+        .Question { ask, call } => {
+            if ask != key { return }
+            // agy ends ask_question with nothing in its result.
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\",$call}")
+            let content: str = match result.get("content") { .Some(c) => gasho.json.write(c), .None => "null".clone() }
+            fk_reply(mut w, p, "答え：$content")
+        }
+        _ => {}
+    }
+}
+
+priv fn fk_open_conv(mut w: FkWorld, p: u64, id: gasho.json.Value, method: str, session: str) needs { gasho.c.C } {
+    if w.refuse_open > 0 {
+        w.refuse_open -= 1
+        fk_error(mut w, p, id, -32603, "cannot start the MCP server")
+        return
+    }
+    let c = match fk_conv_at(w, session) {
+        .Some(c) => c
+        .None => {
+            fk_error(mut w, p, id, -32002, "Session not found: $session")
+            return
+        }
+    }
+    let closed: Vec<str> = Vec.new()
+    for x in w.closed {
+        if x != session { closed.push(x.clone()) }
+    }
+    w.closed = move closed
+    // The model, its level and the mode go back to the defaults.
+    w.convs[c].model = "gemini-4-neon".clone()
+    w.convs[c].level = "high".clone()
+    w.convs[c].mode = "default".clone()
+    if method == "session/load" {
+        let said = w.convs[c].said.clone()
+        for s in said {
+            if s.0 == "update" {
+                fk_update(mut w, p, session, s.1)
+            } else {
+                fk_chunk(mut w, p, session, if s.0 == "user" { "user_message_chunk" } else { "agent_message_chunk" }, s.1)
+            }
+        }
+    }
+    fk_result(mut w, p, id, fk_opened(w, c))
+    fk_after_start(mut w, p, session)
+    if w.convs[c].title is .Some(t) {
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"session_info_update\",\"title\":${fk_q(t)}}")
+    }
+}
+
+priv fn fk_on_message(mut w: FkWorld, p: u64, m: gasho.json.Value) needs { gasho.c.C } {
+    let id: gasho.json.Value = match m.get("id") { .Some(i) => i.clone(), .None => gasho.json.Value.Null }
+    let method: str = match m.str_at("method") {
+        .Some(s) => s.clone()
+        .None => {
+            fk_on_answer(mut w, p, id, m)
+            return
+        }
+    }
+    let held: Option<u64> = .None
+    for i in 0..w.hold.len() {
+        if w.hold[i] == method { held = .Some(i) }
+    }
+    if held is .Some(h) {
+        let _ = try w.hold.remove(h)
+        w.held.push((p, m.clone()))
+        return
+    }
+    fk_answer_request(mut w, p, m, method, id)
+}
+
+priv fn fk_answer_request(mut w: FkWorld, p: u64, m: gasho.json.Value, method: str, id: gasho.json.Value) needs { gasho.c.C } {
+    let params: gasho.json.Value = match m.get("params") { .Some(x) => x.clone(), .None => gasho.json.object_new() }
+    let session = params.str_at("sessionId") ?? "".clone()
+    if method == "initialize" {
+        let written = gasho.json.write(params)
+        w.procs[p].forms = written.contains("\"form\"")
+        let terminal = if written.contains("\"terminal\":true") { ",{\"id\":\"terminal-login\",\"name\":\"Log in from the terminal\",\"type\":\"terminal\",\"args\":[\"--login\"]}" } else { "" }
+        fk_result(mut w, p, id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true,\"audio\":false,\"embeddedContext\":true},\"sessionCapabilities\":{\"resume\":{},\"close\":{},\"load\":{},\"list\":{},\"additionalDirectories\":{},\"fork\":{}},\"auth\":{\"logout\":{}},\"_meta\":{\"antigravity\":{\"tier\":true,\"systemPrompt\":{\"append\":true},\"autoReview\":true}}},\"load_session\":true,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.25\"},\"authMethods\":[{\"id\":\"oauth-personal\",\"name\":\"Log in with Google\"}$terminal]}")
+    } else if method == "session/new" {
+        if !w.logged_in {
+            let why: str = match w.login_message { .Some(x) => x.clone(), .None => "Authentication required".clone() }
+            fk_error(mut w, p, id, -32000, why)
+            return
+        }
+        w.next += 1
+        let tail = "000000000000${w.next}"
+        let sid = "00000000-0000-4000-8000-${tail[(tail.len() - 12)..tail.len()]}"
+        let append: Option<str> = match params.get("_meta") {
+            .Some(meta) => match meta.get("antigravity") {
+                .Some(a) => match a.get("systemPrompt") {
+                    .Some(s) => match s.str_at("append") { .Some(x) => .Some(x.clone()), .None => .None }
+                    .None => .None
+                }
+                .None => .None
+            }
+            .None => .None
+        }
+        w.convs.push(FkConv { id: sid.clone(), cwd: params.str_at("cwd") ?? "".clone(), title: .None, said: Vec.new(), model: "gemini-4-neon".clone(), level: "high".clone(), append: append, mode: "default".clone() })
+        let c = w.convs.len() - 1
+        fk_result(mut w, p, id, fk_opened(w, c))
+        fk_after_start(mut w, p, sid)
+    } else if method == "session/list" {
+        let all: Vec<str> = Vec.new()
+        let n = w.convs.len()
+        for i in 0..n {
+            let c = n - 1 - i
+            let title: str = match w.convs[c].title { .Some(t) => fk_q(t), .None => "null".clone() }
+            all.push("{\"sessionId\":${fk_q(w.convs[c].id)},\"cwd\":${fk_q(w.convs[c].cwd)},\"title\":$title,\"updatedAt\":\"2026-12-08T02:32:55Z\"}")
+        }
+        fk_result(mut w, p, id, "{\"sessions\":[${std.text.join(all, ",")}]}")
+    } else if method == "session/load" || method == "session/resume" {
+        fk_open_conv(mut w, p, id, method, session)
+    } else if method == "session/close" {
+        w.closed.push(session.clone())
+        fk_result(mut w, p, id, "{}")
+    } else if method == "session/set_config_option" {
+        let value = params.str_at("value") ?? "".clone()
+        let config = params.str_at("configId") ?? "".clone()
+        let offered = false
+        for md in fk_modes(w) {
+            if md.0 == value { offered = true }
+        }
+        let refused = (value == "auto" && w.refuse_auto) || (match w.refuse { .Some(r) => r == value, .None => false })
+        let ignored = value == "auto" && w.ignore_auto
+        let c = match fk_conv_at(w, session) {
+            .Some(c) => c
+            .None => {
+                fk_error(mut w, p, id, -32002, "Session not found: $session")
+                return
+            }
+        }
+        if config == "model" && fk_known_model(value) {
+            w.convs[c].level = fk_level_after(w.convs[c].level, value)
+            w.convs[c].model = value.clone()
+        } else if config == "thought_level" && fk_levels(w.convs[c].model).contains(value) {
+            w.convs[c].level = value.clone()
+        } else if config == "mode" && refused {
+            fk_error(mut w, p, id, -32603, "$value mode needs the terminal sandbox, which is not available")
+            return
+        } else if config == "mode" && ignored {
+        } else if config == "mode" && offered {
+            w.convs[c].mode = value.clone()
+        } else {
+            fk_error(mut w, p, id, -32602, "Invalid params")
+            return
+        }
+        let options = fk_config(w, c)
+        fk_result(mut w, p, id, "{\"configOptions\":$options}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$options}")
+    } else if method == "session/cancel" {
+        let long = match w.procs[p].turn { .Some(t) => match t.stage { .Long => true, _ => false }, .None => false }
+        if long { fk_finish(mut w, p, "", "cancelled") }
+    } else if method == "session/prompt" {
+        if w.closed.contains(session) {
+            fk_error(mut w, p, id, -32002, "Session not found: $session")
+            return
+        }
+        let text = std.bytes.Bytes.new()
+        let kinds: Vec<str> = []
+        if params.get("prompt") is .Some(.Arr(blocks)) {
+            for b in blocks {
+                if b.str_at("text") is .Some(t) { text.push_str(t) }
+                if b.str_at("type") is .Some(t) { kinds.push(t.clone()) }
+            }
+        }
+        let text = std.text.from_utf8_lossy(text.view_of())
+        if w.procs[p].turn is .Some(_) {
+            // Sent while a turn goes on: the first prompt ends at once, without its usage; the turn goes on.
+            let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+            fk_result(mut w, p, turn.id, "{\"stopReason\":\"end_turn\"}")
+            w.procs[p].turn = .Some(FkTurn { id: turn.id.clone(), session: turn.session.clone(), text: turn.text.clone(), kinds: turn.kinds.clone(), stage: turn.stage.clone(), steered: .Some((id.clone(), text.clone())) })
+            let long = match turn.stage { .Long => true, _ => false }
+            if long { fk_reply(mut w, p, "書きおわり。") }
+            return
+        }
+        w.procs[p].turn = .Some(FkTurn { id: id.clone(), session: session.clone(), text: text, kinds: std.text.join(kinds, ","), stage: .Long, steered: .None })
+        fk_begin_turn(mut w, p)
+    } else {
+        fk_error(mut w, p, id, -32601, "Method not found: $method")
+    }
+}
+
+priv fn fk_close_output(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    if w.procs[p].output >= 0 {
+        gasho.c.C.fd_close(w.procs[p].output)
+        w.procs[p].output = -1i32
+    }
+}
+
+priv fn fk_exit(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    if !w.procs[p].alive { return }
+    w.procs[p].alive = false
+    w.procs[p].turn = .None
+    fk_close_output(mut w, p)
+    gasho.c.C.fd_close(w.procs[p].input)
+    w.running -= 1
+}
+
+priv fn fk_step(mut w: FkWorld, ready: Vec<u64>, mut buf: Vec<u8>) needs { gasho.c.C } {
+    // What was held and is let go.
+    while w.released.try_pop() is .Some(method) {
+        let at: Option<u64> = .None
+        for i in 0..w.held.len() {
+            if w.held[i].1.str_at("method") == .Some(method.clone()) {
+                at = .Some(i)
+                break
+            }
+        }
+        if at is .Some(i) {
+            match try w.held.remove(i) {
+                .Ok(h) => {
+                    let id: gasho.json.Value = match h.1.get("id") { .Some(x) => x.clone(), .None => gasho.json.Value.Null }
+                    fk_answer_request(mut w, h.0, h.1, method, id)
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    for p in 0..w.procs.len() {
+        let gated = match w.procs[p].turn { .Some(t) => match t.stage { .Gate => true, _ => false }, .None => false }
+        if gated && w.gate_open > 0 {
+            w.gate_open -= 1
+            let session = match w.procs[p].turn { .Some(t) => t.session.clone(), .None => "".clone() }
+            fk_chunk(mut w, p, session, "agent_message_chunk", "書きおわり。")
+            fk_after_gate(mut w, p)
+        }
+    }
+    for p in ready {
+        if !w.procs[p].alive { continue }
+        let n = gasho.c.C.fd_read(w.procs[p].input, mut buf)
+        if n <= 0 {
+            // The input closed: agy ends.
+            fk_exit(mut w, p)
+            continue
+        }
+        w.procs[p].rx.push_bytes(buf[0..n.to_u64()])
+        loop {
+            let view = w.procs[p].rx.view_of()
+            let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+            if end >= view.len() { break }
+            let line = std.text.from_utf8_lossy(view[0..end])
+            let left = std.bytes.Bytes.new()
+            left.push_bytes(view[(end + 1)..view.len()])
+            w.procs[p].rx = move left
+            let m = fk_json(line)
+            if !m.is_null() {
+                w.received.push(m.clone())
+                fk_on_message(mut w, p, m)
+            }
+        }
+    }
+}
+
+priv fn fk_run(move r: FkRun) needs { gasho.c.C } {
+    let FkRun { world, wake } = move r
+    let buf = Vec.filled<u8>(65536, 0)
+    let done = false
+    let ready: Vec<u64> = Vec.new()
+    while !done {
+        let fds: Vec<i32> = [wake]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let of: Vec<u64> = []
+        world.with_mutex { mut w =>
+            fk_step(mut w, ready, mut buf)
+            done = w.stop
+            for p in 0..w.procs.len() {
+                if w.procs[p].alive {
+                    fds.push(w.procs[p].input)
+                    events.push(gasho.tn.READ)
+                    of.push(p)
+                }
+            }
+        }
+        if done { break }
+        let _ = gasho.c.C.poll(fds, mut events, 20i64)
+        if events[0] != 0 {
+            while gasho.c.C.fd_read(wake, mut buf) >= 65536 {}
+        }
+        ready = Vec.new()
+        for i in 0..of.len() {
+            if events[i + 1] != 0 { ready.push(of[i]) }
+        }
+    }
+    world.with_mutex { mut w =>
+        for p in 0..w.procs.len() { fk_exit(mut w, p) }
+    }
+    gasho.c.C.fd_close(wake)
+    world.release_mutex()
+}

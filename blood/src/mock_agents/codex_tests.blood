@@ -1,0 +1,772 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex.rs. The app-server is polled here, and spoken to over its socket without gasho-daemon's client.
+namespace gasho.mock
+
+const CX_ACCOUNT: str = "accounts/codex/0f8fad5b-d9cb-469f-a165-70867728950e"
+
+/// What the app-server on stdio answered to `lines`, after `wait_ms`.
+priv fn cx_stdio(lines: str, who: Option<Account>, wait_ms: u64, login_ms: u64) -> Vec<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let s = codex_stdio_new(who, login_ms)
+    for line in std.text.lines(lines) { s.line(line.clone()) }
+    let until = gasho.time.now_ms() + wait_ms.to_i64()
+    loop {
+        let _ = s.tick()
+        if gasho.time.now_ms() >= until { break }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    let out: Vec<gasho.json.Value> = []
+    for l in s.said { out.push(ag_json(l.clone())) }
+    out
+}
+
+priv fn cxt_result(v: gasho.json.Value) -> gasho.json.Value {
+    v.get("result") ?? gasho.json.Value.Null
+}
+
+priv fn cx_at(v: gasho.json.Value, path: str) -> gasho.json.Value {
+    let at = v.clone()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let index: Option<u64> = try std.num.parse_u64(part)
+        match index {
+            .Some(i) => {
+                at = match at {
+                    .Arr(a) => if i < a.len() { a[i].clone() } else { gasho.json.Value.Null }
+                    _ => gasho.json.Value.Null
+                }
+            }
+            .None => {
+                let next: gasho.json.Value = at.get(part) ?? gasho.json.Value.Null
+                at = next
+            }
+        }
+    }
+    at
+}
+
+priv fn cx_str_at(v: gasho.json.Value, path: str) -> str {
+    match cx_at(v, path).as_str() { .Some(s) => s.clone(), .None => "".clone() }
+}
+
+priv fn cx_list(v: gasho.json.Value) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    if v is .Arr(a) {
+        for x in a { out.push(x.clone()) }
+    }
+    out
+}
+
+// Rust: mock_agents::codex::tests::a_login_with_a_device_code_ends_by_itself_and_logs_the_account_of_codex_home_in
+test "a codex login with a device code ends by itself and logs the account in" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = "$mocks/$CX_ACCOUNT"
+        mt_mkdir(dir)
+        let account = account_of(.Codex, mocks, .Some(dir.clone()))
+        let read = "{\"id\":1,\"method\":\"account/read\",\"params\":{}}"
+        let before = cx_stdio(read, .Some(account.clone()), 0, 20)
+        assert gasho.accounts.codex_state_of(cxt_result(before[0])).status == .LoginRequired
+        let start = "{\"id\":2,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}"
+        let said = cx_stdio(start, .Some(account.clone()), 60, 20)
+        let login = cxt_result(said[0])
+        assert cx_str_at(login, "verificationUrl") == "https://example.com/gasho-mock-login?agent=codex"
+        assert cx_str_at(login, "userCode").starts_with("MOCK-")
+        assert cx_str_at(said[1], "method") == "account/login/completed"
+        assert cx_str_at(said[1], "params/loginId") == cx_str_at(login, "loginId")
+        assert gasho.json.write(cx_at(said[1], "params/success")) == "true"
+        match try std.sys.Fs.list(dir) {
+            .Ok(entries) => assert entries.len() == 1 && entries[0].name == "auth.json"
+            .Err(_) => assert false
+        }
+        let after = cx_stdio("$read\n{\"id\":3,\"method\":\"account/rateLimits/read\",\"params\":null}", .Some(account.clone()), 0, 20)
+        let st = gasho.accounts.codex_state_of(cxt_result(after[0]))
+        assert st.status == .Available
+        assert st.email == .Some("codex-1@example.com".clone()) && st.plan == .Some("pro".clone())
+        // Its usage is its own, not "home"'s.
+        let home = rate_limits_of(.Some(home_identity(.Codex)))
+        assert gasho.json.write(cx_at(after[1], "result/rateLimits/primary")) != gasho.json.write(cx_at(home, "primary"))
+    }
+}
+
+// Rust: mock_agents::codex::tests::a_login_given_up_does_not_log_in
+test "a codex login given up does not log in" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = "$mocks/$CX_ACCOUNT"
+        mt_mkdir(dir)
+        let account = account_of(.Codex, mocks, .Some(dir.clone()))
+        let s = codex_stdio_new(.Some(account.clone()), 20)
+        s.line("{\"id\":1,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}")
+        let login = cx_str_at(ag_json(s.said[0].clone()), "result/loginId")
+        s.line("{\"id\":2,\"method\":\"account/login/cancel\",\"params\":{\"loginId\":${ag_quoted(login)}}}")
+        std.sys.Clock.sleep(std.time.millis(60i64))
+        assert !s.tick()
+        let all = std.text.join(s.said, "\n")
+        assert all.contains("\"status\":\"canceled\"")
+        assert !all.contains("account/login/completed")
+        assert account.identity().is_none()
+    }
+}
+
+// ---- The app-server on a socket ----
+
+priv enum CxClient {
+    Accept
+    Decline
+    Form(gasho.proto.PermissionDecision)
+}
+
+priv struct CxHeard {
+    method: str
+    params: gasho.json.Value
+}
+
+priv linear struct CxPeer {
+    app: CxApp
+    listener: i32
+    fd: i32
+    input: std.bytes.Bytes
+    heard: Vec<CxHeard>
+    cards: Vec<gasho.proto.PermissionRequestInfo>
+    next: u64
+}
+
+priv fn cx_peer(dir: str) -> CxPeer needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let socket = "$dir/s.sock"
+    let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket)).to_i32()
+    let app = cx_app_new(codex_store_of(dir), listener)
+    app.server.pace_ms = 1
+    app.server.background_floor = 10
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 1000).to_i32()
+    assert listener >= 0 && fd >= 0
+    gasho.c.C.fd_nonblock(fd, 1u8)
+    let hello = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    let _ = gasho.c.C.fd_write(fd, std.bytes.of_str(hello))
+    let p = CxPeer { app: move app, listener: listener, fd: fd, input: std.bytes.Bytes.new(), heard: Vec.new(), cards: Vec.new(), next: 1 }
+    let open = false
+    let until = gasho.time.now_ms() + 5000
+    while !open && gasho.time.now_ms() < until {
+        p.app.poll(10)
+        p.take()
+        let text = std.text.from_utf8_lossy(p.input.view_of())
+        match try text.find("\r\n\r\n") {
+            .Ok(end) => {
+                let rest: Vec<u8> = []
+                let data = p.input.view_of()
+                for i in end + 4..data.len() { rest.push(data[i]) }
+                p.input = std.bytes.Bytes.from_vec(move rest)
+                open = true
+            }
+            .Err(_) => {}
+        }
+    }
+    assert open
+    p
+}
+
+priv fn CxPeer.close(move p: CxPeer) needs { std.sys.Threads, gasho.c.C } {
+    let CxPeer { app, listener, fd, input: _, heard: _, cards: _, next: _ } = move p
+    app.close()
+    gasho.c.C.fd_close(fd)
+    gasho.c.C.fd_close(listener)
+}
+
+/// What has come from the server.
+priv fn CxPeer.take(mut p: CxPeer) needs { gasho.c.C } {
+    loop {
+        let buf: Vec<u8> = []
+        for _ in 0..65536u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read(p.fd, mut buf)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { p.input.push_byte(buf[i]) }
+    }
+}
+
+priv fn CxPeer.send(mut p: CxPeer, v: gasho.json.Value) needs { gasho.c.C } {
+    let out = std.bytes.Bytes.new()
+    let text = gasho.json.write(v)
+    ws_frame(mut out, 1u8, std.bytes.of_str(text))
+    let _ = gasho.c.C.fd_write(p.fd, out.view_of())
+}
+
+priv fn cx_reply_of_client(client: CxClient, id: gasho.json.Value, method: str, params: gasho.json.Value, mut cards: Vec<gasho.proto.PermissionRequestInfo>) -> gasho.json.Value needs { std.sys.Clock, std.sys.Random } {
+    match client {
+        .Accept => ag_json("{\"decision\":\"accept\"}")
+        .Decline => ag_json("{\"decision\":\"decline\"}")
+        .Form(decision) => {
+            match gasho.codex.map.request_of(id, method, params, .None, 0) {
+                .Some(r) => {
+                    cards.push(r.info.clone())
+                    let picked: Vec<i64> = [2]
+                    let answers: Vec<gasho.proto.QuestionAnswer> = [gasho.proto.QuestionAnswer { picked: move picked, text: .None }]
+                    match try gasho.codex.map.reply_of(r, decision, .Some(move answers)) {
+                        .Ok(v) => v.clone()
+                        .Err(_) => gasho.json.Value.Null
+                    }
+                }
+                .None => gasho.json.Value.Null
+            }
+        }
+    }
+}
+
+/// Polls once; the answer with the id `want`, when it came.
+priv fn CxPeer.step(mut p: CxPeer, client: CxClient, want: u64) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    p.app.poll(10)
+    p.take()
+    let got: Option<gasho.json.Value> = .None
+    loop {
+        let bad = false
+        let frame: WsFrame = match ws_parse(p.input.view_of(), 0, mut bad) { .Some(f) => f.clone(), .None => { break } }
+        let rest: Vec<u8> = []
+        let data = p.input.view_of()
+        for i in frame.used..data.len() { rest.push(data[i]) }
+        p.input = std.bytes.Bytes.from_vec(move rest)
+        let v = ag_json(std.text.from_utf8_lossy(frame.body.view_of()).clone())
+        match v.str_at("method") {
+            .Some(method) => {
+                let params: gasho.json.Value = v.get("params") ?? gasho.json.Value.Null
+                if v.get("id") is .Some(id) {
+                    let reply = gasho.json.object_new()
+                    reply.set("id", id.clone())
+                    reply.set("result", cx_reply_of_client(client, id.clone(), method, params, mut p.cards))
+                    p.heard.push(CxHeard { method: method.clone(), params: params.clone() })
+                    p.send(reply)
+                } else {
+                    p.heard.push(CxHeard { method: method.clone(), params: params.clone() })
+                }
+            }
+            .None => {
+                if v.get("id") is .Some(id) {
+                    if id.as_u64() == .Some(want) { got = .Some(v.clone()) }
+                }
+            }
+        }
+    }
+    got
+}
+
+/// Sends a request and goes on until its answer.
+priv fn CxPeer.request(mut p: CxPeer, client: CxClient, method: str, params: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let id = p.next
+    p.next += 1
+    let v = gasho.json.object_new()
+    v.set("id", gasho.json.num(id.to_i64()))
+    v.set_str("method", method)
+    v.set("params", ag_json(params))
+    p.send(v)
+    let until = gasho.time.now_ms() + 10000
+    while gasho.time.now_ms() < until {
+        if p.step(client, id) is .Some(a) { return a.clone() }
+    }
+    gasho.json.Value.Null
+}
+
+priv fn CxPeer.idles(p: CxPeer) -> u64 {
+    let n: u64 = 0
+    for h in p.heard {
+        if h.method == "thread/status/changed" && cx_str_at(h.params, "status/type") == "idle" { n += 1 }
+    }
+    n
+}
+
+priv fn CxPeer.idle_after(mut p: CxPeer, client: CxClient, n: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let until = gasho.time.now_ms() + 20000
+    while p.idles() < n && gasho.time.now_ms() < until {
+        let _ = p.step(client, 0)
+    }
+    assert p.idles() >= n
+}
+
+/// A thread of the mock in `cwd`: its id.
+priv fn CxPeer.thread_in(mut p: CxPeer, cwd: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    cx_str_at(p.request(.Accept, "thread/start", "{\"cwd\":${ag_quoted(cwd)}}"), "result/thread/id")
+}
+
+priv fn cx_input(thread: str, text: str) -> str {
+    "{\"threadId\":${ag_quoted(thread)},\"input\":[{\"type\":\"text\",\"text\":${ag_quoted(text)}}]}"
+}
+
+/// A thread of the mock, and a turn of `text` in it, to its end.
+priv fn CxPeer.turn_of(mut p: CxPeer, client: CxClient, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let id = p.thread_in("/w")
+    let idles = p.idles()
+    let _ = p.request(client, "turn/start", cx_input(id, text))
+    p.idle_after(client, idles + 1)
+    id
+}
+
+/// The items that ended, of `kind`.
+priv fn CxPeer.done_items(p: CxPeer, kind: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for h in p.heard {
+        if h.method == "item/completed" && cx_str_at(h.params, "item/type") == kind { out.push(cx_at(h.params, "item")) }
+    }
+    out
+}
+
+priv fn CxPeer.texts(p: CxPeer) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in p.done_items("agentMessage") { out.push(cx_str_at(i, "text")) }
+    out
+}
+
+priv fn CxPeer.count(p: CxPeer, method: str) -> u64 {
+    let n: u64 = 0
+    for h in p.heard { if h.method == method { n += 1 } }
+    n
+}
+
+priv fn CxPeer.find(p: CxPeer, method: str) -> gasho.json.Value {
+    for h in p.heard { if h.method == method { return h.params.clone() } }
+    gasho.json.Value.Null
+}
+
+priv fn cx_statuses(turns: gasho.json.Value) -> str {
+    let out: Vec<str> = []
+    for t in cx_list(cx_at(turns, "result/data")) { out.push(cx_str_at(t, "status")) }
+    std.text.join(out, ",")
+}
+
+// Rust: mock_agents::codex::tests::a_turn_streams_its_answer_runs_a_command_counts_its_tokens_and_ends_idle
+test "a codex turn streams its answer, runs a command, counts tokens and ends idle" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let started = p.request(.Accept, "thread/start", "{\"cwd\":\"/w\"}")
+        let id = cx_str_at(started, "result/thread/id")
+        assert cx_str_at(started, "result/thread/status/type") == "idle"
+        let turn = p.request(.Accept, "turn/start", cx_input(id, "こんにちは"))
+        assert !cx_str_at(turn, "result/turn/id").is_empty()
+        p.idle_after(.Accept, 1)
+        for want in ["turn/started".clone(), "item/agentMessage/delta".clone(), "item/completed".clone(), "thread/tokenUsage/updated".clone(), "turn/completed".clone()] {
+            assert p.count(want) > 0
+        }
+        let items = p.request(.Accept, "thread/items/list", "{\"threadId\":${ag_quoted(id)}}")
+        let types: Vec<str> = []
+        for i in cx_list(cx_at(items, "result/data")) { types.push(cx_str_at(i, "item/type")) }
+        assert std.text.join(types, ",") == "userMessage,agentMessage,commandExecution,agentMessage"
+        let turns = p.request(.Accept, "thread/turns/list", "{\"threadId\":${ag_quoted(id)},\"sortDirection\":\"asc\"}")
+        assert cx_str_at(turns, "result/data/0/status") == "completed"
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::a_command_that_asks_waits_for_the_answer_and_a_refusal_ends_the_turn_without_it
+test "a codex command that asks waits, and a refusal ends the turn without it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let _ = p.turn_of(.Decline, "許可を求めて")
+        let asked = p.find("item/commandExecution/requestApproval")
+        assert cx_str_at(asked, "command") == asked_command()
+        let waiting = false
+        let declined = false
+        for h in p.heard {
+            if h.method == "thread/status/changed" && gasho.json.write(cx_at(h.params, "status/activeFlags")) == "[\"waitingOnApproval\"]" { waiting = true }
+            if h.method == "item/completed" && cx_str_at(h.params, "item/status") == "declined" { declined = true }
+        }
+        assert waiting && declined
+        let texts = p.texts()
+        assert texts[texts.len() - 1] == DECLINED_TEXT
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::an_error_fails_the_turn_with_its_message
+test "a codex error fails the turn with its message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let _ = p.turn_of(.Accept, "エラーを")
+        let done = p.find("turn/completed")
+        assert cx_str_at(done, "turn/status") == "failed"
+        assert cx_str_at(done, "turn/error/message") == fail_message()
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::the_sample_conversation_is_listed_for_its_folder_and_read_back_whole
+test "the codex sample conversation is listed for its folder and read back whole" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        assert codex_store_of(t.path()).save(sample_conversation("sample-codex", "/w", gasho.time.now_ms(), .Codex)) is .Ok(_)
+        let list = p.request(.Accept, "thread/list", "{\"cwd\":\"/w\",\"limit\":50}")
+        assert cx_str_at(list, "result/data/0/id") == "sample-codex"
+        assert cx_str_at(list, "result/data/0/name") == SAMPLE_TITLE
+        let other = p.request(.Accept, "thread/list", "{\"cwd\":\"/x\",\"limit\":50}")
+        assert gasho.json.write(cx_at(other, "result/data")) == "[]"
+        let resumed = p.request(.Accept, "thread/resume", "{\"threadId\":\"sample-codex\",\"excludeTurns\":true}")
+        assert cx_str_at(resumed, "result/thread/cwd") == "/w"
+        let turns = p.request(.Accept, "thread/turns/list", "{\"threadId\":\"sample-codex\",\"sortDirection\":\"asc\",\"limit\":100}")
+        assert cx_statuses(turns) == "completed,completed,completed,completed,failed"
+        let missing = p.request(.Accept, "thread/resume", "{\"threadId\":\"nope\"}")
+        assert cx_str_at(missing, "error/message").contains("no rollout found")
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::a_turn_left_by_an_app_server_that_ended_is_read_as_interrupted_and_the_others_as_they_ended
+test "a turn left by an app-server that ended is read as interrupted" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let left = sample_conversation("left", "/w", gasho.time.now_ms(), .Codex)
+        let at = left.turns.len() - 1
+        let last = left.turns[at].clone()
+        last.outcome = .InProgress
+        last.error = .None
+        last.completed_ms = .None
+        let turn = last.id.clone()
+        left.turns[at] = move last
+        assert codex_store_of(t.path()).save(left) is .Ok(_)
+        let resumed = p.request(.Accept, "thread/resume", "{\"threadId\":\"left\",\"excludeTurns\":true}")
+        assert cx_str_at(resumed, "result/thread/status/type") == "idle"
+        let turns = p.request(.Accept, "thread/turns/list", "{\"threadId\":\"left\",\"sortDirection\":\"asc\"}")
+        assert cx_statuses(turns) == "completed,completed,completed,completed,interrupted"
+        p.close()
+
+        // The one an app-server works in goes on.
+        let app = cx_app_new(codex_store_of(t.path()), -1)
+        app.server.hold("left", turn)
+        match app.server.load("left") {
+            .Ok(read) => assert read.turns[read.turns.len() - 1].outcome == .InProgress
+            .Err(_) => assert false
+        }
+        app.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::set_steps_is_a_call_of_gashos_mcp_server_that_gasho_daemon_names_as_claude_code_does
+test "set_steps is a call of Gasho's MCP server named as Claude Code names it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let turn = sample_turn("工程に分けて", 0, "t1", 0, .Codex)
+        let calls: Vec<gasho.json.Value> = []
+        for i in items_of(turn, "/w") { if i.str_at("type") == .Some("mcpToolCall".clone()) { calls.push(i.clone()) } }
+        assert calls.len() == 4
+        match gasho.codex.map.tool_of(calls[0]) {
+            .Some(call) => {
+                assert call.name == "mcp__gasho__set_steps"
+                assert gasho.json.write(call.input) == gasho.json.write(set_steps_input(0))
+            }
+            .None => assert false
+        }
+        assert cx_str_at(calls[0], "status") == "completed"
+        let (said, _) = gasho.sessions.steps.answer(set_steps_input(0))
+        assert cx_str_at(calls[0], "result/content/0/text") == said
+        assert cx_str_at(mcp_item("i", "set_steps", gasho.json.object_new(), .None), "status") == "inProgress"
+    }
+}
+
+// Rust: mock_agents::codex::tests::skills_list_gives_the_scenarios_of_codex_as_gasho_daemon_lists_them
+test "skills/list gives the scenarios of Codex as gasho-daemon lists them" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let more: Vec<File> = [added_file()]
+        let scenarios = scenarios_with(move more)
+        let listed = cx_skills_list(scenarios, ag_json("{\"cwds\":[\"/w\"]}"))
+        assert cx_str_at(listed, "data/0/cwd") == "/w"
+        let got = gasho.codex.map.skills_of(listed)
+        // compact comes first, as Codex's own.
+        assert got[0].name == "compact"
+        let offered = scenarios.offered(.Codex)
+        assert got.len() == offered.len() + 1
+        for s in offered {
+            let found = false
+            for i in 1..got.len() {
+                if got[i].name == s.command() && got[i].description == .Some(s.listed()) { found = true }
+            }
+            assert found
+        }
+        // In the order of the names.
+        for i in 2..got.len() { assert got[i - 1].name < got[i].name }
+        let hello = false
+        for s in got { if s.name == "mock:hello" { hello = true } }
+        assert hello
+    }
+}
+
+// Rust: mock_agents::codex::tests::a_scenario_chosen_from_the_slash_runs_with_the_skill_that_gasho_daemon_gives_turn_start
+test "a scenario chosen from the slash runs with the skill given to turn/start" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let id = p.thread_in("/w")
+        let listed = cxt_result(p.request(.Accept, "skills/list", "{\"cwds\":[\"/w\"]}"))
+        let text = "/mock:error"
+        let name: str = gasho.codex.map.slash_name(text) ?? "".clone()
+        let path: str = gasho.codex.map.skill_path(listed, name) ?? "".clone()
+        assert !path.is_empty()
+        let none: Vec<str> = []
+        let input = gasho.codex.map.skill_input(text, none, name, path)
+        let _ = p.request(.Accept, "turn/start", "{\"threadId\":${ag_quoted(id)},\"input\":${gasho.json.write(input)}}")
+        p.idle_after(.Accept, 1)
+        assert cx_str_at(p.find("turn/completed"), "turn/error/message") == fail_message()
+        // The skill chooses, whatever the text says.
+        let input = gasho.codex.map.skill_input("長い返事を", none, "mock:error", path)
+        let _ = p.request(.Accept, "turn/start", "{\"threadId\":${ag_quoted(id)},\"input\":${gasho.json.write(input)}}")
+        p.idle_after(.Accept, 2)
+        let failed: u64 = 0
+        for h in p.heard { if h.method == "turn/completed" && cx_str_at(h.params, "turn/status") == "failed" { failed += 1 } }
+        assert failed == 2
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::the_question_is_requested_as_user_input_shown_as_gashos_card_and_its_answer_is_quoted_after_it
+test "the codex question is requested as user input and its answer is quoted" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let decisions: Vec<gasho.proto.PermissionDecision> = [.Allow, .Deny]
+        for decision in decisions {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+            defer t.close() catch { _ => {} }
+            let p = cx_peer(t.path())
+            let _ = p.turn_of(.Form(decision), "/mock:question")
+            let card = p.cards[0].clone()
+            assert card.tool_name == "AskUserQuestion"
+            match card.questions {
+                .Some(qs) => {
+                    let q = qs[0].clone()
+                    assert q.question == "調べたことを、どの形でまとめますか？"
+                    assert q.header == .Some("まとめ方".clone())
+                    assert q.options.len() == 3
+                }
+                .None => assert false
+            }
+            let waiting = false
+            for h in p.heard {
+                if h.method == "thread/status/changed" && gasho.json.write(cx_at(h.params, "status/activeFlags")) == "[\"waitingOnUserInput\"]" { waiting = true }
+            }
+            assert waiting
+            let texts = p.texts()
+            if decision == .Allow {
+                assert texts[1].starts_with("「文章」でまとめます。")
+                assert texts[texts.len() - 1].contains("答え：文章")
+            } else {
+                assert texts[texts.len() - 1] == UNANSWERED_TEXT
+                assert texts.len() == 2
+            }
+            p.close()
+        }
+    }
+}
+
+// Rust: mock_agents::codex::tests::the_images_write_the_png_in_the_folder_of_the_thread_before_the_text
+test "the codex images write the PNG in the thread's folder before the text" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let work = "${t.path()}/work"
+        mt_mkdir(work)
+        let p = cx_peer(t.path())
+        let id = p.thread_in(work)
+        let _ = p.request(.Accept, "turn/start", cx_input(id, "画像を見せて"))
+        p.idle_after(.Accept, 1)
+        let want = image_bytes()
+        match try std.sys.Fs.read("$work/gasho-mock/mock-image.png") {
+            .Ok(got) => {
+                assert got.len() == want.len()
+                for i in 0..got.len() { assert got[i] == want[i] }
+            }
+            .Err(_) => assert false
+        }
+        let texts = p.texts()
+        assert texts.len() == 1 && texts[0].contains("![モックが書いた 4 色の帯の画像](gasho-mock/mock-image.png)")
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::the_wait_is_a_command_that_gasho_daemon_reads_as_session_wait
+test "the codex wait is a command that gasho-daemon reads as session wait" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let thread = p.turn_of(.Accept, "/mock:wait")
+        let found: u64 = 0
+        for h in p.heard {
+            if h.method != "item/started" || cx_str_at(h.params, "item/type") != "commandExecution" { continue }
+            if gasho.codex.sessions.command_of(cx_at(h.params, "item")) is .Some(c) {
+                if gasho.sessions.awaiting.wait_of_command(c) is .Some(w) {
+                    assert w.waits_for == "CI（ci.yml）の結果" && w.then == "落ちたら直して push し直す"
+                    found += 1
+                }
+            }
+        }
+        assert found == 1
+        let done = false
+        for i in p.done_items("commandExecution") {
+            if !cx_str_at(i, "command").contains("session wait") { continue }
+            assert cx_str_at(i, "status") == "completed"
+            assert cx_str_at(i, "aggregatedOutput").contains(thread)
+            done = true
+        }
+        assert done
+        let texts = p.texts()
+        let bullets: u64 = 0
+        for l in std.text.lines(texts[texts.len() - 1]) { if l.starts_with("- ") { bullets += 1 } }
+        assert bullets >= 3
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::a_command_is_wrapped_as_codex_wraps_it_and_unwrapped_whole
+test "a command is wrapped as Codex wraps it and unwrapped whole" {
+    let commands: Vec<str> = ["ls".clone(), "gasho-daemon session wait --for 'a b' --then \"c\"".clone(), "echo '$$HOME' `x` \\".clone()]
+    for c in commands {
+        assert gasho.codex.map.unwrapped(wrapped(c)) == .Some(c.clone())
+    }
+}
+
+priv fn cx_mcp(tools: gasho.mcp.Tools, key: str, socket: str) -> gasho.session_args.GashoMcp {
+    let server = gasho.session_args.GashoMcp { program: "/g/gasho-daemon".clone(), tools: tools }
+    server.with_screen(key, socket)
+}
+
+priv fn cx_start_with(mcp: gasho.session_args.GashoMcp) -> str {
+    let start = ag_json("{\"cwd\":\"/w\"}")
+    mcp.add_to_codex(mut start)
+    gasho.json.write(start)
+}
+
+// Rust: mock_agents::codex::tests::the_screen_tools_go_to_the_control_socket_as_mcp_tool_calls_and_a_refusal_ends_the_turn
+test "the codex screen tools go to the control socket and a refusal ends the turn" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let answers: Vec<gasho.json.Value> = [shot_answer(), refused_answer("利用者が断りました。")]
+        let d = fake_daemon(answers)?
+        let tools = gasho.mcp.Tools.all()
+        tools.screen = true
+        let mcp = cx_mcp(tools, d.env.key, d.env.socket)
+        let p = cx_peer(t.path())
+        let id = cx_str_at(p.request(.Accept, "thread/start", cx_start_with(mcp)), "result/thread/id")
+        let _ = p.request(.Accept, "turn/start", cx_input(id, "/mock:screen-operate"))
+        p.idle_after(.Accept, 1)
+        let calls = p.done_items("mcpToolCall")
+        assert cx_str_at(calls[0], "tool") == "screen_screenshot"
+        assert cx_str_at(calls[0], "status") == "completed"
+        assert cx_str_at(calls[0], "result/content/0/type") == "image"
+        assert gasho.codex.map.tool_failed(calls[1])
+        let texts = p.texts()
+        assert texts[texts.len() - 1] == SCREEN_REFUSED_TEXT
+
+        // A thread given no screen tools.
+        let other = p.thread_in("/w")
+        let _ = p.request(.Accept, "turn/start", cx_input(other, "/mock:screen"))
+        p.idle_after(.Accept, 2)
+        let last = ""
+        for h in p.heard {
+            if h.method == "item/completed" && cx_str_at(h.params, "threadId") == other && cx_str_at(h.params, "item/type") == "agentMessage" {
+                last = cx_str_at(h.params, "item/text")
+            }
+        }
+        assert last.contains("Gasho の画面の道具がありません")
+        p.close()
+        let asked: Vec<str> = []
+        for a in d.asked() { asked.push(a.str_at("tool") ?? "".clone()) }
+        assert std.text.join(asked, ",") == "screen_screenshot,screen_click"
+    }
+}
+
+// Rust: mock_agents::codex::tests::fast_plan_a_goal_and_the_orchestration_tools_are_switched_as_codexs_and_told
+test "fast, plan, a goal and the orchestration tools are switched and told" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let p = cx_peer(t.path())
+        let models = gasho.codex.map.models_of(cxt_result(p.request(.Accept, "model/list", "{}")))
+        assert models[0].fast
+        let started = cxt_result(p.request(.Accept, "thread/start", "{\"cwd\":\"/w\"}"))
+        let id = cx_str_at(started, "thread/id")
+        let quoted = ag_quoted(id)
+        assert cx_str_at(started, "serviceTier") == "default" && cx_str_at(started, "collaborationMode/mode") == "default"
+        let _ = p.request(.Accept, "turn/start", cx_input(id, "/mock:switches"))
+        p.idle_after(.Accept, 1)
+        let texts = p.texts()
+        assert texts[texts.len() - 1].contains("- Plan：オフ\n- Fast：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし")
+
+        let _ = p.request(.Accept, "thread/settings/update", "{\"threadId\":$quoted,\"serviceTier\":\"${gasho.codex.map.FAST_TIER}\"}")
+        let _ = p.request(.Accept, "thread/settings/update", "{\"threadId\":$quoted,\"collaborationMode\":{\"mode\":\"plan\",\"settings\":{}}}")
+        let _ = p.request(.Accept, "thread/goal/set", "{\"threadId\":$quoted,\"objective\":\"試験をすべて通す\",\"status\":\"active\"}")
+        let _ = p.request(.Accept, "thread/unsubscribe", "{\"threadId\":$quoted}")
+        // Loaded again with the tools, as gasho-daemon gives them to a thread that has started.
+        let tools = gasho.mcp.Tools.all()
+        tools.orchestration = true
+        let mcp = cx_mcp(tools, "key", "/s")
+        let with = ag_json("{}")
+        mcp.add_to_codex(mut with)
+        with.set_str("threadId", id)
+        let again = cxt_result(p.request(.Accept, "thread/resume", gasho.json.write(with)))
+        assert cx_str_at(again, "serviceTier") == gasho.codex.map.FAST_TIER && cx_str_at(again, "collaborationMode/mode") == "plan"
+        let _ = p.request(.Accept, "turn/start", cx_input(id, "/mock:switches"))
+        p.idle_after(.Accept, 2)
+        let texts = p.texts()
+        assert texts[texts.len() - 1].contains("- Plan：オン\n- Fast：オン\n- ゴール：試験をすべて通す\n- オーケストレーションの道具：あり")
+
+        // It leaves Plan by itself, and tells so.
+        let _ = p.request(.Accept, "turn/start", cx_input(id, "/mock:leave-plan"))
+        p.idle_after(.Accept, 3)
+        let texts = p.texts()
+        assert texts[texts.len() - 1].contains("- Plan：オフ\n- Fast：オン")
+        let settings: Vec<gasho.json.Value> = []
+        for h in p.heard { if h.method == "thread/settings/updated" { settings.push(cx_at(h.params, "threadSettings")) } }
+        assert settings.len() == 3
+        assert cx_str_at(settings[2], "collaborationMode/mode") == "default"
+        assert gasho.orchestration.access_of_codex(settings[2]) == .Edit
+        p.close()
+    }
+}
+
+// Rust: mock_agents::codex::tests::the_orchestration_tools_go_to_the_control_socket_and_a_thread_without_them_gives_nothing
+test "the codex orchestration tools go to the control socket, and none without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cx-")?
+        defer t.close() catch { _ => {} }
+        let d = fake_daemon(orchestration_answers())?
+        let tools = gasho.mcp.Tools.all()
+        tools.orchestration = true
+        let mcp = cx_mcp(tools, d.env.key, d.env.socket)
+        let p = cx_peer(t.path())
+        let started = cxt_result(p.request(.Accept, "thread/start", cx_start_with(mcp)))
+        // It may give work that changes files.
+        assert gasho.orchestration.access_of_codex(started) == .Edit
+        let _ = p.request(.Accept, "turn/start", cx_input(cx_str_at(started, "thread/id"), "/mock:orchestrate-ask"))
+        p.idle_after(.Accept, 1)
+        let texts = p.texts()
+        let last = texts[texts.len() - 1].clone()
+
+        // One without them.
+        let _ = p.turn_of(.Accept, "/mock:orchestrate-ask")
+        let texts = p.texts()
+        assert texts[texts.len() - 1] == ORCHESTRATION_NO_TOOLS_TEXT
+        p.close()
+        check_turn(d.asked(), last)
+    }
+}
+
+/// The calls of a turn of orchestrate-ask with orchestration_answers, and its last text.
+pub fn check_turn(asked: Vec<gasho.json.Value>, last: str) {
+    let tools: Vec<str> = []
+    for a in asked {
+        tools.push(a.str_at("tool") ?? "".clone())
+        assert a.str_at("op") == .Some("orchestration.call".clone()) && a.str_at("key") == .Some("key-1".clone())
+    }
+    assert std.text.join(tools, ",") == "orchestration_roster,orchestration_delegate,orchestration_collect"
+    assert cx_str_at(asked[1], "arguments/tasks/0/agent") == "claude" && cx_str_at(asked[1], "arguments/tasks/1/agent") == "codex"
+    assert gasho.json.write(cx_at(asked[2], "arguments")) == "{\"sessions\":[\"s-1\",\"s-2\"]}"
+    assert last.starts_with("任せた作業の、いまの様子です。") && last.contains(COLLECTED_LINES)
+}

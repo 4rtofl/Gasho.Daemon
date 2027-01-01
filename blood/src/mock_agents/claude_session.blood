@@ -1,0 +1,1400 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The session of the mock of Claude Code (claude.rs, Session and interactive). It is one thread: what waits in a turn
+// (a pace, a hook, a dialog, a command) goes on reading the keys and the signals (cl_pump), as Claude Code does.
+namespace gasho.mock
+
+/// Work that a turn left running in the background: a command, or a subagent.
+pub enum Left {
+    Shell { id: str, tool_id: str, background: Background }
+    Agent { id: str, tool_id: str, subagent: Subagent }
+}
+
+pub fn Left.id(l: Left) -> str {
+    match l {
+        .Shell { id, .. } => id.clone()
+        .Agent { id, .. } => id.clone()
+    }
+}
+
+/// The work one turn left, which ends one after the other: the first of `left` at `at`.
+pub struct Ending {
+    pub at: i64
+    pub left: Vec<Left>
+}
+
+/// What a session of the mock holds.
+pub struct ClaudeSession {
+    pub tui: Tui
+    /// The tests' turns draw nowhere: the standard output is the test runner's.
+    pub draws: bool = true
+    /// A session's file in sessions/, which says its state, and what is in it.
+    pub reg_file: str
+    pub reg: gasho.json.Value
+    pub transcript: Transcript
+    pub settings: Vec<gasho.json.Value> = []
+    pub status_line: Option<str> = .None
+    pub session_id: str
+    pub cwd: str
+    pub model_name: str
+    pub cancel: bool = false
+    pub turns: u64 = 0
+    pub cost: f64 = 0.0
+    pub tokens: Usage = Usage {}
+    /// The control socket of the gasho-daemon that runs the mock (that of its state folder, which holds the mocks'
+    /// folder), where `gasho-daemon session wait` says what the session waits for.
+    pub control: Option<str> = .None
+    /// Where the sample files that Claude sends are put (files/ in the mocks' folder).
+    pub files: Option<str> = .None
+    /// The folder of the Reactions' conversations (reactions/ in the mocks' folder), and the sample folder, where a
+    /// step Automation has a Reaction run.
+    pub reactions: Option<str> = .None
+    /// The mocks' folder, where a step OlderPageError leaves its mark for gasho-daemon (fail_older_page).
+    pub home: Option<str> = .None
+    pub sample_folder: str
+    /// The work running in the background, in the order it started.
+    pub left: Vec<Left> = []
+    pub ending: Vec<Ending> = []
+    /// What gasho-daemon gave it for the screen tools (--mcp-config), when it did.
+    pub screen: Option<ScreenEnv> = .None
+    /// The goal /goal gave it last.
+    pub goal: Option<str> = .None
+    /// The messages that wait for their turn.
+    pub queue: Vec<str> = []
+    /// What the dialog's keys answered.
+    pub answered: Option<Decided> = .None
+    /// Hooks that no one waits for: they run on.
+    pub running: Vec<Child> = []
+    /// The standard input and the signals' pipe (-1: none, as in the tests).
+    pub key_fd: i32 = -1i32
+    pub signal_fd: i32 = -1i32
+    pub raw: u64 = 0
+    pub pending: Vec<u8> = []
+    /// For the tests: how long work left in the background runs on at least.
+    pub background_floor: u64 = 0
+}
+
+/// The session's file, with its new state.
+priv fn reg_set(mut s: ClaudeSession, status: str, waiting_for: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    s.reg.set_str("status", status)
+    match waiting_for {
+        .Some(w) => s.reg.set_str("waitingFor", w)
+        .None => { let _ = s.reg.remove("waitingFor") }
+    }
+    s.reg.set("statusUpdatedAt", gasho.json.num(gasho.time.now_ms()))
+    let tmp = "${s.reg_file}.tmp"
+    let text = gasho.json.write(s.reg)
+    let _ = try { std.sys.Fs.write(tmp, std.bytes.of_str(text))? }
+    let _ = try { std.sys.Fs.rename(tmp, s.reg_file)? }
+}
+
+pub fn ClaudeSession.draw(s: ClaudeSession) needs { gasho.c.C } {
+    if !s.draws { return }
+    let (w, h) = terminal_size()
+    let out = "\u{1b}[?25l"
+    let lines = s.tui.render(w, h)
+    for i in 0..lines.len() {
+        out.push("\u{1b}[${i + 1};1H${lines[i]}\u{1b}[K")
+    }
+    write_all_fd(1, std.bytes.of_str(out))
+}
+
+priv fn cl_say(mut s: ClaudeSession, line: str) needs { gasho.c.C } {
+    for l in line.split("\n") { s.tui.lines.push(l.clone()) }
+    s.draw()
+}
+
+/// Writes `piece` at the end of the last line.
+priv fn cl_add(mut s: ClaudeSession, piece: str) needs { gasho.c.C } {
+    let parts = piece.split("\n")
+    for i in 0..parts.len() {
+        if i == 0 {
+            if s.tui.lines.is_empty() {
+                s.tui.lines.push(parts[i].clone())
+            } else {
+                let last = s.tui.lines.len() - 1
+                s.tui.lines[last].push(parts[i])
+            }
+        } else {
+            s.tui.lines.push(parts[i].clone())
+        }
+    }
+    s.draw()
+}
+
+/// Ends the mock: its session's file goes, and the terminal is as it was.
+priv fn cl_leave(mut s: ClaudeSession) needs { std.sys.Fs, std.sys.Process, gasho.c.C } {
+    let _ = try { std.sys.Fs.remove(s.reg_file)? }
+    write_all_fd(1, std.bytes.of_str("\u{1b}[?2004l\u{1b}[?25h\r\n"))
+    if s.raw != 0 { gasho.c.C.raw_off(0, s.raw) }
+    std.sys.Process.exit(0u8)
+}
+
+/// One turn of the loop: waits `max_ms` at most (100 ms at most) for a key, a signal, or what a command writes, and does
+/// what they ask. The commands in `watching` that ended give what they printed to `outputs`.
+priv fn cl_pump(mut s: ClaudeSession, max_ms: u64, mut watching: Vec<Child>, mut outputs: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let fds: Vec<i32> = [s.key_fd, s.signal_fd]
+    let events: Vec<i32> = [1, 1]
+    for c in watching {
+        fds.push(c.out)
+        events.push(1)
+    }
+    let first_running = fds.len()
+    for c in s.running {
+        fds.push(c.out)
+        events.push(1)
+    }
+    let timeout = if max_ms > 100 { 100u64 } else { max_ms }
+    let _ = gasho.c.C.poll(fds, mut events, timeout.to_i64())
+    if events[1] != 0 { cl_leave(mut s) }
+    // The hooks that no one waits for: what they say is dropped.
+    let running: Vec<Child> = []
+    for i in 0..s.running.len() {
+        let c = s.running[i].clone()
+        let readable = events[first_running + i] != 0
+        match pump_command(mut c, readable) {
+            .Some(_) => {}
+            .None => running.push(move c)
+        }
+    }
+    s.running = move running
+    let waiting: Vec<Child> = []
+    for i in 0..watching.len() {
+        let c = watching[i].clone()
+        let readable = events[2 + i] != 0
+        match pump_command(mut c, readable) {
+            .Some(r) => {
+                if r is .Some(out) { outputs.push(out.clone()) }
+            }
+            .None => waiting.push(move c)
+        }
+    }
+    watching = move waiting
+    if events[0] != 0 {
+        let buf: Vec<u8> = []
+        for _ in 0..4096u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read(s.key_fd, mut buf)
+        if n <= 0 {
+            cl_leave(mut s)
+        } else {
+            for i in 0..n.to_u64() { s.pending.push(buf[i]) }
+            let (keys, rest) = keys_of(s.pending)
+            s.pending = rest.clone()
+            for key in keys {
+                if cl_on_key(mut s, key) { cl_leave(mut s) }
+            }
+        }
+    }
+}
+
+/// Waits `ms` while the keys are read.
+priv fn cl_sleep(mut s: ClaudeSession, ms: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let until = gasho.time.now_ms() + ms.to_i64()
+    let none: Vec<Child> = []
+    let dropped: Vec<str> = []
+    while true {
+        let left = until - gasho.time.now_ms()
+        if left <= 0 { break }
+        cl_pump(mut s, left.to_u64(), mut none, mut dropped)
+    }
+}
+
+/// Runs `command` with `input` while the keys are read: what it printed, or None.
+priv fn cl_run(mut s: ClaudeSession, command: str, input: str, timeout_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let watching: Vec<Child> = []
+    match start_command(command, input, timeout_ms) {
+        .Some(c) => watching.push(move c)
+        .None => { return .None }
+    }
+    let outputs: Vec<str> = []
+    while !watching.is_empty() {
+        cl_pump(mut s, 100, mut watching, mut outputs)
+    }
+    if outputs.is_empty() { .None } else { .Some(outputs[0].clone()) }
+}
+
+priv fn cl_hook_input(s: ClaudeSession, event: str) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("session_id", s.session_id)
+    m.set_str("transcript_path", s.transcript.file)
+    m.set_str("cwd", s.cwd)
+    // Its hooks call the manual mode "default".
+    let mode: str = s.tui.permission_mode ?? "manual".clone()
+    let shown: str = if mode == "manual" { "default".clone() } else { mode.clone() }
+    m.set_str("permission_mode", shown)
+    m.set_str("hook_event_name", event)
+    m
+}
+
+/// Starts the hooks of `event` all at once, as Claude Code runs the hooks that match.
+priv fn cl_start_hooks(s: ClaudeSession, event: str, tool: Option<str>, more: gasho.json.Value) -> Vec<Child> needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let input = cl_hook_input(s, event)
+    if more is .Obj(m) {
+        for k in m.keys_view() {
+            if more.get(k) is .Some(v) { input.set(k, v.clone()) }
+        }
+    }
+    let text = gasho.json.write(input)
+    let out: Vec<Child> = []
+    for h in hooks_for(s.settings, event, tool) {
+        if start_command(h.command, text, h.timeout_ms) is .Some(c) { out.push(c.clone()) }
+    }
+    out
+}
+
+/// Runs the hooks of `event`, all at once, and gives what each printed once all have ended.
+priv fn cl_hook(mut s: ClaudeSession, event: str, tool: Option<str>, more: gasho.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let watching = cl_start_hooks(s, event, tool, more)
+    let outputs: Vec<str> = []
+    while !watching.is_empty() {
+        cl_pump(mut s, 100, mut watching, mut outputs)
+    }
+    outputs
+}
+
+/// A switch of this session's (/effort ultracode, /fast): the screen changes, and the command and what it `printed` are
+/// recorded and shown.
+priv fn cl_switched(mut s: ClaudeSession, name: str, args: str, printed: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    s.tui.lines.push("❯ /$name $args")
+    s.tui.lines.push("  ⎿  $printed")
+    s.draw()
+}
+
+priv fn cl_record_switch(mut s: ClaudeSession, name: str, args: str, printed: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    s.transcript.command(name, args, printed, gasho.time.now_ms())
+}
+
+/// What is switched on in the session.
+priv fn cl_switches(s: ClaudeSession) -> Switches {
+    Switches {
+        plan: s.tui.permission_mode == .Some("plan".clone()),
+        fast: .Some(s.tui.fast),
+        goal: s.goal.clone(),
+        orchestration: match s.screen { .Some(e) => e.orchestration, .None => false },
+    }
+}
+
+/// Runs the status line of --settings, as Claude Code does after a turn.
+priv fn cl_report_status(mut s: ClaudeSession) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let command: str = match s.status_line { .Some(c) => c.clone(), .None => { return } }
+    let now_s = gasho.time.now_ms() / 1000
+    let model = gasho.json.object_new()
+    model.set_str("id", s.transcript.model)
+    model.set_str("display_name", s.model_name)
+    let workspace = gasho.json.object_new()
+    workspace.set_str("current_dir", s.cwd)
+    let cost = gasho.json.object_new()
+    cost.set("total_cost_usd", .Float(s.cost))
+    let usage = gasho.json.object_new()
+    usage.set("input_tokens", gasho.json.num(s.tokens.input.to_i64()))
+    usage.set("output_tokens", gasho.json.num(s.tokens.output.to_i64()))
+    usage.set("cache_creation_input_tokens", gasho.json.num(s.tokens.cache_creation.to_i64()))
+    usage.set("cache_read_input_tokens", gasho.json.num(s.tokens.cache_read.to_i64()))
+    let window = gasho.json.object_new()
+    window.set("context_window_size", gasho.json.num(CONTEXT_WINDOW.to_i64()))
+    window.set("current_usage", move usage)
+    let five = gasho.json.object_new()
+    five.set("used_percentage", gasho.json.num(12))
+    five.set("resets_at", gasho.json.num(now_s + 3 * 3600))
+    let seven = gasho.json.object_new()
+    seven.set("used_percentage", gasho.json.num(40))
+    seven.set("resets_at", gasho.json.num(now_s + 3 * 86400))
+    let limits = gasho.json.object_new()
+    limits.set("five_hour", move five)
+    limits.set("seven_day", move seven)
+    let input = gasho.json.object_new()
+    input.set_str("session_id", s.session_id)
+    input.set_str("cwd", s.cwd)
+    input.set_str("version", CLAUDE_VERSION)
+    input.set("model", move model)
+    input.set("workspace", move workspace)
+    input.set("cost", move cost)
+    input.set("context_window", move window)
+    input.set("rate_limits", move limits)
+    input.set("fast_mode", .Bool(s.tui.fast))
+    let _ = run_command(command, gasho.json.write(input), 10000)
+}
+
+priv fn cl_task_id(head: str, n: u64) -> str needs { std.sys.Random } {
+    let u = gasho.managed.random_uuid()
+    let hex = ""
+    for c in u.chars() {
+        if c == '-' { continue }
+        hex.push_char(c)
+    }
+    "$head${hex[0..n]}"
+}
+
+/// A random part of an id: 12 of a UUID's characters, without "-".
+priv fn cl_part(n: u64) -> str needs { std.sys.Random } {
+    let u = gasho.managed.random_uuid()
+    std.text.replace(u[0..n].clone(), "-", "")
+}
+
+/// What Claude is told of its files sent (SendUserFile's result).
+priv fn sent_text(n: u64) -> str {
+    "Sent $n file(s) to the user."
+}
+
+/// The control socket of the gasho-daemon whose mocks' folder is `home` (mock.blood, prepare).
+pub fn control_socket(home: str) -> Option<str> {
+    let p = gasho.util.parent(home)
+    if p.is_empty() { .None } else { .Some(gasho.control.socket_of(p)) }
+}
+
+/// Sends `req` to the control socket `file` as `gasho-daemon session …` does, and gives its answer.
+priv fn control_request(file: str, req: gasho.json.Value) -> Result<gasho.json.Value, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    match try { gasho.control.request(file, gasho.json.write(req), 10000)? } {
+        .Ok(v) => .Ok(v.clone())
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+priv layer MockAutomationIo(socket: str): gasho.cli.AutomationIo needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    fn request(req: str) -> Result<gasho.json.Value, str> {
+        match try { gasho.control.request(socket, req, 10000)? } {
+            .Ok(v) => .Ok(v.clone())
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn read_file(f: str) -> Result<str, str> { .Err("$f: the mock reads no file") }
+
+    fn read_stdin() -> Result<str, str> { .Err("the mock reads no standard input".clone()) }
+
+    fn resolve(p: str) -> str { gasho.util.resolve(p) }
+
+    fn here_repo() -> Option<str> { .None }
+}
+
+/// `gasho-daemon session wait --for … --then …`, as Claude Code runs it in the session: the control socket is told what
+/// it waits for, with the session's id. What the command prints, or why it failed.
+priv fn cl_tell_wait(s: ClaudeSession, waits_for: str, then: str) -> Result<str, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let file: str = match s.control {
+        .Some(f) => f.clone()
+        .None => { return .Err("gasho-daemon is not running: no control socket".clone()) }
+    }
+    let answer = match control_request(file, gasho.control.wait_request(s.session_id, waits_for, then)) {
+        .Ok(a) => a.clone()
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    if answer.bool_at("ok") == .Some(true) {
+        .Ok(wait_output(s.session_id, waits_for, then))
+    } else {
+        .Err(answer.str_at("error") ?? "gasho-daemon refused session wait".clone())
+    }
+}
+
+/// The Reaction whose conversation this session is: that of its folder, reactions/<id>.
+priv fn cl_reaction(s: ClaudeSession) -> Option<str> needs { std.sys.Fs } {
+    let reactions: str = match s.reactions { .Some(r) => r.clone(), .None => { return .None } }
+    let parent = gasho.util.parent(s.cwd)
+    let id = s.cwd[if parent.is_empty() { 0u64 } else { parent.len() + 1 }..s.cwd.len()].clone()
+    if id.is_empty() { return .None }
+    if canonical_or_same(parent) == canonical_or_same(reactions) { .Some(id) } else { .None }
+}
+
+priv fn canonical_or_same(p: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(p) catch { _ => { p.clone() } }
+}
+
+/// `gasho-daemon automation …args`, as Claude Code runs it in a Reaction's conversation: its requests go to the control
+/// socket. What the command prints, or why it failed.
+priv fn cl_run_automation(s: ClaudeSession, args: Vec<str>) -> Result<str, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let file: str = match s.control {
+        .Some(f) => f.clone()
+        .None => { return .Err("gasho-daemon is not running: no control socket".clone()) }
+    }
+    provide { MockAutomationIo(file) } {
+        gasho.cli.automation_command(args)
+    }
+}
+
+/// Puts the sample files `names` (samples/) where Claude sends them from, and gives their paths.
+priv fn cl_put_samples(s: ClaudeSession, names: Vec<str>) -> Result<Vec<str>, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let dir: str = match s.files {
+        .Some(d) => d.clone()
+        .None => { return .Err("the mock has no folder for its files".clone()) }
+    }
+    if try { gasho.fsx.make_dirs(dir, 0o777u32)? } is .Err(e) { return .Err("$dir: ${e.kind.message()}") }
+    let out: Vec<str> = []
+    for name in names {
+        let bytes: Vec<u8> = match sample(name) {
+            .Some(b) => b.clone()
+            .None => { return .Err("no sample file $name") }
+        }
+        let file = gasho.util.join(dir, name)
+        let same = match try std.sys.Fs.read(file) {
+            .Ok(there) => there == bytes
+            .Err(_) => false
+        }
+        if !same {
+            if try { std.sys.Fs.write(file, bytes)? } is .Err(e) { return .Err("$file: ${e.kind.message()}") }
+        }
+        out.push(file)
+    }
+    .Ok(move out)
+}
+
+/// The file a command in the background writes its output to, as Claude Code tells Claude.
+priv fn cl_output_file(s: ClaudeSession, id: str) -> str {
+    let f = s.transcript.file
+    let stem: str = if f.ends_with(".jsonl") { f[0..f.len() - ".jsonl".len()].clone() } else { f.clone() }
+    gasho.util.join(gasho.util.join(stem, "tasks"), "$id.output")
+}
+
+priv fn pre_call(name: str, input: gasho.json.Value, tool_id: str) -> gasho.json.Value {
+    let call = gasho.json.object_new()
+    call.set_str("tool_name", name)
+    call.set("tool_input", input.clone())
+    call.set_str("tool_use_id", tool_id)
+    call
+}
+
+priv fn with_field(v: gasho.json.Value, key: str, move item: gasho.json.Value) -> gasho.json.Value {
+    let out = v.clone()
+    out.set(key, move item)
+    out
+}
+
+/// Writes the conversation of the subagent `agent_id`, a piece at a time: it is given its prompt, works, and answers its
+/// result, which the SubagentStop hooks are told. `usage` is what each of its replies counts.
+priv fn cl_run_subagent(mut s: ClaudeSession, agent_id: str, a: Subagent, usage: Usage) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let step = pace()
+    let side = s.transcript.sidechain(agent_id)
+    side.user(a.prompt, gasho.time.now_ms())
+    let message_id = "msg_mock_${cl_part(12)}"
+    cl_sleep(mut s, step * 3)
+    let opening = gasho.json.object_new()
+    opening.set_str("type", "text")
+    opening.set_str("text", "${a.description}を始めます。")
+    side.assistant(message_id, opening, usage, gasho.time.now_ms())
+    cl_sleep(mut s, step * 3)
+    let closing = gasho.json.object_new()
+    closing.set_str("type", "text")
+    closing.set_str("text", a.result)
+    side.assistant(message_id, closing, usage, gasho.time.now_ms())
+    let more = gasho.json.object_new()
+    more.set("stop_hook_active", .Bool(false))
+    more.set_str("agent_id", agent_id)
+    more.set_str("agent_type", a.kind)
+    more.set_str("agent_transcript_path", side.file)
+    more.set_str("last_assistant_message", a.result)
+    let _ = cl_hook(mut s, "SubagentStop", .None, more)
+}
+
+/// Ends work that a turn left running in the background, as Claude Code does: its notice comes to Claude as a message
+/// (the subagent's conversation ends first), and Claude answers it.
+priv fn cl_end_left(mut s: ClaudeSession, left: Left) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    reg_set(mut s, "busy", .None)
+    s.tui.busy = true
+    s.draw()
+    let usage = Usage { input: 40, output: 30, cache_read: 12000, cache_creation: 0 }
+    let title = ""
+    let notice = ""
+    match left {
+        .Shell { id, tool_id, background } => {
+            title = background.title()
+            let file = cl_output_file(s, id)
+            notice = "<task-notification>\n<task-id>$id</task-id>\n<tool-use-id>$tool_id</tool-use-id>\n<output-file>$file</output-file>\n<status>completed</status>\n<summary>Background command \"$title\" completed (exit code 0)</summary>\n</task-notification>"
+        }
+        .Agent { id, tool_id, subagent } => {
+            cl_run_subagent(mut s, id, subagent, usage)
+            title = subagent.description.clone()
+            notice = "<task-notification>\n<task-id>$id</task-id>\n<tool-use-id>$tool_id</tool-use-id>\n<status>completed</status>\n<summary>Agent \"$title\" completed</summary>\n<result>${subagent.result}</result>\n</task-notification>"
+        }
+    }
+    let kept: Vec<Left> = []
+    let gone = left.id()
+    for l in s.left {
+        if l.id() != gone { kept.push(l.clone()) }
+    }
+    s.left = move kept
+    s.transcript.notice(notice, gasho.time.now_ms())
+    cl_say(mut s, "  ⎿  $title: done")
+    let more = gasho.json.object_new()
+    more.set_str("prompt", notice)
+    let _ = cl_hook(mut s, "UserPromptSubmit", .None, more)
+    cl_sleep(mut s, pace())
+    let text = ended_text(title)
+    cl_say(mut s, "⏺ $text")
+    let message_id = "msg_mock_${cl_part(12)}"
+    let block = gasho.json.object_new()
+    block.set_str("type", "text")
+    block.set_str("text", text)
+    s.transcript.assistant(message_id, block, usage, gasho.time.now_ms())
+    let stop = gasho.json.object_new()
+    stop.set("stop_hook_active", .Bool(false))
+    stop.set_str("last_assistant_message", text)
+    let _ = cl_hook(mut s, "Stop", .None, stop)
+    s.tui.busy = false
+    s.draw()
+    reg_set(mut s, cl_rest_status(s), .None)
+}
+
+/// Claude Code's state once a turn has ended: busy while subagents run on in the background, "shell" while only
+/// commands do (which Gasho shows as idle), else idle.
+pub fn cl_rest_status(s: ClaudeSession) -> str {
+    for l in s.left {
+        if l is .Agent { .. } { return "busy".clone() }
+    }
+    if s.left.is_empty() { "idle".clone() } else { "shell".clone() }
+}
+
+/// Asks the person (`asked`, for the call of `tool`): the dialog on the screen and the PermissionRequest hooks,
+/// whichever answers first. A hook that says nothing leaves the dialog to the keys.
+priv fn cl_ask(mut s: ClaudeSession, move asked: Asked, tool: str, call: gasho.json.Value) -> Decided needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    reg_set(mut s, "waiting", .Some("permission prompt".clone()))
+    let command = asked is .Command(_)
+    s.answered = .None
+    s.tui.dialog = .Some(Dialog { asked: move asked, selected: 0 })
+    s.draw()
+    let more = call.clone()
+    if command {
+        let rule = gasho.json.object_new()
+        rule.set_str("toolName", "Bash")
+        rule.set_str("ruleContent", "touch:*")
+        let rules: Vec<gasho.json.Value> = [move rule]
+        let one = gasho.json.object_new()
+        one.set_str("type", "addRules")
+        one.set("rules", gasho.json.Value.Arr(move rules))
+        one.set_str("behavior", "allow")
+        one.set_str("destination", "localSettings")
+        let list: Vec<gasho.json.Value> = [move one]
+        more.set("permission_suggestions", gasho.json.Value.Arr(move list))
+    }
+    // The first decision answers: the other hooks run on, and gasho-daemon answers them too (one card of a question
+    // that reached it twice).
+    let watching = cl_start_hooks(s, "PermissionRequest", .Some(tool.clone()), more)
+    let outputs: Vec<str> = []
+    let seen: u64 = 0
+    let answer = decided_stop()
+    while true {
+        let found = false
+        while seen < outputs.len() {
+            if decision_of(outputs[seen]) is .Some(a) {
+                answer = a.clone()
+                found = true
+                seen += 1
+                break
+            }
+            seen += 1
+        }
+        if found { break }
+        if s.answered is .Some(a) {
+            answer = a.clone()
+            break
+        }
+        if s.cancel { break }
+        cl_pump(mut s, 100, mut watching, mut outputs)
+    }
+    for c in watching { s.running.push(c.clone()) }
+    s.answered = .None
+    s.tui.dialog = .None
+    s.draw()
+    reg_set(mut s, "busy", .None)
+    answer
+}
+
+priv enum ClEnded {
+    Done
+    Failed(str)
+    Interrupted
+    Refused
+}
+
+pub fn ClaudeSession.run_turn(mut s: ClaudeSession, prompt: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    s.cancel = false
+    reg_set(mut s, "busy", .None)
+    s.tui.busy = true
+    s.draw()
+    let n = s.turns
+    s.turns += 1
+    let reply = reply_to(prompt, .None, n, Agent.Claude)
+    let usage = reply.usage
+    s.transcript.user(prompt, gasho.time.now_ms())
+    let quoted = std.text.replace(prompt, "\n", "\n  ")
+    cl_say(mut s, "\n> $quoted")
+    let submitted = gasho.json.object_new()
+    submitted.set_str("prompt", prompt)
+    let _ = cl_hook(mut s, "UserPromptSubmit", .None, submitted)
+    let message_id = "msg_mock_${cl_part(12)}"
+    let step_ms = pace()
+    let last_text = ""
+    let answer: Option<str> = .None
+    let giving = giving_new()
+    let ended = ClEnded.Done
+    // The work this turn leaves running in the background.
+    let started: Vec<Left> = []
+    for i in 0..reply.steps.len() {
+        cl_sleep(mut s, step_ms)
+        if s.cancel {
+            ended = .Interrupted
+            break
+        }
+        let tool_id = "toolu_mock_${cl_part(12)}"
+        match reply.steps[i] {
+            .Text(text) => {
+                let said = giving.told(answered(text, answer.clone()))
+                let said = cl_switches(s).told(said)
+                cl_say(mut s, "⏺ ")
+                for piece in pieces(said) {
+                    cl_add(mut s, piece)
+                    cl_sleep(mut s, step_ms / 3)
+                }
+                s.transcript.assistant(message_id, text_block(said), usage, gasho.time.now_ms())
+                last_text = said.clone()
+            }
+            .Command { command, output, ask } => {
+                let input = bash_input(command, "モックのコマンド")
+                s.transcript.assistant(message_id, bash_use(tool_id, command), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ Bash($command)")
+                let call = pre_call("Bash", input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some("Bash".clone()), call)
+                if ask {
+                    match cl_ask(mut s, .Command(command.clone()), "Bash", call) {
+                        .Allow(_) => {}
+                        .Deny { stop, .. } => {
+                            s.transcript.tool_result(tool_id, REFUSED, true, gasho.time.now_ms())
+                            cl_say(mut s, "  ⎿  拒否されました")
+                            if stop {
+                                ended = .Refused
+                                break
+                            }
+                            cl_sleep(mut s, step_ms)
+                            cl_plain(mut s, message_id, DECLINED_TEXT, usage)
+                            last_text = DECLINED_TEXT.clone()
+                            break
+                        }
+                    }
+                }
+                if s.cancel {
+                    ended = .Interrupted
+                    break
+                }
+                s.transcript.tool_result(tool_id, output, false, gasho.time.now_ms())
+                let first: str = if output.is_empty() { "(No content)".clone() } else { std.text.lines(output)[0].clone() }
+                cl_say(mut s, "  ⎿  $first")
+                let done = with_field(call, "tool_response", claude_shell_response(output))
+                let _ = cl_hook(mut s, "PostToolUse", .Some("Bash".clone()), done)
+            }
+            .Wait { waits_for, then } => {
+                let command = wait_command(waits_for, then)
+                let input = bash_input(command, "モックのコマンド")
+                s.transcript.assistant(message_id, bash_use(tool_id, command), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ Bash($command)")
+                let call = pre_call("Bash", input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some("Bash".clone()), call)
+                // The one command the mock runs as Claude Code would: it tells the daemon what the session waits for.
+                match cl_tell_wait(s, waits_for, then) {
+                    .Ok(output) => {
+                        s.transcript.tool_result(tool_id, output, false, gasho.time.now_ms())
+                        let first: str = if output.is_empty() { "".clone() } else { std.text.lines(output)[0].clone() }
+                        cl_say(mut s, "  ⎿  $first")
+                        let done = with_field(call, "tool_response", claude_shell_response(output))
+                        let _ = cl_hook(mut s, "PostToolUse", .Some("Bash".clone()), done)
+                    }
+                    .Err(e) => {
+                        let said = "Exit code 1\n$e"
+                        s.transcript.tool_result(tool_id, said, true, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  Error: $e")
+                        let failed = with_field(call, "error", gasho.json.text(said))
+                        let _ = cl_hook(mut s, "PostToolUseFailure", .Some("Bash".clone()), failed)
+                    }
+                }
+            }
+            .Automation(args) => {
+                let id: str = match cl_reaction(s) {
+                    .Some(id) => id.clone()
+                    .None => {
+                        cl_plain(mut s, message_id, NOT_A_REACTION, usage)
+                        last_text = NOT_A_REACTION.clone()
+                        break
+                    }
+                }
+                let full = automation_args(id, args.clone(), s.sample_folder)
+                let command = automation_command_line(full)
+                let input = bash_input(command, "Reaction を決める")
+                s.transcript.assistant(message_id, bash_use(tool_id, command), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ Bash($command)")
+                let call = pre_call("Bash", input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some("Bash".clone()), call)
+                // Run as Claude Code runs it: allowed without asking in a Reaction's conversation (session_args.rs).
+                match cl_run_automation(s, full) {
+                    .Ok(output) => {
+                        s.transcript.tool_result(tool_id, output, false, gasho.time.now_ms())
+                        let first: str = if output.is_empty() { "".clone() } else { std.text.lines(output)[0].clone() }
+                        cl_say(mut s, "  ⎿  $first")
+                        let done = with_field(call, "tool_response", claude_shell_response(output))
+                        let _ = cl_hook(mut s, "PostToolUse", .Some("Bash".clone()), done)
+                    }
+                    .Err(e) => {
+                        let said = "Exit code 1\n$e"
+                        s.transcript.tool_result(tool_id, said, true, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  Error: $e")
+                        let failed = with_field(call, "error", gasho.json.text(said))
+                        let _ = cl_hook(mut s, "PostToolUseFailure", .Some("Bash".clone()), failed)
+                        let text = "Reaction を決められませんでした。\n\n$e"
+                        cl_plain(mut s, message_id, text, usage)
+                        last_text = text.clone()
+                        break
+                    }
+                }
+            }
+            .Question(q) => {
+                let input = question_input(q)
+                s.transcript.assistant(message_id, tool_use(tool_id, ASK_USER_QUESTION, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ ${q.question}")
+                let call = pre_call(ASK_USER_QUESTION, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(ASK_USER_QUESTION.clone()), call)
+                let given: Option<(gasho.json.Value, str)> = .None
+                match cl_ask(mut s, .Question(q.clone()), ASK_USER_QUESTION, call) {
+                    .Allow(g) => {
+                        if g is .Some(i) {
+                            if answer_of(i, q) is .Some(a) { given = .Some((i.clone(), a.clone())) }
+                        }
+                    }
+                    .Deny { stop, message } => {
+                        if stop {
+                            s.transcript.tool_result(tool_id, REFUSED, true, gasho.time.now_ms())
+                            ended = .Refused
+                            break
+                        }
+                        let said: str = message ?? REFUSED.clone()
+                        s.transcript.tool_result(tool_id, said, true, gasho.time.now_ms())
+                    }
+                }
+                let (given, a) = match given {
+                    .Some(x) => x.clone()
+                    .None => {
+                        cl_sleep(mut s, step_ms)
+                        cl_plain(mut s, message_id, UNANSWERED_TEXT, usage)
+                        last_text = UNANSWERED_TEXT.clone()
+                        break
+                    }
+                }
+                let kept = gasho.json.object_new()
+                kept.set("questions", input.get("questions") ?? gasho.json.Value.Null)
+                kept.set("answers", given.get("answers") ?? gasho.json.Value.Null)
+                let said = answered_text(q, a)
+                s.transcript.tool_result_kept(tool_id, said, false, kept, gasho.time.now_ms())
+                cl_say(mut s, "  ⎿  · ${q.question} → $a")
+                let done = with_field(with_field(call, "tool_input", given.clone()), "tool_response", kept.clone())
+                let _ = cl_hook(mut s, "PostToolUse", .Some(ASK_USER_QUESTION.clone()), done)
+                answer = .Some(a.clone())
+            }
+            .Image(rel) => {
+                let _ = write_image(s.cwd, rel)
+            }
+            .OlderPageError(message) => {
+                if s.home is .Some(home) {
+                    let _ = fail_older_page(home, s.session_id, message)
+                }
+            }
+            .Plan(plan) => {
+                let input = gasho.json.object_new()
+                input.set_str("plan", plan)
+                s.transcript.assistant(message_id, tool_use(tool_id, EXIT_PLAN_MODE, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ 計画を書きました。承認を待ちます。")
+                let call = pre_call(EXIT_PLAN_MODE, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(EXIT_PLAN_MODE.clone()), call)
+                match cl_ask(mut s, .Plan(plan.clone()), EXIT_PLAN_MODE, call) {
+                    .Allow(_) => {}
+                    .Deny { stop, message } => {
+                        let said: str = if stop { REFUSED.clone() } else { message ?? REFUSED.clone() }
+                        s.transcript.tool_result(tool_id, said, true, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  計画は承認されませんでした")
+                        if stop {
+                            ended = .Refused
+                        } else {
+                            cl_sleep(mut s, step_ms)
+                            cl_plain(mut s, message_id, PLAN_REFUSED_TEXT, usage)
+                            last_text = PLAN_REFUSED_TEXT.clone()
+                        }
+                        break
+                    }
+                }
+                let kept = gasho.json.object_new()
+                kept.set_str("plan", plan)
+                kept.set("isAgent", .Bool(false))
+                kept.set("filePath", .Null)
+                s.transcript.tool_result_kept(tool_id, approved_text(plan), false, kept, gasho.time.now_ms())
+                cl_say(mut s, "  ⎿  計画が承認されました")
+                s.tui.plan(false)
+                s.draw()
+                // Claude Code's PostToolUse of ExitPlanMode carries no input.
+                let done = pre_call(EXIT_PLAN_MODE, gasho.json.object_new(), tool_id)
+                done.set("tool_response", kept.clone())
+                let _ = cl_hook(mut s, "PostToolUse", .Some(EXIT_PLAN_MODE.clone()), done)
+            }
+            .Tool { name, input, output } => {
+                let tool_name = mcp_name(name)
+                s.transcript.assistant(message_id, mcp_use(tool_id, name, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ gasho - $name (MCP)")
+                let call = pre_call(tool_name, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(tool_name.clone()), call)
+                s.transcript.tool_result(tool_id, output, false, gasho.time.now_ms())
+                cl_say(mut s, "  ⎿  $output")
+                let list: Vec<gasho.json.Value> = [text_block(output)]
+                let done = with_field(call, "tool_response", gasho.json.Value.Arr(move list))
+                let _ = cl_hook(mut s, "PostToolUse", .Some(tool_name.clone()), done)
+            }
+            .Call { tool, input, may_refuse } => {
+                let input = giving.input(tool, input.clone())
+                let refused = refused_text(tool)
+                let tool_name = mcp_name(tool)
+                s.transcript.assistant(message_id, mcp_use(tool_id, tool, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ gasho - $tool (MCP)")
+                let call = pre_call(tool_name, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(tool_name.clone()), call)
+                // As Claude Code calls it: the session waits for its answer (the person's, too).
+                let called: Called = match call_tool(s.screen.clone(), tool, input) {
+                    .Some(c) => c.clone()
+                    .None => {
+                        // Claude Code has no such tool: it was not given to the session.
+                        let said = "Error: No such tool available: $tool_name"
+                        s.transcript.tool_result(tool_id, said, true, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  $said")
+                        let text = no_tools_text(tool, mock_home())
+                        cl_plain(mut s, message_id, text, usage)
+                        last_text = text.clone()
+                        break
+                    }
+                }
+                giving.heard(tool, called)
+                let content = called.claude_content()
+                s.transcript.mcp_result(tool_id, content, called.error(), gasho.time.now_ms())
+                for line in std.text.lines(called.shown()) { cl_say(mut s, "  ⎿  $line") }
+                if called.error() {
+                    let failed = with_field(call, "error", gasho.json.text(called.text()))
+                    let _ = cl_hook(mut s, "PostToolUseFailure", .Some(tool_name.clone()), failed)
+                    if !may_refuse {
+                        cl_plain(mut s, message_id, refused, usage)
+                        last_text = refused.clone()
+                        break
+                    }
+                } else {
+                    let done = with_field(call, "tool_response", content.clone())
+                    let _ = cl_hook(mut s, "PostToolUse", .Some(tool_name.clone()), done)
+                }
+            }
+            .SendFile { files, caption } => {
+                let paths = cl_put_samples(s, files.clone())
+                let given: Vec<str> = match paths { .Ok(p) => p.clone(), .Err(_) => files.clone() }
+                let input = gasho.json.object_new()
+                input.set("files", cl_string_list(given))
+                input.set_str("status", "normal")
+                if caption is .Some(c) { input.set_str("caption", c) }
+                let tool = gasho.sessions.stubs_a.SEND_FILE_TOOL
+                s.transcript.assistant(message_id, tool_use(tool_id, tool, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ SendUserFile(${std.text.join(files, ", ")})")
+                let call = pre_call(tool, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(tool.clone()), call)
+                match paths {
+                    .Ok(paths) => {
+                        let said = sent_text(paths.len())
+                        let kept = gasho.json.object_new()
+                        kept.set("files", cl_string_list(paths.clone()))
+                        s.transcript.tool_result_kept(tool_id, said, false, kept, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  $said")
+                        let done = with_field(call, "tool_response", kept.clone())
+                        let _ = cl_hook(mut s, "PostToolUse", .Some(tool.clone()), done)
+                    }
+                    .Err(e) => {
+                        s.transcript.tool_result(tool_id, e, true, gasho.time.now_ms())
+                        cl_say(mut s, "  ⎿  Error: $e")
+                        let failed = with_field(call, "error", gasho.json.text(e))
+                        let _ = cl_hook(mut s, "PostToolUseFailure", .Some(tool.clone()), failed)
+                    }
+                }
+            }
+            .Background(background) => {
+                let id = cl_task_id("b", 8)
+                let input = gasho.json.object_new()
+                input.set_str("command", background.command)
+                input.set("run_in_background", .Bool(true))
+                if background.description is .Some(d) { input.set_str("description", d) }
+                s.transcript.assistant(message_id, tool_use(tool_id, "Bash", input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ Bash(${background.command})")
+                let call = pre_call("Bash", input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some("Bash".clone()), call)
+                let file = cl_output_file(s, id)
+                let said = "Command running in background with ID: $id. Output is being written to: $file"
+                let kept = gasho.json.object_new()
+                kept.set_str("stdout", "")
+                kept.set_str("stderr", "")
+                kept.set("interrupted", .Bool(false))
+                kept.set("isImage", .Bool(false))
+                kept.set_str("backgroundTaskId", id)
+                s.transcript.tool_result_kept(tool_id, said, false, kept, gasho.time.now_ms())
+                cl_say(mut s, "  ⎿  Running in the background ($id)")
+                let done = with_field(call, "tool_response", kept.clone())
+                let _ = cl_hook(mut s, "PostToolUse", .Some("Bash".clone()), done)
+                let left = Left.Shell { id: id.clone(), tool_id: tool_id.clone(), background: background.clone() }
+                s.left.push(left.clone())
+                started.push(move left)
+            }
+            .Subagent(subagent) => {
+                let id = cl_task_id("a", 16)
+                let input = gasho.json.object_new()
+                input.set_str("description", subagent.description)
+                input.set_str("prompt", subagent.prompt)
+                input.set_str("subagent_type", subagent.kind)
+                if subagent.background { input.set("run_in_background", .Bool(true)) }
+                s.transcript.assistant(message_id, tool_use(tool_id, AGENT_TOOL, input), usage, gasho.time.now_ms())
+                cl_say(mut s, "⏺ $AGENT_TOOL(${subagent.description})")
+                let call = pre_call(AGENT_TOOL, input, tool_id)
+                let _ = cl_hook(mut s, "PreToolUse", .Some(AGENT_TOOL.clone()), call)
+                let said = ""
+                let kept = gasho.json.object_new()
+                if subagent.background {
+                    said = "Async agent launched successfully.\nagentId: $id (This is an internal ID for your use, do not mention it to user.)\nThe agent is working in the background. You will be notified automatically when it completes."
+                    kept.set("isAsync", .Bool(true))
+                    kept.set_str("status", "async_launched")
+                    kept.set_str("agentId", id)
+                    kept.set_str("description", subagent.description)
+                    kept.set_str("prompt", subagent.prompt)
+                } else {
+                    // Its turn waits for it: the call is open while it works.
+                    cl_run_subagent(mut s, id, subagent, usage)
+                    said = subagent.result.clone()
+                    let list: Vec<gasho.json.Value> = [text_block(subagent.result)]
+                    kept.set_str("status", "completed")
+                    kept.set_str("prompt", subagent.prompt)
+                    kept.set_str("agentId", id)
+                    kept.set("content", gasho.json.Value.Arr(move list))
+                    kept.set("totalDurationMs", gasho.json.num(4000))
+                    kept.set("totalTokens", gasho.json.num(usage.total().to_i64()))
+                    kept.set("totalToolUseCount", gasho.json.num(0))
+                    kept.set("usage", claude_usage_json(usage))
+                }
+                s.transcript.tool_result_kept(tool_id, said, false, kept, gasho.time.now_ms())
+                let shown: str = if subagent.background { "  ⎿  Running in the background ($id)" } else { "  ⎿  Done".clone() }
+                cl_say(mut s, shown)
+                let done = with_field(call, "tool_response", kept.clone())
+                let _ = cl_hook(mut s, "PostToolUse", .Some(AGENT_TOOL.clone()), done)
+                if subagent.background {
+                    let left = Left.Agent { id: id.clone(), tool_id: tool_id.clone(), subagent: subagent.clone() }
+                    s.left.push(left.clone())
+                    started.push(move left)
+                }
+            }
+            .PlanMode(on) => {
+                s.tui.plan(on)
+                s.draw()
+            }
+            .Limit(l) => {
+                let limit = claude_limit(s.transcript.model)
+                if s.home is .Some(home) {
+                    if limit_step(home, limit.who, l, gasho.time.now_ms()) is .Some(at) {
+                        let resets = gasho.orchestration.local_time(at)
+                        let text = "You've hit your ${limit.name} limit · resets $resets"
+                        s.transcript.limit_error(text, limit.kind, at, gasho.time.now_ms())
+                        cl_say(mut s, "⎿  $text")
+                        ended = .Failed("rate_limit".clone())
+                        break
+                    }
+                }
+            }
+            .Fail(m) => {
+                s.transcript.api_error(m, gasho.time.now_ms())
+                cl_say(mut s, "⎿  API Error: $m")
+                ended = .Failed(m.clone())
+                break
+            }
+        }
+    }
+    s.tokens = usage
+    s.cost += cost_of(usage)
+    s.transcript.cost(s.cost)
+    match ended {
+        .Done => {
+            let more = gasho.json.object_new()
+            more.set("stop_hook_active", .Bool(false))
+            more.set_str("last_assistant_message", last_text)
+            let _ = cl_hook(mut s, "Stop", .None, more)
+        }
+        .Failed(m) => {
+            let more = gasho.json.object_new()
+            more.set_str("error", m)
+            let _ = cl_hook(mut s, "StopFailure", .None, more)
+        }
+        .Interrupted => cl_interrupted(mut s, "[Request interrupted by user]")
+        .Refused => cl_interrupted(mut s, "[Request interrupted by user for tool use]")
+    }
+    cl_report_status(mut s)
+    s.tui.busy = false
+    s.draw()
+    reg_set(mut s, cl_rest_status(s), .None)
+    if !started.is_empty() {
+        let at = gasho.time.now_ms() + background_time(s.background_floor).to_i64()
+        s.ending.push(Ending { at: at, left: move started })
+    }
+}
+
+priv fn cl_interrupted(mut s: ClaudeSession, said: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    s.transcript.user(said, gasho.time.now_ms())
+    cl_say(mut s, "  ⎿  Interrupted · What should Claude do instead?")
+}
+
+priv fn cl_string_list(items: Vec<str>) -> gasho.json.Value {
+    let list: Vec<gasho.json.Value> = []
+    for i in items { list.push(gasho.json.text(i)) }
+    gasho.json.Value.Arr(move list)
+}
+
+priv fn text_block(text: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "text")
+    v.set_str("text", text)
+    v
+}
+
+priv fn cl_plain(mut s: ClaudeSession, message_id: str, text: str, usage: Usage) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    cl_say(mut s, "⏺ $text")
+    s.transcript.assistant(message_id, text_block(text), usage, gasho.time.now_ms())
+}
+
+/// Ends the work left in the background whose time has come; true when some was.
+priv fn cl_end_due(mut s: ClaudeSession) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    for i in 0..s.ending.len() {
+        if s.ending[i].at > now { continue }
+        let entry: Ending = match try s.ending.remove(i) { .Ok(e) => e.clone(), .Err(_) => { break } }
+        let left: Left = match try entry.left.remove(0) { .Ok(l) => l.clone(), .Err(_) => { break } }
+        cl_end_left(mut s, left)
+        if !entry.left.is_empty() {
+            entry.at = gasho.time.now_ms() + background_time(s.background_floor).to_i64()
+            s.ending.push(move entry)
+        }
+        return true
+    }
+    false
+}
+
+/// Waits for the work the turns left in the background to end (for the tests).
+pub fn ClaudeSession.finish(mut s: ClaudeSession) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    while !s.ending.is_empty() {
+        if !cl_end_due(mut s) { cl_sleep(mut s, 10) }
+    }
+}
+
+/// Handles a key; true to end.
+pub fn cl_on_key(mut s: ClaudeSession, key: Key) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if s.tui.dialog is .Some(d) {
+        let count = d.choices().len()
+        let selected = d.selected
+        let answer: Option<Decided> = .None
+        match key {
+            .Up => { selected = if selected > 0 { selected - 1 } else { 0 } }
+            .Down => { selected = if selected + 1 < count { selected + 1 } else { count - 1 } }
+            .Enter => { answer = .Some(d.choose(d.selected)) }
+            .Esc => { answer = .Some(decided_stop()) }
+            .Text(t) => {
+                let parsed: Option<u64> = try std.num.parse_u64(t)
+                if parsed is .Some(n) {
+                    if n >= 1 && n <= count { answer = .Some(d.choose(n - 1)) }
+                }
+            }
+            _ => {}
+        }
+        let asked = d.asked.clone()
+        s.tui.dialog = .Some(Dialog { asked: move asked, selected: selected })
+        if answer is .Some(a) { s.answered = .Some(a.clone()) }
+        s.draw()
+        return false
+    }
+    match key {
+        .Text(t) => s.tui.input.push(t)
+        .Paste(t) => s.tui.input.push(t)
+        .Backspace => {
+            let chars = s.tui.input.chars()
+            let out = ""
+            let all: Vec<std.text.Char> = []
+            for c in chars { all.push(c) }
+            for i in 0..all.len() {
+                if i + 1 < all.len() { out.push_char(all[i]) }
+            }
+            s.tui.input = move out
+        }
+        .ClearLine => { s.tui.input = "" }
+        .ShiftTab => s.tui.next_mode()
+        .Esc => {
+            if s.tui.busy { s.cancel = true }
+        }
+        .Enter => {
+            let text = std.text.trim(s.tui.input)
+            s.tui.input = ""
+            s.draw()
+            return cl_submit(mut s, text)
+        }
+        _ => {}
+    }
+    s.draw()
+    false
+}
+
+priv fn cl_words(arg: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in arg.split_whitespace() { out.push(w.clone()) }
+    out
+}
+
+/// What Enter does with the text in the box; true to end.
+pub fn cl_submit(mut s: ClaudeSession, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if text.is_empty() { return false }
+    if !text.starts_with("/") {
+        s.queue.push(text.clone())
+        return false
+    }
+    let command = text[1..text.len()].clone()
+    let name = command.clone()
+    let arg = ""
+    let bytes = std.bytes.of_str(command)
+    for i in 0..bytes.len() {
+        if bytes[i] == 32u8 || bytes[i] == 9u8 || bytes[i] == 10u8 || bytes[i] == 13u8 {
+            name = command[0..i].clone()
+            arg = command[i + 1..command.len()].clone()
+            break
+        }
+    }
+    let words = cl_words(arg)
+    let trimmed = std.text.trim(arg)
+    if runs_a_scenario(name) {
+        s.queue.push(text.clone())
+    } else if name == "exit" || name == "quit" {
+        return true
+    } else if (name == "rename" || name == "name") && !trimmed.is_empty() {
+        s.transcript.title(trimmed, gasho.time.now_ms())
+        s.reg.set_str("name", trimmed)
+        let status: str = s.reg.str_at("status") ?? "idle".clone()
+        reg_set(mut s, status, .None)
+        cl_say(mut s, "  ⎿  Session renamed to: $trimmed")
+    } else if name == "plan" && trimmed.is_empty() {
+        cl_record_switch(mut s, "plan", "", "Enabled plan mode")
+        s.tui.plan(true)
+        cl_switched(mut s, "plan", "", "Enabled plan mode")
+    } else if name == "goal" && !trimmed.is_empty() {
+        // The turn that starts on the goal is its message.
+        s.goal = goal_of(text)
+        s.queue.push(text.clone())
+    } else if name == "effort" && words.len() == 2 && words[0] == "ultracode" && (words[1] == "on" || words[1] == "off") {
+        let on = words[1] == "on"
+        let effort: str = s.transcript.effort ?? "high".clone()
+        let printed: str = if on { "Ultracode on (this session only): dynamic workflows on every task. Effort stays $effort." } else { "Ultracode off. Effort stays $effort." }
+        let args = "ultracode ${words[1]}"
+        cl_record_switch(mut s, "effort", args, printed)
+        s.tui.ultracode = on
+        cl_switched(mut s, "effort", args, printed)
+    } else if name == "fast" && words.len() == 1 && (words[0] == "on" || words[0] == "off") {
+        let on = words[0] == "on"
+        // Claude Code switches a session on a model without fast mode to Opus; the mock keeps its model and refuses, as
+        // Claude Code refuses an account without usage credits.
+        let model = std.text.lower(s.model_name)
+        let refused = on && (model.contains("sonnet") || model.contains("haiku"))
+        let printed: str = if refused {
+            "Fast mode unavailable: this session's model has no fast mode".clone()
+        } else {
+            "Fast mode ${if on { "ON" } else { "OFF" }}"
+        }
+        cl_record_switch(mut s, "fast", words[0], printed)
+        if !refused { s.tui.fast = on }
+        cl_switched(mut s, "fast", words[0], printed)
+        cl_report_status(mut s)
+    } else {
+        cl_say(mut s, "  ⎿  /$name はモックでは使えません（AI を呼ばないモックです）")
+    }
+    false
+}
+
+/// What the screen shows of a conversation opened again: what was said, in short.
+pub fn shown_lines(file: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text: str = match gasho.fsx.read_text(file) { .Some(t) => t.clone(), .None => "".clone() }
+    for line in std.text.lines(text) {
+        let v: gasho.json.Value = match try { gasho.json.parse(line)? } { .Ok(v) => v.clone(), .Err(_) => { continue } }
+        let content = json_at(v, "/message/content")
+        let kind: str = v.str_at("type") ?? "".clone()
+        if kind == "user" {
+            if content is .Some(c) {
+                if c.as_str() is .Some(t) {
+                    out.push("".clone())
+                    let shown = clip(t, 200)
+                    out.push("> $shown")
+                }
+            }
+        } else if kind == "assistant" {
+            if content is .Some(c) {
+                if c is .Arr(blocks) {
+                    for b in blocks {
+                        let block: str = b.str_at("type") ?? "".clone()
+                        if block == "text" {
+                            let t: str = b.str_at("text") ?? "".clone()
+                            let said = "⏺ $t"
+                            for part in said.split("\n") { out.push(part.clone()) }
+                        } else if block == "tool_use" {
+                            let name: Option<str> = b.str_at("name")
+                            if name == .None || name == .Some("Bash".clone()) {
+                                let command: str = match json_at(b, "/input/command") {
+                                    .Some(c) => c.as_str() ?? "".clone()
+                                    .None => "".clone()
+                                }
+                                out.push("⏺ Bash($command)")
+                            } else if name is .Some(n) {
+                                out.push("⏺ $n")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn claude_new_id(args: ClaudeArgs) -> str needs { std.sys.Random } {
+    match args.session_id {
+        .Some(id) => id.clone()
+        .None => gasho.managed.random_uuid()
+    }
+}
+
+pub fn claude_interactive(dir: str, args: ClaudeArgs) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let cwd = gasho.util.current_dir()
+    let (model, model_name) = model_of(args.model.clone())
+    let lines: Vec<str> = []
+    let session_id = ""
+    let file = ""
+    match args.resume {
+        .Some(id) => {
+            let from: str = match claude_find_transcript(dir, id) {
+                .Some(f) => f.clone()
+                .None => { return .Err("No conversation found with session ID: $id") }
+            }
+            lines = shown_lines(from)
+            if args.fork {
+                session_id = gasho.managed.random_uuid()
+                file = claude_transcript_file(dir, cwd, session_id)
+                let d = gasho.util.parent(file)
+                let _ = try { gasho.fsx.make_dirs(d, 0o777u32)? }
+                let bytes: Vec<u8> = match try std.sys.Fs.read(from) {
+                    .Ok(b) => b.clone()
+                    .Err(e) => { return .Err(e.kind.message()) }
+                }
+                if try { std.sys.Fs.write(file, bytes)? } is .Err(e) { return .Err(e.kind.message()) }
+            } else {
+                session_id = id.clone()
+                file = from.clone()
+            }
+        }
+        .None => {
+            session_id = claude_new_id(args)
+            file = claude_transcript_file(dir, cwd, session_id)
+        }
+    }
+    let pid = std.sys.Process.pid()
+    let sessions = gasho.util.join(dir, "sessions")
+    if try { gasho.fsx.make_dirs(sessions, 0o777u32)? } is .Err(e) { return .Err("$sessions: ${e.kind.message()}") }
+    let reg = gasho.json.object_new()
+    reg.set("pid", gasho.json.num(pid.to_i64()))
+    reg.set_str("sessionId", session_id)
+    reg.set_str("cwd", cwd)
+    reg.set("startedAt", gasho.json.num(gasho.time.now_ms()))
+    reg.set_str("kind", "interactive")
+    reg.set_str("entrypoint", "cli")
+    reg.set_str("version", CLAUDE_VERSION)
+    let settings: Vec<gasho.json.Value> = []
+    if gasho.fsx.read_text(gasho.util.join(dir, "settings.json")) is .Some(text) {
+        if try { gasho.json.parse(text)? } is .Ok(v) { settings.push(v.clone()) }
+    }
+    let status_line: Option<str> = match args.settings {
+        .Some(s) => match json_at(s, "/statusLine/command") { .Some(c) => c.as_str(), .None => .None }
+        .None => .None
+    }
+    if args.settings is .Some(s) { settings.push(s.clone()) }
+    let turns: u64 = 0
+    for l in lines {
+        if l.starts_with(">") { turns += 1 }
+    }
+    let banner: Vec<str> = [" ▐▛███▜▌   Claude Code v$CLAUDE_VERSION", "▝▜█████▛▘  $model_name · Claude Max", "  ▘▘ ▝▝    ${clip(cwd, 36)}", "           (mock: AI is not called)".clone()]
+    let home = mock_home()
+    let control: Option<str> = match home { .Some(h) => control_socket(h), .None => .None }
+    let files: Option<str> = match home { .Some(h) => .Some(gasho.util.join(h, "files")), .None => .None }
+    let reactions: Option<str> = match home { .Some(h) => .Some(gasho.util.join(h, "reactions")), .None => .None }
+    let transcript = transcript_new(file, session_id, cwd, model)
+    transcript.effort = .Some(match args.effort { .Some(e) => e.clone(), .None => "high".clone() })
+    let raw = gasho.c.C.raw_on(0)
+    let signals = gasho.c.C.signal_pipe((1u64 << 15) | (1u64 << 1) | (1u64 << 2)).to_i32()
+    let s = ClaudeSession {
+        tui: Tui { banner: move banner, lines: move lines, permission_mode: args.permission_mode.clone() },
+        reg_file: gasho.util.join(sessions, "$pid.json"),
+        reg: move reg,
+        transcript: move transcript,
+        settings: move settings,
+        status_line: status_line,
+        session_id: move session_id,
+        cwd: move cwd,
+        model_name: move model_name,
+        turns: turns,
+        control: control,
+        files: files,
+        reactions: reactions,
+        home: home,
+        sample_folder: sample_folder(),
+        screen: args.screen.clone(),
+        key_fd: 0,
+        signal_fd: signals,
+        raw: raw,
+    }
+    // Bracketed paste, the whole screen.
+    write_all_fd(1, std.bytes.of_str("\u{1b}[?2004h\u{1b}[2J"))
+    s.draw()
+    reg_set(mut s, "idle", .None)
+    cl_report_status(mut s)
+    // The turns, one after another.
+    let none: Vec<Child> = []
+    let dropped: Vec<str> = []
+    let drawn = gasho.time.now_ms()
+    while true {
+        if !s.queue.is_empty() {
+            match try s.queue.remove(0) {
+                .Ok(prompt) => s.run_turn(prompt)
+                .Err(_) => {}
+            }
+            continue
+        }
+        if cl_end_due(mut s) { continue }
+        cl_pump(mut s, 100, mut none, mut dropped)
+        // Now and then, for a terminal that was resized.
+        if gasho.time.now_ms() - drawn >= 2000 {
+            s.draw()
+            drawn = gasho.time.now_ms()
+        }
+    }
+    .Ok(())
+}
+
+/// Runs the turn that answers `prompt` in a session `session_id` in `cwd`, with no hooks, whose transcript is
+/// `transcript` and whose sample files go in `files` (files/ of the mocks' folder); then the work it left in the
+/// background, to its end (for the tests).
+pub fn run_for_tests(transcript: str, session_id: str, cwd: str, files: str, prompt: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.parent(transcript)
+    let s = ClaudeSession {
+        tui: Tui {},
+        draws: false,
+        reg_file: gasho.util.join(dir, "$session_id.registry.json"),
+        reg: gasho.json.object_new(),
+        transcript: transcript_new(transcript, session_id, cwd, "claude-opus-5-5"),
+        session_id: session_id.clone(),
+        cwd: cwd.clone(),
+        model_name: "Opus 5.5".clone(),
+        files: .Some(files.clone()),
+        home: .Some(gasho.util.parent(files)),
+        sample_folder: cwd.clone(),
+        background_floor: 400,
+    }
+    s.run_turn(prompt)
+    s.finish()
+}

@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of antigravity/tests.rs on what is shown of the answers of the orchestration tools, on an agent that ends at
+// once, on Plan that cannot be switched, on a turn cut as gasho-daemon was killed, and on the mark of a start under way.
+namespace gasho.antigravity
+
+/// A reply longer than the other tools' answers are shown.
+priv fn fk_long() -> str {
+    let parts: Vec<str> = Vec.new()
+    for i in 0..300u64 { parts.push("返答の行 $i\n") }
+    std.text.join(parts, "")
+}
+
+// Rust: antigravity::tests::the_answers_of_orchestration_delegate_and_collect_are_shown_whole_and_the_other_tools_answers_are_cut
+test "the answers of orchestration delegate and collect are shown whole, and the other tools' answers are cut" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let answer = fk_long()
+        let cut = gasho.util.clip(answer, 2000)
+        assert cut != answer
+        for (tool, shown) in [
+            ("mcp_gasho_orchestration_delegate".clone(), answer.clone()),
+            ("mcp_gasho_orchestration_collect".clone(), answer.clone()),
+            ("mcp_gasho_orchestration_roster".clone(), cut.clone()),
+        ] {
+            s.fk.set({ mut w => w.tool = .Some((tool.clone(), answer.clone())) })
+            let r = s.send(id, "道具を使って")
+            assert r.ok
+            let want = "User:tool_result false $shown"
+            assert s.until({ x => x.texts(id).contains(want) })
+            assert s.idle(id)
+        }
+        s.close()
+    }
+}
+
+/// What agy tells of a call of the tool `tool` of an MCP server `server`, with its answer (JSON of `content`).
+priv fn fk_agy_answers(server: str, tool: str, content: str) -> Vec<str> {
+    let call = "$server-$tool"
+    let head = "\"toolCallId\":\"$call\",\"name\":\"call_mcp_tool\",\"kind\":\"other\",\"title\":\"MCP Tool $tool\",\"rawInput\":{\"Arguments\":{},\"ServerName\":\"$server\",\"ToolName\":\"$tool\"}"
+    [
+        "{\"sessionUpdate\":\"tool_call\",$head,\"status\":\"in_progress\"}",
+        "{\"sessionUpdate\":\"tool_call_update\",$head,\"status\":\"completed\",\"content\":$content}",
+    ]
+}
+
+/// What Qwen Code tells of one.
+priv fn fk_qwen_answers(server: str, tool: str, content: str) -> Vec<str> {
+    let call = "$server-$tool"
+    let head = "\"toolCallId\":\"$call\",\"kind\":\"other\",\"title\":\"$tool\",\"rawInput\":{}"
+    let name = "mcp__${server}__$tool"
+    [
+        "{\"sessionUpdate\":\"tool_call\",$head,\"status\":\"pending\",\"_meta\":{\"toolName\":\"$name\",\"phase\":\"preparing\"}}",
+        "{\"sessionUpdate\":\"tool_call_update\",$head,\"status\":\"in_progress\",\"_meta\":{\"toolName\":\"$name\"}}",
+        "{\"sessionUpdate\":\"tool_call_update\",$head,\"status\":\"completed\",\"_meta\":{\"toolName\":\"$name\"},\"content\":$content}",
+    ]
+}
+
+// Rust: antigravity::tests::the_answers_on_subtasks_are_shown_whole_as_agy_and_qwen_code_name_the_tools_and_those_of_others_are_cut
+test "the answers on subtasks are shown whole as agy and Qwen Code name the tools, and those of others are cut" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let answer = fk_long()
+        let cut = gasho.util.clip(answer, 2000)
+        let content = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${gasho.json.write(gasho.json.text(answer))}}}]"
+        for qwen in [false, true] {
+            let s = match qwen { true => FkSetup.qwen()?, false => FkSetup.agy()? }
+            let id = s.launch()
+            let _ = s.send(id, "区切り")
+            assert s.until({ x => x.fk.count("session/prompt") == 1 })
+            for (server, tool) in [
+                ("gasho".clone(), "orchestration_delegate".clone()),
+                ("gasho".clone(), "orchestration_collect".clone()),
+                ("gasho".clone(), "orchestration_roster".clone()),
+                ("other".clone(), "orchestration_collect".clone()),
+            ] {
+                let told = if qwen { fk_qwen_answers(server, tool, content) } else { fk_agy_answers(server, tool, content) }
+                for u in told { s.fk.tell(id, u) }
+            }
+            s.fk.let_go()
+            assert s.until({ x => x.event_names().contains("Stop") })
+            assert s.idle(id)
+            let results: Vec<str> = Vec.new()
+            for t in s.texts(id) {
+                if t.starts_with("User:tool_result false ") { results.push(t.clone()) }
+            }
+            let whole = "User:tool_result false $answer"
+            let short = "User:tool_result false $cut"
+            assert results.len() == 4u64
+            if results.len() == 4u64 {
+                assert results[0] == whole && results[1] == whole
+                assert results[2] == short && results[3] == short
+            }
+            s.close()
+        }
+    }
+}
+
+// Rust: antigravity::tests::an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hibernated
+test "an agy that ends right after starting a conversation is kept as hibernated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        s.fk.end_latest()
+        assert s.until({ x => fk_hibernated(x, id) })
+        assert s.info(id).status is .Idle
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::plan_that_cannot_be_switched_is_left_with_why_and_the_text_goes
+test "Plan that cannot be switched is left with why, and the text goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let plan = AgySwitch { model: .None, agent_effort: .None, effort: .None, plan: .Some(true), orchestration: .None }
+        s.fk.set({ mut w => w.refuse = .Some("plan".clone()) })
+        let r = s.s.input(id, fk_said("計画して"), plan)
+        assert r.ok
+        let left = match r.unapplied { .Some(u) => u.len(), .None => 0u64 }
+        assert left == 1u64
+        assert (r.warning ?? "".clone()).contains("not available")
+        assert s.until({ x => x.fk.count("session/prompt") == 1 })
+        assert s.idle(id)
+        assert (match s.info(id).plan { .Some(p) => p, .None => false }) == false
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_turn_cut_as_gasho_daemon_was_killed_is_told_as_it_starts_again
+test "a turn cut as gasho-daemon was killed is told as it starts again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = s.send(id, "区切りて")
+        // Killed, it does not write what it knows as it ends: what it wrote as the turn began is what the next one has.
+        assert s.until({ x =>
+            let kept = gasho.fsx.read_text(x.file) ?? "".clone()
+            kept.contains("区切りて") && !kept.contains("\"queue\"")
+        })
+        let kept = gasho.fsx.read_text(s.file) ?? "".clone()
+        s.pump()
+        let (next, heard) = fk_plain_sessions(s.flavor, s.file, s.fk)
+        let old = std.mem.replace(mut s.s, move next)
+        old.shutdown()
+        let was = std.mem.replace(mut s.heard, move heard)
+        was.close_drain({ move h => let _ = h })
+        let _ = try std.sys.Fs.write(s.file, std.bytes.of_str(kept))
+        s.s.load()
+        s.pump()
+        assert fk_cuts(s, id) == "1 1"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_start_that_ends_does_not_take_away_the_mark_of_another_under_way
+test "a start that ends does not take away the mark of another under way" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.hibernated()
+        s.fk.hold("session/resume")
+        s.s.wake(id)
+        assert s.until({ x => x.fk.count("session/resume") == 1 })
+        // Another start comes to be under way meanwhile (as after one that failed).
+        s.s.inner.with_mutex { mut i =>
+            if i.index_of(id) is .Some(k) { i.sessions[k].opening = 999u64 }
+        }
+        s.fk.release_held("session/resume")
+        assert s.until({ x => x.fk.running() == 1 })
+        fk_sleep(200)
+        let mark = s.s.inner.with_mutex { mut i =>
+            match i.index_of(id) { .Some(k) => i.sessions[k].opening, .None => 0u64 }
+        }
+        assert mark == 999u64
+        s.close()
+    }
+}

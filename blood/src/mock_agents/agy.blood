@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock.blood; agy.rs): `agy --version`, `agy models`,
+// and `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (agy_acp.blood).
+// Its conversations are files of its own (Store) in agy/ of the mocks' folder, which session/load plays back, for every
+// account; it reads nothing of a real agy. Also `agy login --no-browser`, `login --status` and `logout`, for the account
+// of its HOME (login.blood). The same mock stands for Qwen Code (`gasho-daemon mock-agent qwen …`: `qwen --version` and
+// `qwen --acp`), with Qwen Code's configOptions (reasoning_effort, with "none") and its conversations in qwen/.
+namespace gasho.mock
+
+pub const AGY_VERSION: str = "1.5.26"
+pub const AGY_MODEL: str = "gemini-4-mock"
+pub const QWEN_VERSION: str = "0.30.0"
+pub const QWEN_MODEL: str = "qwen4-mock"
+
+/// Where the mock keeps its conversations.
+pub fn agy_store() -> Option<Store> needs { gasho.c.C, std.mem.Arena } {
+    match mock_home() {
+        .Some(h) => .Some(agy_store_in(gasho.util.join(h, "agy")))
+        .None => .None
+    }
+}
+
+pub fn agy_store_in(dir: str) -> Store {
+    Store { dir: gasho.util.join(dir, "sessions") }
+}
+
+priv fn ag_out(text: str) needs { gasho.c.C } {
+    write_all_fd(1, std.bytes.of_str(text))
+}
+
+priv fn ag_err(text: str) needs { gasho.c.C } {
+    write_all_fd(2, std.bytes.of_str(text))
+}
+
+/// `gasho-daemon mock-agent qwen …`: the mock as Qwen Code.
+pub fn qwen_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let first: str = if args.is_empty() { "".clone() } else { args[0].clone() }
+    if first == "--version" || first == "-v" {
+        ag_out("$QWEN_VERSION\n")
+        return 0
+    }
+    if first == "--acp" {
+        let store: Store = match mock_home() {
+            .Some(h) => agy_store_in(gasho.util.join(h, "qwen"))
+            .None => {
+                ag_err("the mock of qwen has no folder (GASHO_MOCK_HOME)\n")
+                return 1
+            }
+        }
+        return acp_run_stdio(store, true)
+    }
+    let said = "the mock of qwen does not know: ${std.text.join(args, " ")}\n"
+    ag_err(said)
+    2
+}
+
+pub fn agy_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let first: str = if args.is_empty() { "".clone() } else { args[0].clone() }
+    let second: str = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    if first == "--version" || first == "-v" {
+        ag_out("agy $AGY_VERSION (mock)\n")
+        return 0
+    }
+    if first == "models" {
+        ag_out("$AGY_MODEL\n")
+        return 0
+    }
+    if first == "login" && second == "--status" {
+        return match account_current(.Agy) {
+            .Some(a) => {
+                let (said, code) = agy_login_status(a)
+                let text = "$said\n"
+                if code == 0 { ag_out(text) } else { ag_err(text) }
+                code
+            }
+            .None => agy_no_folder()
+        }
+    }
+    if first == "usage" && second == "--json" {
+        return match account_current(.Agy) {
+            .Some(a) => {
+                let (said, code) = agy_usage_said(a, gasho.time.now_ms())
+                let text = "$said\n"
+                if code == 0 { ag_out(text) } else { ag_err(text) }
+                code
+            }
+            .None => agy_no_folder()
+        }
+    }
+    if first == "login" {
+        return match account_current(.Agy) {
+            .Some(a) => agy_login(a, 0, 1)
+            .None => agy_no_folder()
+        }
+    }
+    if first == "logout" {
+        return match account_current(.Agy) {
+            .Some(a) => match a.log_out() {
+                .Ok(()) => {
+                    ag_out("Signed out.\n")
+                    0
+                }
+                .Err(e) => {
+                    let text = "Error: failed to remove saved credentials: $e\n"
+                    ag_err(text)
+                    1
+                }
+            }
+            .None => agy_no_folder()
+        }
+    }
+    if first == "acp" {
+        let store: Store = match agy_store() {
+            .Some(s) => s.clone()
+            .None => {
+                ag_err("the mock of agy has no folder (GASHO_MOCK_HOME)\n")
+                return 1
+            }
+        }
+        return acp_run_stdio(store, false)
+    }
+    let said = "the mock of agy does not know: ${std.text.join(args, " ")}\n"
+    ag_err(said)
+    2
+}
+
+priv fn agy_no_folder() -> i32 needs { gasho.c.C } {
+    ag_err("the mock of agy has no folder (GASHO_MOCK_HOME)\n")
+    1
+}
+
+/// What `agy login --status` says, with its exit code: 1 when not signed in.
+pub fn agy_login_status(account: Account) -> (str, i32) needs { std.sys.Fs } {
+    match account.identity() {
+        .Some(me) => ("Signed in as ${me.email} (Google OAuth).", 0)
+        .None => ("Error: not signed in; run 'agy login' to sign in".clone(), 1)
+    }
+}
+
+priv fn ag_bucket(window: str, used: u64, resets: Option<i64>) -> gasho.json.Value {
+    let b = gasho.json.object_new()
+    b.set_str("window", window)
+    b.set("remaining_fraction", .Float(1.0 - used.to_f64() / 100.0))
+    if resets is .Some(ms) {
+        b.set_str("reset_time", std.text.replace(gasho.time.iso(ms / 1000 * 1000), ".000Z", "Z"))
+    }
+    b
+}
+
+priv fn ag_group(name: str, description: str, move buckets: Vec<gasho.json.Value>) -> gasho.json.Value {
+    let g = gasho.json.object_new()
+    g.set_str("name", name)
+    g.set_str("description", description)
+    g.set("buckets", gasho.json.Value.Arr(move buckets))
+    g
+}
+
+/// `agy usage --json`, as agy's: the 5 hours' and the week's limits of two groups of models, the shares remaining made up
+/// from the account's number. The mock's model is in the first group; the second one's limits have no reset time, as agy
+/// tells those nothing has been used of. Not logged in: an error, and 1.
+pub fn agy_usage_said(account: Account, now: i64) -> (str, i32) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let me: Identity = match account.identity() {
+        .Some(m) => m.clone()
+        .None => { return ("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.".clone(), 1) }
+    }
+    let (five, week) = me.used()
+    let marked: Option<Used> = match mock_home() {
+        .Some(h) => limit_used(h, LIMIT_AGY, now)
+        .None => .None
+    }
+    let hour: i64 = 3600000
+    let five_hours = match marked {
+        .Some(u) => ag_bucket("5h", u.percent, .Some(u.resets_at))
+        .None => ag_bucket("5h", five, .Some(now + 2 * hour))
+    }
+    let first: Vec<gasho.json.Value> = [ag_bucket("weekly", week, .Some(now + 43 * hour)), move five_hours]
+    let second: Vec<gasho.json.Value> = [ag_bucket("weekly", 0, .None), ag_bucket("5h", 0, .None)]
+    let groups: Vec<gasho.json.Value> = [ag_group("Gemini Models", "Models within this group: Gemini 4 (mock)", move first), ag_group("Claude and GPT models", "Models within this group: Claude (mock)", move second)]
+    let data = gasho.json.object_new()
+    data.set("groups", gasho.json.Value.Arr(move groups))
+    let command = gasho.json.object_new()
+    command.set_str("name", "usage")
+    command.set("data", move data)
+    let out = gasho.json.object_new()
+    out.set_str("status", "SUCCESS")
+    out.set("command", move command)
+    (gasho.json.write(out), 0)
+}
+
+/// `agy login [--no-browser]` on its terminal, as agy's: the URL to open, then the code its page shows. A wrong one
+/// (shorter than a page's) ends the login, as agy does not ask again.
+pub fn agy_login(account: Account, input: i32, out: i32) -> i32 needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let url = login_page(.Agy)
+    let hello = "Open this URL in a browser to sign in with Google:\n\n  $url\n\nPaste the authorization code (or full callback URL) and press Enter:\n"
+    write_all_fd(out, std.bytes.of_str(hello))
+    let code: str = match read_line_fd(input) {
+        .Some(c) => c.clone()
+        .None => {
+            write_all_fd(out, std.bytes.of_str("Error: login cancelled: no authorization code was entered\n"))
+            return 1
+        }
+    }
+    if !code_taken(code) {
+        write_all_fd(out, std.bytes.of_str("Error: token exchange failed: oauth2: \"invalid_grant\" \"Bad Request\"\n"))
+        return 1
+    }
+    match account.log_in() {
+        .Ok(me) => {
+            let said = "Signed in as ${me.email} (Google OAuth).\n"
+            write_all_fd(out, std.bytes.of_str(said))
+            0
+        }
+        .Err(e) => {
+            let said = "Error: $e\n"
+            write_all_fd(out, std.bytes.of_str(said))
+            1
+        }
+    }
+}

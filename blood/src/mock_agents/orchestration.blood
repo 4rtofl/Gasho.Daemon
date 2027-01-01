@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The orchestration tools in the mock agents (4rtofl/Gasho.Daemon#501; orchestration.rs): a step Call of one goes to
+// gasho-daemon as a screen tool's does (screen.blood), which starts the subtasks as real sessions, of the mocks. A
+// file cannot know what the machine offers nor the ids of the sessions started: the mock fills them in, as an agent
+// would from the answers before.
+namespace gasho.mock
+
+/// Replaced in a text after a call with what the last call answered of each subtask, a line each.
+pub const SUBTASKS: str = "{subtasks}"
+
+/// What the mock says when its session has no orchestration tools, and the turn ends.
+pub const ORCHESTRATION_NO_TOOLS_TEXT: str = "このセッションには、オーケストレーションの道具がありません。オーケストレーションを On にして、もう一度送ってください（入力から切り替えられない画面では、On にして新しいセッションを起動します）。ここで止めます。"
+
+/// What the mock says when a call was refused as a whole, and the turn ends.
+pub const ORCHESTRATION_REFUSED_TEXT: str = "オーケストレーションの道具が断ったので、ここで止めます。"
+
+/// How much of a subtask's reply is shown, in characters.
+const REPLY_SHOWN: u64 = 80
+
+/// Checks a step Call of a file: the tool is one of the orchestration tools, and its input is as the tool takes it.
+pub fn orchestration_check(tool: str, input: gasho.json.Value) -> Result<(), str> {
+    if tool == gasho.orchestration.ROSTER {
+        let empty = match input {
+            .Obj(m) => m.len() == 0
+            _ => false
+        }
+        return if empty { .Ok(()) } else { .Err("$tool：引数はありません") }
+    }
+    if tool == gasho.orchestration.DELEGATE {
+        return match try { gasho.orchestration.read_delegate(input)? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err("$tool：${e.message}")
+        }
+    }
+    if tool == gasho.orchestration.COLLECT {
+        return match try { gasho.orchestration.read_collect(input)? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err("$tool：${e.message}")
+        }
+    }
+    .Err("$tool：orchestration はオーケストレーションの道具（${std.text.join(gasho.orchestration.names(), "・")}）のどれかです")
+}
+
+/// An agent of the roster and its first model there.
+pub struct Model {
+    pub agent: gasho.json.Value
+    pub model: gasho.json.Value
+}
+
+/// What a turn of the mock knows of the subtasks it gives.
+pub struct Giving {
+    /// The first model of each agent of the roster.
+    pub models: Vec<Model> = []
+    /// The sessions of the subtasks the turn gave; none before it gave any, and while one still starts: that one has
+    /// no id to ask for, and a collect without sessions waits for it too.
+    pub started: Option<Vec<gasho.json.Value>> = .None
+    /// SUBTASKS, by the last answer.
+    pub subtasks: str = ""
+}
+
+pub fn giving_new() -> Giving {
+    Giving { models: [], subtasks: "".clone() }
+}
+
+/// The input of a call as the mock makes it: a subtask that names neither a role nor an agent goes to the agents of the
+/// roster in turn, and a collect without sessions waits for those that the turn gave.
+pub fn Giving.input(g: Giving, tool: str, move input: gasho.json.Value) -> gasho.json.Value {
+    let input = move input
+    if tool == gasho.orchestration.DELEGATE && !g.models.is_empty() {
+        if input.get("tasks") is .Some(v) {
+            if v is .Arr(tasks) {
+                let out: Vec<gasho.json.Value> = []
+                for i in 0..tasks.len() {
+                    let task = tasks[i].clone()
+                    if task.get("role") is .None && task.get("agent") is .None && task is .Obj(_) {
+                        let m = g.models[i % g.models.len()].clone()
+                        task.set("agent", m.agent.clone())
+                        task.set("model", m.model.clone())
+                    }
+                    out.push(move task)
+                }
+                input.set("tasks", .Arr(move out))
+            }
+        }
+    }
+    if tool == gasho.orchestration.COLLECT && input.get("sessions") is .None {
+        if g.started is .Some(ids) { input.set("sessions", .Arr(ids.clone())) }
+    }
+    input
+}
+
+priv fn list_of(v: gasho.json.Value, key: str) -> Vec<gasho.json.Value> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Arr(a) => a.clone()
+            _ => []
+        }
+        .None => []
+    }
+}
+
+priv fn member(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    match v.get(key) { .Some(x) => x.clone(), .None => .Null }
+}
+
+/// Takes in the answer to a call.
+pub fn Giving.heard(mut g: Giving, tool: str, called: Called) {
+    let answer: gasho.json.Value = match try { gasho.json.parse(called.text())? } { .Ok(v) => v.clone(), .Err(_) => .Null }
+    if tool == gasho.orchestration.ROSTER {
+        let models: Vec<Model> = []
+        // An API connection is asked for by its account.
+        for m in list_of(answer, "models") {
+            if m.get("account") is .Some(_) { continue }
+            let agent = member(m, "agent")
+            let have = false
+            for one in models {
+                if one.agent.same(agent) { have = true }
+            }
+            if !have { models.push(Model { agent: move agent, model: member(m, "model") }) }
+        }
+        g.models = move models
+    } else if tool == gasho.orchestration.DELEGATE {
+        let tasks = list_of(answer, "tasks")
+        let starting = false
+        let ids: Vec<gasho.json.Value> = []
+        for t in tasks {
+            if plain(t, "status") == "starting" { starting = true }
+            if t.get("session") is .Some(s) { ids.push(s.clone()) }
+        }
+        g.started = if starting { .None } else { .Some(ids) }
+        g.subtasks = subtask_lines(tasks)
+    } else if tool == gasho.orchestration.COLLECT {
+        g.subtasks = subtask_lines(list_of(answer, "subtasks"))
+    }
+}
+
+/// A text of a scenario, with what is known of the subtasks.
+pub fn Giving.told(g: Giving, text: str) -> str {
+    text.replace(SUBTASKS, g.subtasks)
+}
+
+/// A line for each subtask of an answer (orchestration_delegate's or orchestration_collect's).
+pub fn subtask_lines(subtasks: Vec<gasho.json.Value>) -> str {
+    if subtasks.is_empty() { return "- サブタスクはありません".clone() }
+    let all: Vec<str> = []
+    for t in subtasks { all.push(subtask_line(t)) }
+    std.text.join(all, "\n")
+}
+
+// The string at `key`, "" when it is not one.
+priv fn plain(v: gasho.json.Value, key: str) -> str {
+    match v.get(key) {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "".clone() }
+        .None => "".clone()
+    }
+}
+
+priv fn subtask_line(t: gasho.json.Value) -> str {
+    // Without its marks of code: one cut off its pair would take in what follows.
+    let agent = plain(t, "agent")
+    let model = plain(t, "model")
+    let who = if agent.is_empty() { "".clone() } else if model.is_empty() { "（$agent）" } else { "（$agent・$model）" }
+    let status = plain(t, "status")
+    let how = match status {
+        "started" => "起動しました".clone()
+        "starting" => "起動しています".clone()
+        "working" => "作業中".clone()
+        "waiting" => "確認待ち（${clip(plain(t, "reason").replace("`", ""), REPLY_SHOWN)}）"
+        "done" => "完了「${clip(plain(t, "reply").replace("`", ""), REPLY_SHOWN)}」"
+        _ => "失敗（${plain(t, "error")}）"
+    }
+    let changes = member(t, "changes")
+    let branch_name = plain(t, "branch")
+    if branch_name.is_empty() { branch_name = plain(changes, "branch") }
+    let branch = if branch_name.is_empty() { "".clone() } else { "。ブランチ `$branch_name`" }
+    let left = match changes.get("uncommitted") {
+        .Some(v) => match v {
+            .Arr(l) => "、コミットしていない変更 ${l.len()} 件"
+            _ => "".clone()
+        }
+        .None => "".clone()
+    }
+    let from = ""
+    for r in list_of(t, "rerouted") {
+        let was = member(r, "from")
+        from.push("。${plain(was, "agent")}・${plain(was, "model")} から替えた：${plain(r, "reason")}")
+    }
+    "- ${plain(t, "name")}$who：$how$branch$left$from"
+}

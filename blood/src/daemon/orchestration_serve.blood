@@ -17,8 +17,8 @@ pub struct GiverFacts {
     pub record: Option<gasho.managed.ManagedSession> = .None
     /// The session is itself kept to what an agent of another kind may do.
     pub foreign: bool = false
-    /// A session of Codex: how far it goes without asking the person.
-    pub codex: Option<gasho.managed.Access> = .None
+    /// A session of Codex or one over ACP: its agent and how far it goes without asking the person.
+    pub thread: Option<(gasho.proto.AgentKind, gasho.managed.Access)> = .None
 }
 
 pub struct Looked {
@@ -51,6 +51,10 @@ pub enum Ask {
     /// `codex`: why Codex did not answer, if it was asked and did not.
     Unread { asked: bool, late: bool, codex: Option<str> }
     CodexModelsWanted
+    /// Whether the session is one of Codex's over codex-acp.
+    OverCodexAcp(str)
+    /// Whether Antigravity's or Qwen Code's models are to be asked for.
+    AcpModelsWanted(gasho.daemon.antigravity.Who)
     ReadForTasks(Vec<gasho.orchestration.Task>)
     ReadPlans(Vec<Plan>)
     Reading(Vec<str>)
@@ -253,7 +257,19 @@ fn unread(mut d: gasho.daemon.Daemon, asked: bool, late: bool, codex: Option<str
             out.push(move o)
         }
     }
-    // unported: the models of Antigravity and Qwen Code (blood-agents).
+    for (agent, word, info) in [(gasho.proto.AgentKind.Antigravity, "antigravity", d.antigravity.agy_info.clone()), (gasho.proto.AgentKind.Qwen, "qwen", d.antigravity.qwen_info.clone())] {
+        if !(match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false }) { continue }
+        let some = false
+        for o in offered(d) { if o.agent == agent { some = true } }
+        if !some {
+            let why: str = NO_MODELS.clone()
+            gasho.util.log("could not read the models of $word $why")
+            let o = gasho.json.object_new()
+            o.set_str("agent", word)
+            o.set_str("reason", why)
+            out.push(move o)
+        }
+    }
     out
 }
 
@@ -304,17 +320,16 @@ fn codex_to_read(mut d: gasho.daemon.Daemon, move of: ReadFor) -> Vec<str> needs
 
 /// launch.rs start_options_of.
 fn start_options_of(d: gasho.daemon.Daemon, id: str) -> gasho.managed.StartOptions {
-    // unported: those of a session of an agent over ACP (blood-agents).
     let out = gasho.managed.StartOptions {}
     if d.sessions.managed.find(id) is .Some(k) {
         out.no_screen = d.sessions.managed.list[k].no_screen
         out.tables = d.sessions.managed.list[k].tables
         out.g2rusl = d.sessions.managed.list[k].g2rusl
     }
-    if gasho.daemon.codex.facts_at(d.codex, id) is .Some(k) {
-        out.no_screen = out.no_screen || d.codex.facts[k].no_screen
-        out.tables = out.tables || d.codex.facts[k].tables
-        out.g2rusl = out.g2rusl || d.codex.facts[k].g2rusl
+    if thread_facts(d, id) is .Some(f) {
+        out.no_screen = out.no_screen || f.no_screen
+        out.tables = out.tables || f.tables
+        out.g2rusl = out.g2rusl || f.g2rusl
     }
     out
 }
@@ -325,8 +340,12 @@ fn facts(mut d: gasho.daemon.Daemon, id: str) -> GiverFacts {
         .None => .None
     }
     let foreign = match kept_to(d, id) { .Some(k) => k.foreign, .None => false }
-    let codex: Option<gasho.managed.Access> = match gasho.daemon.codex.facts_at(d.codex, id) { .Some(k) => .Some(d.codex.facts[k].access), .None => .None }
-    GiverFacts { parent: gasho.daemon.sessions.parent_at(mut d, id), record: record, foreign: foreign, codex: codex }
+    let agent: gasho.proto.AgentKind = match gasho.daemon.antigravity.info_of(d.antigravity, id) {
+        .Some(i) => i.agent ?? gasho.proto.AgentKind.Codex
+        .None => gasho.proto.AgentKind.Codex
+    }
+    let thread: Option<(gasho.proto.AgentKind, gasho.managed.Access)> = match thread_facts(d, id) { .Some(f) => .Some((agent, f.access)), .None => .None }
+    GiverFacts { parent: gasho.daemon.sessions.parent_at(mut d, id), record: record, foreign: foreign, thread: thread }
 }
 
 fn collect_look(mut d: gasho.daemon.Daemon, me: str, sessions: Option<Vec<str>>, wait_any: bool, late: bool, move before: Vec<(str, SubState)>) -> Result<Looked, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
@@ -422,8 +441,8 @@ fn on_plan(mut d: gasho.daemon.Daemon, id: str) -> Option<(Offer, Plan)> needs {
     // The account of the session: as its record has it.
     let account: str = match d.sessions.managed.find(id) {
         .Some(k) => match d.sessions.managed.list[k].account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(agent) }
-        .None => match gasho.daemon.codex.facts_at(d.codex, id) {
-            .Some(k) => d.codex.facts[k].account.clone()
+        .None => match thread_facts(d, id) {
+            .Some(f) => f.account.clone()
             .None => d.accounts.book.default_id(agent)
         }
     }
@@ -607,6 +626,9 @@ pub fn give_to(mut d: gasho.daemon.Daemon, ids: Vec<str>, to: str) needs { std.s
         }
     }
     if any { gasho.daemon.sessions.save_managed(mut d) }
+    let mine: Vec<str> = []
+    for id in ids { if gasho.daemon.sessions.acp_has(d, id) { mine.push(id.clone()) } }
+    if !mine.is_empty() { d.antigravity.requests.push(.Parent { ids: move mine, parent: parent.clone() }) }
     gasho.daemon.codex.set_parent(mut d, ids, parent)
 }
 
@@ -633,7 +655,12 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         }
         .CatalogWanted => .Yes(catalog_wanted(mut d, mut l))
         .CatalogBusy => .Yes(d.accounts.waiting.catalog_busy)
+        .OverCodexAcp(id) => .Yes(gasho.daemon.antigravity.over_codex_acp(d.antigravity, id))
         .CodexModelsWanted => .Yes(match d.codex.info { .Some(i) => i.status == gasho.proto.AgentStatus.Available && d.codex.models.is_none(), .None => false })
+        .AcpModelsWanted(who) => {
+            let (info, known) = if who == .Agy { (d.antigravity.agy_info.clone(), d.antigravity.agy_models.is_some()) } else { (d.antigravity.qwen_info.clone(), d.antigravity.qwen_models.is_some()) }
+            .Yes(!known && match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false })
+        }
         .Unread { asked, late, codex } => .Jsons(unread(mut d, asked, late, codex))
         .ReadForTasks(tasks) => {
             let plans = plans_for(mut d, tasks)
@@ -753,8 +780,8 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             let by: str = match info.launched_by { .Some(p) => p.session_id.clone(), .None => "".clone() }
             let account: Option<str> = match d.sessions.managed.find(id) {
                 .Some(k) => match d.sessions.managed.list[k].account { .Some(a) => .Some(a.clone()), .None => .None }
-                .None => match gasho.daemon.codex.facts_at(d.codex, id) {
-                    .Some(k) => .Some(d.codex.facts[k].account.clone())
+                .None => match thread_facts(d, id) {
+                    .Some(f) => .Some(f.account.clone())
                     .None => .None
                 }
             }

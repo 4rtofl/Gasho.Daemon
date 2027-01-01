@@ -39,7 +39,7 @@ struct FlowJob {
     flow: Flow
 }
 
-pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move flow {
         .Launch { r, to } => {
             let result = launch_flow(c, move r)
@@ -109,7 +109,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
     }
 }
 
-priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
     let FlowJob { post, c, flow } = move job
     provide { std.mem.Arena } {
         let own = gasho.terminals.own_clean_env()
@@ -131,6 +131,7 @@ priv fn flow_lost(move job: FlowJob) {
 }
 
 pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move flow: Flow) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let flow = match gasho.daemon.antigravity.intercept(mut d, move flow) { .Some(f) => move f, .None => { return } }
     if d.sessions.launch.manual {
         d.sessions.launch.queued.push(move flow)
         return
@@ -229,6 +230,12 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         .CodexHas(id) => .Yes(gasho.daemon.codex.facts_at(d.codex, id).is_some())
         .CodexCall(call) => .Num(gasho.daemon.codex.ask_call(mut d, move call).to_i64())
         .CodexDone(ticket) => .Result(gasho.daemon.codex.take_result(mut d, ticket))
+        .AcpHas(id) => .Yes(acp_has(d, id))
+        .NewCall => .Num(gasho.daemon.codex.reserve_call(mut d).to_i64())
+        .Acp(request) => {
+            d.antigravity.requests.push(move request)
+            .Unit
+        }
         .Log(line) => {
             gasho.util.log(line)
             .Unit
@@ -691,6 +698,8 @@ pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Replied { ticket: ticket, result: move result })), { move e => gasho.daemon.drop_event(move e) })
             gasho.rt.done(move post)
         }
+        .HandedOn(id) => { let _ = d.sessions.launch.handed.put(id.clone(), move result) }
+        .CodexCall(key) => gasho.daemon.codex.reply(mut d, key, move result)
         .Nobody => {}
     }
 }

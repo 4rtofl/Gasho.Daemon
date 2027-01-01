@@ -65,3 +65,37 @@ priv fn codex_remove(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs
     let _ = try std.sys.Fs.remove_tree(gasho.util.join(c.attachments_dir, session_id))
     result
 }
+
+// ---- the agents over ACP ------------------------------------------------------------------------------------------
+
+pub fn is_acp(id: str) -> bool needs { Main } {
+    yes(Ask.AcpHas(id.clone()))
+}
+
+fn acp_result(ticket: u64) -> gasho.proto.CommandResult needs { Main, Tty } {
+    loop {
+        if Main.ask(Ask.CodexDone(ticket)) is .Result(r) {
+            if r is .Some(result) { return result.clone() }
+        }
+        Tty.sleep(CODEX_POLL_MS)
+    }
+}
+
+/// A launch of Antigravity or Qwen Code asked for from a flow (orchestration, automations).
+fn acp_launch(move r: LaunchRequest) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let ticket = num(Ask.NewCall).to_u64()
+    done(Ask.Acp(.Flow(Flow.Launch { r: move r, to: .CodexCall(gasho.daemon.codex.call_key(ticket)) })))
+    acp_result(ticket)
+}
+
+fn acp_input(move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let ticket = num(Ask.NewCall).to_u64()
+    done(Ask.Acp(.Flow(Flow.Input { r: move r, to: .CodexCall(gasho.daemon.codex.call_key(ticket)) })))
+    acp_result(ticket)
+}
+
+fn acp_rename(move r: SentRename) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let ticket = num(Ask.NewCall).to_u64()
+    done(Ask.Acp(.Flow(Flow.Rename { r: move r, to: .CodexCall(gasho.daemon.codex.call_key(ticket)) })))
+    acp_result(ticket)
+}

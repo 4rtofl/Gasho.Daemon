@@ -139,6 +139,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     gasho.daemon.accounts.start(mut state.daemon)
     gasho.daemon.sessions.start(mut state.daemon, mut l)
     let codex = provide { std.mem.Arena } { gasho.daemon.codex.open(mut state.daemon, mut l) }
+    let acps = provide { std.mem.Arena } { gasho.daemon.antigravity.open(mut state.daemon, mut l) }
     gasho.daemon.updates.trial_started(mut state.daemon, mut l)
     let code: u8 = 0
     let updated = false
@@ -153,7 +154,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 }
                 .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, move e),
                 .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, codex, move e),
-                .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, e.clone()),
+                .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, move e),
                 .Files(e) => gasho.daemon.files.on_event(mut state.daemon, mut l, e.clone()),
                 .Plugins(e) => gasho.daemon.plugins.on_event(mut state.daemon, mut l, e.clone()),
                 .Screen(e) => gasho.daemon.screen.on_event(mut state.daemon, mut l, e.clone()),
@@ -177,6 +178,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
             }
         }
         gasho.daemon.codex.flush(mut state.daemon, mut l, codex)
+        gasho.daemon.antigravity.flush(mut state.daemon, mut l, acps)
         gasho.daemon.plugins.tell_folders(mut state.daemon, mut l)
         gasho.daemon.plugins.after_event(mut state.daemon, mut l)
         gasho.daemon.screen.flush(mut state.daemon, mut l)
@@ -193,6 +195,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
     gasho.daemon.screen.stop_browsers(mut state.daemon)
     gasho.daemon.codex.close(move codex)
+    gasho.daemon.antigravity.close(move acps)
     link.flush(mut state.daemon.hub)
     // An update switched `current`: to a version without `hooks relay` (back to one before it), the hooks must be HTTP
     // ones again.

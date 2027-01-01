@@ -33,13 +33,21 @@ const SAID: u64 = 12
 
 // ---- the sessions -------------------------------------------------------------------------------------------------
 
+/// What the orchestration goes by of a session of Codex or of one over ACP.
+pub fn thread_facts(d: gasho.daemon.Daemon, id: str) -> Option<gasho.codex.sessions.Facts> {
+    if gasho.daemon.codex.facts_at(d.codex, id) is .Some(k) { return .Some(d.codex.facts[k].clone()) }
+    for f in d.antigravity.facts {
+        if f.id == id { return .Some(f.clone()) }
+    }
+    .None
+}
+
 /// Whether the orchestration tools that the session `id` has answer, or the person has switched them off; none for one
 /// without them.
 pub fn orchestration(d: gasho.daemon.Daemon, id: str) -> Option<bool> {
-    // unported: the sessions of the agents over ACP (blood-agents).
     match d.sessions.managed.find(id) {
         .Some(k) => if d.sessions.managed.list[k].orchestration { .Some(!d.sessions.managed.list[k].switched.off) } else { .None }
-        .None => match gasho.daemon.codex.facts_at(d.codex, id) { .Some(k) => d.codex.facts[k].orchestration, .None => .None }
+        .None => match thread_facts(d, id) { .Some(f) => f.orchestration, .None => .None }
     }
 }
 
@@ -49,10 +57,11 @@ pub fn orchestrates(d: gasho.daemon.Daemon, id: str) -> bool {
 
 /// Why the session `id` is not given the orchestration tools with an input, whatever it does now.
 pub fn orchestration_refused(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if gasho.daemon.antigravity.info_of(d.antigravity, id) is .Some(i) && i.agent == .Some(.Qwen) { return .Some(QWEN_NO_ORCHESTRATION.clone()) }
     let (chat, cwd) = match d.sessions.managed.find(id) {
         .Some(k) => (d.sessions.managed.list[k].is_chat(), d.sessions.managed.list[k].cwd.clone())
-        .None => match gasho.daemon.codex.facts_at(d.codex, id) {
-            .Some(k) => (d.codex.facts[k].chat, d.codex.facts[k].cwd.clone())
+        .None => match thread_facts(d, id) {
+            .Some(f) => (f.chat, f.cwd.clone())
             .None => { return .None }
         }
     }
@@ -75,8 +84,8 @@ pub fn kept_to(d: gasho.daemon.Daemon, id: str) -> Option<gasho.managed.Subtask>
             .Some(s) => .Some(copy_subtask(s))
             .None => .None
         }
-        .None => match gasho.daemon.codex.facts_at(d.codex, id) {
-            .Some(k) => match d.codex.facts[k].subtask {
+        .None => match thread_facts(d, id) {
+            .Some(f) => match f.subtask {
                 .Some(s) => .Some(copy_subtask(s))
                 .None => .None
             }
@@ -362,6 +371,7 @@ pub fn was_refused(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.
 /// The usage limit that the last turn of the session `id` stopped at, as its transcript (Claude Code) or its thread
 /// (Codex) tells it now.
 pub fn limit_hit_now(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.orchestration.Hit> needs { std.sys.Fs, std.sys.Clock } {
+    if gasho.daemon.sessions.acp_has(d, id) { return gasho.daemon.antigravity.hit_of(d.antigravity, id) }
     if gasho.daemon.codex.facts_at(d.codex, id) is .Some(k) {
         // Codex does not say which window it is.
         return if d.codex.facts[k].spent { .Some(gasho.orchestration.Hit {}) } else { .None }
@@ -617,7 +627,12 @@ pub fn offered(d: gasho.daemon.Daemon) -> Vec<Offer> {
     if codex && d.codex.models is .Some(models) {
         for m in models { out.push(Offer { agent: .Codex, model: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }) }
     }
-    // unported: the models of Antigravity and Qwen Code (blood-agents).
+    for (agent, info, models) in [(gasho.proto.AgentKind.Antigravity, d.antigravity.agy_info.clone(), d.antigravity.agy_models.clone()), (gasho.proto.AgentKind.Qwen, d.antigravity.qwen_info.clone(), d.antigravity.qwen_models.clone())] {
+        let found = match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false }
+        if found && models is .Some(list) {
+            for m in list { out.push(Offer { agent: agent, model: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }) }
+        }
+    }
     for o in d.orchestration.other_models { out.push(o.copy_of()) }
     out
 }

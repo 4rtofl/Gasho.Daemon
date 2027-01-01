@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The server side of a WebSocket, as little as the mock of Codex's app-server needs (codex.rs uses tungstenite):
+// the handshake, and text frames (the client's are masked).
+namespace gasho.mock
+
+const GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// The largest frame taken (16 MiB).
+const CX_FRAME_MAX: u64 = 16777216
+
+/// The answer to a handshake request (its headers, without the last blank line), or None when it is none.
+pub fn ws_accept(request: str) -> Option<str> {
+    for line in std.text.lines(request) {
+        let colon: u64 = match try line.find(":") { .Ok(c) => c, .Err(_) => { continue } }
+        let name = std.text.lower(std.text.trim(line[0..colon].clone()))
+        if name != "sec-websocket-key" { continue }
+        let key = std.text.trim(line[colon + 1..line.len()].clone())
+        let joined = "$key$GUID"
+        let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str(joined)), .Standard)
+        return .Some("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+    }
+    .None
+}
+
+/// Adds to `out` a frame of `opcode` with `body` (a server's: not masked).
+pub fn ws_frame(mut out: std.bytes.Bytes, opcode: u8, body: [u8]) {
+    out.push_byte(0x80u8 | opcode)
+    let n = body.len()
+    if n < 126 {
+        out.push_byte(n.to_u8())
+    } else if n < 65536 {
+        out.push_byte(126u8)
+        out.push_byte((n >> 8).to_u8())
+        out.push_byte((n & 0xff).to_u8())
+    } else {
+        out.push_byte(127u8)
+        for i in 0..8u64 {
+            out.push_byte(((n >> (56 - i * 8)) & 0xff).to_u8())
+        }
+    }
+    for b in body { out.push_byte(b) }
+}
+
+/// A frame read from a client.
+pub struct WsFrame {
+    pub fin: bool
+    pub opcode: u8
+    pub body: Vec<u8>
+    /// How many bytes of the input it took.
+    pub used: u64
+}
+
+/// The first frame of `data` from `from`: None when it is not whole yet. `bad` is set when it cannot be one.
+pub fn ws_parse(data: [u8], from: u64, mut bad: bool) -> Option<WsFrame> {
+    if data.len() < from + 2 { return .None }
+    let first = data[from]
+    let second = data[from + 1]
+    let masked = (second & 0x80u8) != 0u8
+    let at = from + 2
+    let len: u64 = (second & 0x7fu8).to_u64()
+    if len == 126 {
+        if data.len() < at + 2 { return .None }
+        len = (data[at].to_u64() << 8) | data[at + 1].to_u64()
+        at += 2
+    } else if len == 127 {
+        if data.len() < at + 8 { return .None }
+        len = 0
+        for i in 0..8u64 {
+            len = (len << 8) | data[at + i].to_u64()
+        }
+        at += 8
+    }
+    if len > CX_FRAME_MAX {
+        bad = true
+        return .None
+    }
+    let mask: Vec<u8> = []
+    if masked {
+        if data.len() < at + 4 { return .None }
+        for i in 0..4u64 { mask.push(data[at + i]) }
+        at += 4
+    }
+    if data.len() < at + len { return .None }
+    let body: Vec<u8> = []
+    for i in 0..len {
+        if masked {
+            body.push(data[at + i] ^ mask[i % 4])
+        } else {
+            body.push(data[at + i])
+        }
+    }
+    .Some(WsFrame { fin: (first & 0x80u8) != 0u8, opcode: first & 0x0fu8, body: move body, used: at + len - from })
+}

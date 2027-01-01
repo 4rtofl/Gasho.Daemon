@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The commands `antigravity-hook` and `antigravity-hooks` (main.rs).
+
+namespace gasho.agy
+
+/// The most of a tool call read from the standard input.
+priv const HOOK_INPUT_MAX: u64 = 67108864
+
+/// `antigravity-hook`: answers agy's PreToolUse (on the standard input) on the standard output. It always answers and
+/// ends well, whatever it reads: agy lets the call through when its hook fails. Nothing of the environment is written.
+/// `antigravity-hook chat` is the hook of a chat's folder (decide_chat).
+pub fn hook_main(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let read: std.bytes.Bytes = match try std.sys.Stdio.read_all_bytes(HOOK_INPUT_MAX) { .Ok(b) => b, .Err(_) => std.bytes.Bytes.new() }
+    let input: Option<gasho.json.Value> = match try std.text.from_utf8(std.slice.to_vec(read.view_of())) {
+        .Ok(text) => match try gasho.json.parse(text) { .Ok(v) => .Some(v.clone()), .Err(_) => .None }
+        .Err(_) => .None
+    }
+    let chat = args.len() > 1 && args[1] == CHAT_WORD
+    let answer = if chat {
+        decide_chat(input)
+    } else {
+        let gasho_ = gasho.c.env_non_empty(SESSION_ENV).is_some()
+        decide(input, gasho_)
+    }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${gasho.json.write(answer)}\n"))
+}
+
+/// The hooks file the daemon and `antigravity-hooks` change: GASHO_AGY_HOOKS_FILE, else agy's global one.
+pub fn default_file() -> str needs { gasho.c.C, std.mem.Arena } {
+    gasho.setup.agy_hooks_file()
+}
+
+/// `antigravity-hooks print|install|uninstall`; the lines to print, or why not (None: the usage).
+pub fn hooks_command(args: Vec<str>, state_dir: str, program: str) -> Vec<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let file = default_file()
+    let off = gasho.util.join(state_dir, gasho.setup.AGY_OFF_FILE)
+    let out: Vec<str> = Vec.new()
+    let sub = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    if sub == "print" {
+        let entry = gasho.json.object_new()
+        entry.set(gasho.setup.AGY_HOOK_NAME, hook_entry(program))
+        out.push(gasho.js.stringify_pretty(entry))
+    } else if sub == "install" {
+        // A command of no program would let every write through.
+        if program.is_empty() { fail Refused { message: "could not tell where this gasho-daemon is, to write it into the hook".clone() } }
+        let changed = install(file, program, true)?
+        match try std.sys.Fs.remove(off) {
+            .Ok(_) => {}
+            .Err(e) => {
+                if !gasho.fsx.not_found(e) { fail Refused { message: "$off: ${gasho.fsx.rust_error(e.kind)}" } }
+            }
+        }
+        out.push(told(move changed, file, "installed Gasho's hook of Antigravity into", "Gasho's hook of Antigravity is in"))
+    } else if sub == "uninstall" {
+        let changed = uninstall(file)?
+        let dir = gasho.util.parent(off)
+        match try { gasho.fsx.make_dirs(dir, 0o777u32)? } {
+            .Ok(_) => {}
+            .Err(e) => { fail Refused { message: "$dir: ${gasho.fsx.rust_error(e.kind)}" } }
+        }
+        match try std.sys.Fs.write(off, std.bytes.of_str("")) {
+            .Ok(_) => {}
+            .Err(e) => { fail Refused { message: "$off: ${gasho.fsx.rust_error(e.kind)}" } }
+        }
+        out.push(told(move changed, file, "took Gasho's hook of Antigravity out of", "Gasho's hook of Antigravity is not in"))
+        out.push("the daemon will not put it back; antigravity-hooks install does".clone())
+    } else {
+        fail Refused { message: "".clone() }
+    }
+    out
+}
+
+priv fn told(move changed: Changed, file: str, done: str, already: str) -> str {
+    match move changed {
+        .Written { backup } => match move backup {
+            .Some(b) => "$done $file (backup: $b)"
+            .None => "$done $file"
+        }
+        _ => "$already $file"
+    }
+}

@@ -943,6 +943,16 @@ pub linear struct Hosting {
     pub reply: std.sync.Sink<i64>
 }
 
+/// Relays started by whoever takes what `sink` is sent (the tests'), in place of a process of their own.
+pub fn hosted_launch(move sink: std.sync.Sink<Hosting>) -> Launch {
+    Launch.Hosted(move sink)
+}
+
+pub fn Hosting.split(move h: Hosting) -> (RelayConfig, std.sync.Sink<i64>) {
+    let Hosting { cfg, reply } = move h
+    (cfg, move reply)
+}
+
 pub fn process_launch(program: str, env: Vec<str>, move scope: Scope) -> Launch {
     Launch.Process { program: program.clone(), env: env.clone(), scope: move scope }
 }

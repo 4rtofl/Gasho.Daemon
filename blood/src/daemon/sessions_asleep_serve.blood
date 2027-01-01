@@ -73,6 +73,14 @@ pub enum AsleepAsk {
     ForgetStop { id: str, at: u64 }
     Background(str)
     HandedOnLook(str)
+    /// Stops the session of Codex or over ACP whose work is handed on; false: it is neither.
+    HandedInterrupt(str)
+    /// Removes a session of Codex or over ACP; false: it is neither.
+    OtherRemove(str)
+    /// What that stop or removal answered, once it did.
+    HandedResult(str)
+    /// The past conversations of Claude Code and Codex in a folder, which the agents over ACP add theirs to.
+    HistoryMore { request_id: str, conversations: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool }
     Awaiting(str)
 }
 
@@ -445,7 +453,46 @@ pub fn serve_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
             }
             .Asleep(.Background(move tasks))
         }
+        .HandedInterrupt(id) => {
+            let _ = d.sessions.launch.handed.remove(id.clone())
+            if codex_has(d, id) {
+                spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.CodexHanded { id: id.clone(), remove: false }))
+                .Asleep(.Settled(.Some(ok_result())))
+            } else if acp_has(d, id) {
+                d.antigravity.requests.push(.Flow(Flow.Asleep(AsleepFlow.Interrupt { id: id.clone(), to: .HandedOn(id.clone()) })))
+                .Asleep(.Settled(.Some(ok_result())))
+            } else {
+                .Asleep(.Settled(.None))
+            }
+        }
+        .OtherRemove(id) => {
+            let _ = d.sessions.launch.handed.remove(id.clone())
+            if codex_has(d, id) {
+                spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.CodexHanded { id: id.clone(), remove: true }))
+                .Asleep(.Settled(.Some(ok_result())))
+            } else if acp_has(d, id) {
+                d.antigravity.requests.push(.Flow(Flow.Remove { id: id.clone(), to: .HandedOn(id.clone()) }))
+                .Asleep(.Settled(.Some(ok_result())))
+            } else {
+                .Asleep(.Settled(.None))
+            }
+        }
+        .HistoryMore { request_id, conversations, folder, subfolders } => {
+            if gasho.daemon.antigravity.available(d.antigravity) {
+                d.antigravity.requests.push(.History { request_id: request_id.clone(), conversations: move conversations, folder: folder.clone(), subfolders: subfolders })
+            } else {
+                let none: Vec<gasho.proto.PastConversation> = []
+                history_listed(mut d, request_id, move conversations, move none)
+            }
+            .Unit
+        }
+        .HandedResult(id) => .Asleep(.Settled(d.sessions.launch.handed.remove(id.clone())))
         .HandedOnLook(id) => {
+            let other: Option<gasho.proto.SessionInfo> = other_info(d, id)
+            if other is .Some(i) {
+                let waits = match i.pending_inputs { .Some(n) => n > 0, .None => false }
+                return .Asleep(.Look { status: .Some(i.status), claude: .None, waits: waits, asleep: true })
+            }
             let status: Option<gasho.proto.SessionStatus> = .None
             if tracked_index(d, id) is .Some(t) { status = .Some(d.sessions.tracked[t].status) }
             let claude: Option<i64> = .None
@@ -467,4 +514,12 @@ pub fn serve_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         }
         .Awaiting(id) => .Text(match awaiting_of(d, id) { .Some(a) => .Some(a.r#for.clone()), .None => .None })
     }
+}
+
+/// A session of Codex's or of an agent over ACP, as its part tells of it.
+priv fn other_info(d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionInfo> {
+    for i in d.codex.infos {
+        if i.session_id == id { return .Some(i.clone()) }
+    }
+    gasho.daemon.antigravity.info_of(d.antigravity, id)
 }

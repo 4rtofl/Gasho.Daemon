@@ -859,7 +859,7 @@ priv struct LtJob {
     said: std.sync.Sink<str>
 }
 
-priv fn lt_run_task(c: Ctx, move task: LtTask) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn lt_run_task(c: Ctx, move task: LtTask) -> str needs { std.sys.Threads, Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move task {
         .Run(flow) => {
             run_flow(c, move flow)

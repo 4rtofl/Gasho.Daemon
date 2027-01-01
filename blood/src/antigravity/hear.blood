@@ -1,0 +1,667 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the agent says (antigravity.rs's on_incoming, on_update, on_request, on_closed), and what is told of what was
+// appended to a conversation.
+namespace gasho.antigravity
+
+// ---- what is appended -----------------------------------------------------------------------------------------------
+
+/// Tells the browsers of the entries appended to the session at `k`, and of the turns they began, while the state is
+/// locked, so in the order they were recorded.
+pub fn Sessions.appended_locked(s: Sessions, mut i: Inner, k: u64, entries: Vec<gasho.proto.TranscriptEntry>) needs { gasho.c.C, std.mem.Arena } {
+    if entries.is_empty() { return }
+    let id = i.sessions[k].info.session_id.clone()
+    let out = entries.clone()
+    let words = gasho.g2.Words.new()
+    i.sessions[k].saved.cards.attach(mut words, mut out)
+    let began: Vec<gasho.proto.TranscriptTurn> = Vec.new()
+    let user = false
+    for e in out { if e.role == gasho.proto.TranscriptEntryRole.User { user = true } }
+    if user {
+        let whole = i.sessions[k].whole()
+        began = gasho.sessions.turns.begun_by(gasho.sessions.turns.turns_of(whole), out)
+    }
+    s.say(Happened.Append { id: id.clone(), entries: out })
+    for turn in began { s.say(Happened.Turn { id: id.clone(), turn: turn.clone() }) }
+}
+
+/// The same, for the session `id` (none: only the entries are told).
+pub fn Sessions.appended(s: Sessions, id: str, entries: Vec<gasho.proto.TranscriptEntry>) needs { gasho.c.C, std.mem.Arena } {
+    if entries.is_empty() { return }
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            found = true
+            s.appended_locked(mut i, k, entries)
+        }
+    }
+    if !found { s.say(Happened.Append { id: id.clone(), entries: entries.clone() }) }
+}
+
+// ---- what the agent says --------------------------------------------------------------------------------------------
+
+priv struct Found {
+    id: str
+    serial: u64
+    child: Option<str>
+}
+
+pub fn Sessions.on_incoming(s: Sessions, conn: u64, m: gasho.acp.rpc.Incoming) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if m is .Closed {
+        s.on_closed(conn)
+        return
+    }
+    let session = session_of(m)
+    let f = s.flavor_of()
+    // What codex-acp tells of the account (as_codex): no session's.
+    if f.as_codex {
+        if m is .Notification { method, params } {
+            if method == "quota/status_update" {
+                s.take_quota(conn, params, false)
+                return
+            }
+            if method == "auth/status_update" {
+                s.take_auth(conn, params)
+                return
+            }
+        }
+    }
+    let found: Option<Found> = .None
+    let early = false
+    s.inner.with_mutex { mut i =>
+        if session is .Some(sid) {
+            if i.index_of(sid) is .Some(k) {
+                if i.sessions[k].conn == conn { found = .Some(Found { id: sid.clone(), serial: i.sessions[k].serial, child: .None }) }
+            }
+            // A subagent's: told as its parent's, whose process it runs in.
+            if found.is_none() {
+                for x in i.sessions {
+                    if x.conn != conn { continue }
+                    for c in x.children {
+                        if c.id == sid { found = .Some(Found { id: x.info.session_id.clone(), serial: x.serial, child: .Some(sid.clone()) }) }
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            for k in 0..i.early.len() {
+                if i.early[k].conn == conn {
+                    i.early[k].heard.push(m.clone())
+                    if i.early[k].heard.len() > MAX_EARLY {
+                        let rest: Vec<gasho.acp.rpc.Incoming> = Vec.new()
+                        let over = i.early[k].heard.len() - MAX_EARLY
+                        for n in over..i.early[k].heard.len() { rest.push(i.early[k].heard[n].clone()) }
+                        i.early[k].heard = rest
+                    }
+                    early = true
+                    break
+                }
+            }
+        }
+    }
+    if early { return }
+    let t = match move found {
+        .Some(t) => move t
+        .None => {
+            if m is .Request { id, method: _, params: _ } { s.respond_error(conn, id, -32601i64, "Method not found") }
+            return
+        }
+    }
+    match m {
+        .Notification { method, params } => {
+            if method == "session/update" {
+                if params.get("update") is .Some(update) {
+                    match t.child {
+                        .Some(c) => s.on_child_update(t.id, t.serial, c, update)
+                        .None => s.on_update(t.id, t.serial, update)
+                    }
+                }
+            }
+        }
+        .Request { id, method, params } => s.on_request(conn, t.id, t.serial, id, method, params)
+        .Closed => {}
+    }
+}
+
+/// What an update did, to be told once the state is unlocked.
+priv struct Told1 {
+    commands: Vec<str> = Vec.new()
+    events: Vec<gasho.proto.HookEvent> = Vec.new()
+    changed: bool = false
+    learnt: bool = false
+    quiet: bool = false
+}
+
+priv fn chunk_text(update: gasho.json.Value) -> Option<str> {
+    update.get("content")?.str_at("text")
+}
+
+pub fn Sessions.on_update(s: Sessions, id: str, serial: u64, update: gasho.json.Value) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let told = Told1 {}
+    s.inner.with_mutex { mut i =>
+        // A session, or a conversation being read (entries_of).
+        match i.find(id, serial) {
+            .Some(k) => {
+                let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+                let x = i.sessions[k].clone()
+                told = update_session(mut x, mut i.models, f, id, update, mut appended)
+                i.sessions[k] = x
+                if !told.quiet && !appended.is_empty() { s.appended_locked(mut i, k, appended) }
+            }
+            .None => {
+                if i.read_of(serial) is .Some(r) {
+                    let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+                    let x = i.reads[r].clone()
+                    let _ = update_session(mut x, mut i.models, f, id, update, mut appended)
+                    i.reads[r] = x
+                }
+                told.quiet = true
+            }
+        }
+    }
+    // A conversation being read is told to no one.
+    if told.quiet { return }
+    for c in told.commands { s.say(Happened.Command { id: id.clone(), command: c.clone() }) }
+    for e in told.events { s.say(Happened.Event(e.clone())) }
+    if told.learnt { s.models_learnt() }
+    if told.changed { s.changed() }
+}
+
+priv fn merged(so_far: gasho.json.Value, told: gasho.json.Value) -> gasho.json.Value {
+    let out = so_far.clone()
+    if told is .Obj(o) {
+        for k in gasho.js.keys(o) {
+            if told.get(k) is .Some(v) { out.set(k, v.clone()) }
+        }
+    }
+    out
+}
+
+priv fn name_of_tool(x: Session, tool: str) -> Option<str> {
+    let list: Vec<gasho.proto.TranscriptEntry> = match x.replay { .Some(r) => r.clone(), .None => x.saved.entries.clone() }
+    let n = list.len()
+    while n > 0 {
+        n -= 1
+        for b in list[n].blocks {
+            if b is .ToolUse(u) {
+                if u.id == .Some(tool.clone()) { return .Some(u.name.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn update_session(mut x: Session, mut models: Vec<KnownModel>, f: Flavor, id: str, update: gasho.json.Value, mut appended: Vec<gasho.proto.TranscriptEntry>) -> Told1 needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let told = Told1 { quiet: x.reading }
+    let codex = f.as_codex
+    let kind = update.str_at("sessionUpdate") ?? "".clone()
+    if kind == "agent_message_chunk" || kind == "user_message_chunk" {
+        // What the person said is given back only by session/load.
+        if kind == "user_message_chunk" && x.replay.is_none() { return told }
+        let role: gasho.proto.TranscriptEntryRole = if kind == "user_message_chunk" { .User } else { .Assistant }
+        let t = match chunk_text(update) { .Some(t) => t.clone(), .None => { return told } }
+        // Another message (another messageId) is an entry of its own.
+        let message = update.str_at("messageId")
+        let another = message.is_some() && x.chunk_id.is_some() && !same_opt(message, x.chunk_id)
+        let differs = match x.chunk { .Some(c) => c.0 != role || another, .None => false }
+        if differs { push_some(mut appended, x.flush()) }
+        if x.chunk.is_none() { x.chunk_id = message }
+        let have = match x.chunk { .Some(c) => c.1.clone(), .None => "".clone() }
+        x.chunk = .Some((role, "$have$t"))
+        return told
+    }
+    if kind == "tool_call" || kind == "tool_call_update" {
+        tool_update(mut x, f, id, update, mut told, mut appended)
+        return told
+    }
+    if kind == "usage_update" {
+        let used = update.i64_at("used") ?? 0i64
+        let size = update.i64_at("size") ?? 0i64
+        if size > 0 {
+            let percent = ((used.to_f64() / size.to_f64()) * 100.0).round()
+            if percent < 0.0 { percent = 0.0 }
+            if percent > 100.0 { percent = 100.0 }
+            x.info.context = .Some(gasho.proto.ContextWindow { used: used, size: size, percent: percent, at: gasho.time.now_ms() })
+            told.changed = true
+        }
+        return told
+    }
+    if kind == "session_info_update" {
+        if update.str_at("title") is .Some(t) {
+            if !gasho.js.trim(t).is_empty() {
+                x.saved.title = .Some(t.clone())
+                x.info.title = .Some(t.clone())
+                // Codex's title is the thread's name.
+                if codex {
+                    x.saved.name = .Some(t.clone())
+                    x.info.name = .Some(t.clone())
+                    x.saved.auto_name = false
+                }
+                told.changed = true
+            }
+        }
+        return told
+    }
+    if kind == "cursor_update" && codex {
+        // The end of the session (after:<turn>): a fork is made there.
+        if update.str_at("cursorId") is .Some(c) {
+            if c.starts_with("after:") {
+                x.saved.end_cursor = .Some(c.clone())
+                if x.replay.is_some() {
+                    x.end_replayed = true
+                } else {
+                    push_some(mut appended, x.flush())
+                    x.saved.end_at = .Some(x.saved.dropped + x.saved.entries.len())
+                }
+            }
+        }
+        return told
+    }
+    if kind == "available_commands_update" {
+        x.commands = commands_of(update)
+        return told
+    }
+    if kind == "compaction_update" && codex && update.str_at("status") == .Some("completed".clone()) {
+        for e in x.mark_compacted() { appended.push(e.clone()) }
+        return told
+    }
+    if kind == "subagent_update" && codex {
+        let child = match update.str_at("sessionId") { .Some(c) => c.clone(), .None => { return told } }
+        let n = x.child_index(child) ?? x.children.len()
+        if n == x.children.len() { x.children.push(Child.new(child)) }
+        if update.str_at("title") is .Some(t) {
+            if !gasho.js.trim(t).is_empty() { x.children[n].title = .Some(t.clone()) }
+        }
+        let state: Option<gasho.json.Value> = update.get("state")
+        if state is .Some(st) {
+            let word = st.str_at("state") ?? "".clone()
+            if (word == "running" || word == "requires_action") && !x.children[n].running {
+                x.children[n].running = true
+                x.children[n].said = "".clone()
+                if x.children[n].started_at.is_none() { x.children[n].started_at = .Some(gasho.time.now_ms()) }
+            } else if (word == "idle" || word == "unknown") && x.children[n].running {
+                let failed = match st.str_at("stopReason") { .Some(r) => r != "end_turn", .None => false }
+                x.end_child(child, failed, mut appended, mut told.events)
+            }
+        }
+        x.background()
+        told.changed = true
+        return told
+    }
+    if kind == "session_message" && codex {
+        let said = ""
+        if update.get("content") is .Some(.Arr(a)) {
+            for b in a {
+                if b.str_at("text") is .Some(t) { said = "$said$t" }
+            }
+        }
+        let from = update.str_at("senderSessionId") ?? "".clone()
+        let to = update.str_at("recipientSessionId") ?? "".clone()
+        if from == id && x.child_index(to).is_some() {
+            if x.child_index(to) is .Some(n) {
+                // What it was first asked is what its call shows.
+                if x.children[n].prompt.is_none() {
+                    x.children[n].prompt = .Some(said.clone())
+                    x.call_child(to, mut appended, mut told.events)
+                    x.background()
+                    told.changed = true
+                }
+            }
+        } else if x.child_index(from) is .Some(n) {
+            if !gasho.js.trim(said).is_empty() { x.children[n].said = said.clone() }
+        }
+        return told
+    }
+    if kind == "config_option_update" {
+        let config = config_of_answer(update)
+        let fresh = without_levels(x.config)
+        x.apply_config(config, true)
+        told.learnt = learn(mut models, config, fresh)
+        told.changed = true
+        return told
+    }
+    if kind == "current_mode_update" {
+        let mode = match update.str_at("currentModeId") { .Some(m) => m.clone(), .None => { return told } }
+        let before = x.mode()
+        for k in 0..x.config.len() {
+            if x.config[k].str_at("category") == .Some("mode".clone()) {
+                let o = x.config[k].clone()
+                o.set_str("currentValue", mode)
+                x.config[k] = o
+                break
+            }
+        }
+        x.note_mode(before)
+        told.changed = true
+        return told
+    }
+    told
+}
+
+priv fn hook_end(status: Option<str>) -> str {
+    if status == .Some("failed".clone()) { "PostToolUseFailure".clone() } else { "PostToolUse".clone() }
+}
+
+priv fn tool_update(mut x: Session, f: Flavor, id: str, update: gasho.json.Value, mut told: Told1, mut appended: Vec<gasho.proto.TranscriptEntry>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let codex = f.as_codex
+    let tool = match update.str_at("toolCallId") { .Some(t) => t.clone(), .None => { return } }
+    let status = update.str_at("status")
+    let ended = status == .Some("completed".clone()) || status == .Some("failed".clone())
+    // A web search of Codex's shows once it has ended, with what its updates told so far.
+    let u = update.clone()
+    if codex && (x.searching.contains(tool) || gasho.codex.acp.is_web_search(update)) {
+        let so_far: gasho.json.Value = match x.searching.lookup(tool) { .Some(v) => v.clone(), .None => gasho.json.object_new() }
+        let now = merged(so_far, update)
+        if !ended {
+            let _ = x.searching.put(tool.clone(), now.clone())
+            if !x.told.contains(tool) {
+                if gasho.codex.acp.tool_call(now) is .Some(call) {
+                    told.events.push(tool_event(id, x.info.cwd, "PreToolUse", call.name, call.summary))
+                    let _ = x.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
+                }
+            }
+            return
+        }
+        let _ = x.searching.remove(tool)
+        u = now
+    }
+    if checked_card(codex, u) is .Some(input) { x.saved.cards.called(tool, input) }
+    if ended { x.saved.cards.answered(tool, status == .Some("failed".clone())) }
+    let block: Option<gasho.proto.TranscriptBlock> = if codex { gasho.codex.acp.tool_use(u) } else { tool_use(u) }
+    if !x.tools.contains(tool) && !preparing(u) {
+        if block is .Some(b) {
+            push_some(mut appended, x.flush())
+            let _ = x.tools.insert(tool.clone())
+            if codex {
+                if !x.told.contains(tool) {
+                    if gasho.codex.acp.tool_call(u) is .Some(call) {
+                        if call.name == "Bash" && u.str_at("kind") == .Some("execute".clone()) {
+                            if call.input.str_at("command") is .Some(c) { told.commands.push(c.clone()) }
+                        }
+                        told.events.push(tool_event(id, x.info.cwd, "PreToolUse", call.name, call.summary))
+                        let _ = x.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
+                    }
+                }
+            } else {
+                if command_line(u) is .Some(c) { told.commands.push(c.clone()) }
+            }
+            push_some(mut appended, x.record(.Assistant, blocks1(b.clone()), false))
+        }
+    }
+    if ended {
+        let done: Option<Told> = match x.told.lookup(tool) { .Some(t) => .Some(t.clone()), .None => .None }
+        if done is .Some(t) {
+            let _ = x.told.remove(tool)
+            told.events.push(tool_event(id, x.info.cwd, hook_end(status), t.name, t.summary))
+        }
+    }
+    if !ended && u.str_at("name") == .Some("ask_question".clone()) && !x.asking.contains(tool) {
+        x.asking.push(tool.clone())
+    }
+    if ended && !x.results.contains(tool) {
+        let _ = x.results.insert(tool.clone())
+        push_some(mut appended, x.flush())
+        let asking: Vec<str> = Vec.new()
+        for c in x.asking { if c != tool { asking.push(c.clone()) } }
+        x.asking = asking
+        // The end of a call may not name its tool.
+        let named = match name_of_tool(x, tool) { .Some(n) => gasho.orchestration.is_on_subtasks(n), .None => false }
+        let orchestrating = match u.get("rawInput") {
+            .Some(i) => match gasho_tool_in(i) { .Some(t) => t == gasho.orchestration.DELEGATE || t == gasho.orchestration.COLLECT, .None => false }
+            .None => false
+        }
+        let content = result_text(u, if named || orchestrating { gasho.orchestration.MAX_ANSWER_SHOWN } else { MAX_TOOL })
+        if x.answers.lookup(tool) is .Some(said) {
+            let answer = said.clone()
+            let _ = x.answers.remove(tool)
+            if content.is_empty() { content = answer }
+        }
+        push_some(mut appended, x.record(.User, blocks1(result_block(content, status == .Some("failed".clone()), tool)), false))
+    }
+}
+
+pub fn Session.child_index(x: Session, id: str) -> Option<u64> {
+    for k in 0..x.children.len() {
+        if x.children[k].id == id { return .Some(k) }
+    }
+    .None
+}
+
+/// Records the compaction of the conversation, as a session of Codex marks it.
+pub fn Session.mark_compacted(mut x: Session) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    let out = x.flushed()
+    if x.record(.System, blocks1(text_block("Conversation compacted")), false) is .Some(recorded) {
+        let e = recorded.clone()
+        e.compaction = .Some(.Mark)
+        if !x.saved.entries.is_empty() {
+            let last = x.saved.entries.len() - 1
+            if x.saved.entries[last].uuid == e.uuid {
+                let kept = x.saved.entries[last].clone()
+                kept.compaction = .Some(.Mark)
+                x.saved.entries[last] = kept
+            }
+        }
+        out.push(e)
+    }
+    out
+}
+
+/// Records the call of Agent that started the subagent `child` (once), with what it was asked; and its start told.
+pub fn Session.call_child(mut x: Session, child: str, mut appended: Vec<gasho.proto.TranscriptEntry>, mut events: Vec<gasho.proto.HookEvent>) needs { std.sys.Clock, std.sys.Random } {
+    let n = match x.child_index(child) { .Some(n) => n, .None => { return } }
+    if x.children[n].called { return }
+    x.children[n].called = true
+    let prompt: str = match x.children[n].prompt {
+        .Some(p) => p.clone()
+        .None => x.children[n].title ?? "".clone()
+    }
+    let summary: str = match x.children[n].title {
+        .Some(t) => t.clone()
+        .None => gasho.sessions.turns.head(prompt, MAX_SUMMARY)
+    }
+    let input = object1("prompt", prompt)
+    let block = tool_use_block(child, gasho.util.clip(gasho.js.stringify_pretty(input), MAX_TOOL), "Agent", if summary.is_empty() { .None } else { .Some(gasho.util.clip(summary, MAX_SUMMARY)) })
+    push_some(mut appended, x.flush())
+    push_some(mut appended, x.record(.Assistant, blocks1(block), false))
+    events.push(tool_event(x.info.session_id, x.info.cwd, "PreToolUse", "Agent", summary))
+}
+
+/// The subagent `child` stopped working: its result is recorded the first time, after its call.
+pub fn Session.end_child(mut x: Session, child: str, failed: bool, mut appended: Vec<gasho.proto.TranscriptEntry>, mut events: Vec<gasho.proto.HookEvent>) needs { std.sys.Clock, std.sys.Random } {
+    let n = match x.child_index(child) { .Some(n) => n, .None => { return } }
+    x.children[n].running = false
+    if x.children[n].resulted { return }
+    x.children[n].resulted = true
+    let said = x.children[n].said.clone()
+    x.children[n].said = "".clone()
+    let summary: str = x.children[n].title ?? "".clone()
+    x.call_child(child, mut appended, mut events)
+    let trimmed = gasho.js.trim(said)
+    let content = if trimmed.is_empty() { "サブエージェントが終わりました。".clone() } else { gasho.util.clip(trimmed, MAX_TOOL) }
+    push_some(mut appended, x.flush())
+    push_some(mut appended, x.record(.User, blocks1(result_block(content, failed, child)), false))
+    let end = if failed { "PostToolUseFailure" } else { "PostToolUse" }
+    events.push(tool_event(x.info.session_id, x.info.cwd, end, "Agent", summary))
+}
+
+/// Its subagents at work, as its work in the background.
+pub fn Session.background(mut x: Session) {
+    let running: Vec<gasho.proto.BackgroundTask> = Vec.new()
+    for c in x.children {
+        if !c.running { continue }
+        let title: Option<str> = .None
+        if c.prompt is .Some(p) {
+            for l in p.split("\n") {
+                let t = gasho.js.trim(l)
+                if !t.is_empty() {
+                    title = .Some(gasho.util.clip(t, MAX_SUMMARY))
+                    break
+                }
+            }
+        }
+        let shown: str = match title {
+            .Some(t) => t.clone()
+            .None => match c.title {
+                .Some(x) => x.clone()
+                .None => "サブエージェント".clone()
+            }
+        }
+        running.push(gasho.proto.BackgroundTask { id: c.id.clone(), kind: .Agent, started_at: c.started_at, title: shown })
+    }
+    x.info.background = if running.is_empty() { .None } else { .Some(running) }
+}
+
+/// What a subagent of the session says: what it writes is kept for its result, and its tools are told as the session's.
+pub fn Sessions.on_child_update(s: Sessions, id: str, serial: u64, child: str, update: gasho.json.Value) needs { std.sys.Clock } {
+    let events: Vec<gasho.proto.HookEvent> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            let cwd = i.sessions[k].info.cwd.clone()
+            if i.sessions[k].child_index(child) is .Some(n) {
+                let kind = update.str_at("sessionUpdate") ?? "".clone()
+                let c = i.sessions[k].children[n].clone()
+                if kind == "agent_message_chunk" {
+                    if chunk_text(update) is .Some(t) { c.said = "${c.said}$t" }
+                } else if kind == "tool_call" || kind == "tool_call_update" {
+                    if update.str_at("toolCallId") is .Some(tool) {
+                        if !c.told.contains(tool) {
+                            if gasho.codex.acp.tool_call(update) is .Some(call) {
+                                events.push(tool_event(id, cwd, "PreToolUse", call.name, call.summary))
+                                let _ = c.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
+                            }
+                        }
+                        let status = update.str_at("status")
+                        if (status == .Some("completed".clone()) || status == .Some("failed".clone())) && !c.ended.contains(tool) {
+                            let _ = c.ended.insert(tool.clone())
+                            if c.told.lookup(tool) is .Some(t) { events.push(tool_event(id, cwd, hook_end(status), t.name, t.summary)) }
+                        }
+                    }
+                }
+                i.sessions[k].children[n] = c
+            }
+        }
+    }
+    for e in events { s.say(Happened.Event(e.clone())) }
+}
+
+/// An update told to the session `id` as the agent sends it (the tests').
+pub fn Sessions.on_test_update(s: Sessions, id: str, update: gasho.json.Value) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let serial = s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => i.sessions[k].serial, .None => 0u64 }
+    }
+    s.on_update(id, serial, update)
+}
+
+priv fn Sessions.on_request(s: Sessions, conn: u64, id: str, serial: u64, rid: gasho.json.Value, method: str, params: gasho.json.Value) needs { std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in).
+    if f.mcp_server_in is .Some(server_in) {
+        if method == "session/request_permission" && (f.kind != gasho.proto.AgentKind.Codex || s.orchestration(id).is_some()) {
+            if gasho_tool_allowed(server_in, params) is .Some(option) {
+                let o = gasho.json.object_new()
+                o.set_str("outcome", "selected")
+                o.set_str("optionId", option)
+                let out = gasho.json.object_new()
+                out.set("outcome", o)
+                s.respond(conn, rid, out)
+                return
+            }
+        }
+    }
+    let asked: Option<Asked> = if method == "session/request_permission" {
+        permission_of(f, params)
+    } else if method == "elicitation/create" {
+        question_of(params)
+    } else {
+        s.respond_error(conn, rid, -32601i64, "Method not found")
+        return
+    }
+    let a = match move asked {
+        .Some(a) => move a
+        .None => {
+            s.respond_error(conn, rid, -32602i64, "Invalid params")
+            return
+        }
+    }
+    let cwd = ""
+    let tool = a.info.tool_name.clone()
+    let there = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            there = true
+            let appended = i.sessions[k].flushed()
+            // The call it asks for: by its id, or else the one ask_question running not asked for yet.
+            let call: Option<str> = .None
+            if a.ask is .Question(_) {
+                call = params.str_at("toolCallId")
+                if call.is_none() {
+                    let n = i.sessions[k].asking.len()
+                    while n > 0 && call.is_none() {
+                        n -= 1
+                        let c = i.sessions[k].asking[n].clone()
+                        let asked_already = false
+                        for p in i.sessions[k].pending { if p.tool == .Some(c.clone()) { asked_already = true } }
+                        if !i.sessions[k].answers.contains(c) && !asked_already { call = .Some(c) }
+                    }
+                }
+            }
+            let pending = Pending { id: rid.clone(), info: a.info.clone(), ask: a.ask.clone(), tool: call, questions: questions_in(params) }
+            i.sessions[k].pending.push(pending)
+            i.sessions[k].touch()
+            i.sessions[k].status()
+            cwd = i.sessions[k].info.cwd.clone()
+            if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
+        }
+    }
+    if !there { return }
+    s.say(Happened.Event(hook_event(id, cwd, "Notification", .Some(tool.clone()), .Some(tool.clone()))))
+    s.changed()
+}
+
+priv struct Ended {
+    id: str
+    event: Option<gasho.proto.HookEvent>
+}
+
+/// The process ended: what was under way ends with it; the next input starts it again.
+pub fn Sessions.on_closed(s: Sessions, conn: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    // Detached from its relay as gasho-daemon ends: the relay goes on.
+    if s.is_exiting() { return }
+    let f = s.flavor_of()
+    let ended: Vec<Ended> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        let _ = i.forget_early(conn)
+        let keep: Vec<Proc> = Vec.new()
+        for p in i.procs { if p.conn != conn { keep.push(p.clone()) } }
+        i.procs = keep
+        // A shared process ran every session of its account.
+        for k in 0..i.sessions.len() {
+            if i.sessions[k].conn != conn { continue }
+            i.sessions[k].conn = 0
+            i.sessions[k].saved.relay = .None
+            for c in 0..i.sessions[k].children.len() { i.sessions[k].children[c].running = false }
+            i.sessions[k].background()
+            i.sessions[k].hibernated = true
+            i.sessions[k].pending = Vec.new()
+            let appended = i.sessions[k].flushed()
+            let working = i.sessions[k].turn.is_some()
+            i.sessions[k].turn = .None
+            if working { push_some(mut appended, i.sessions[k].record_error(f.disconnected())) }
+            i.sessions[k].status()
+            let sid = i.sessions[k].info.session_id.clone()
+            let event: Option<gasho.proto.HookEvent> = if working { .Some(hook_event(sid, i.sessions[k].info.cwd, "StopFailure", .Some(f.disconnected()), .None)) } else { .None }
+            if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
+            ended.push(Ended { id: sid, event: event })
+        }
+    }
+    if ended.is_empty() { return }
+    for e in ended {
+        gasho.util.log("${f.name}'s process of the session ${e.id} ended")
+        if e.event is .Some(ev) { s.say(Happened.Event(ev.clone())) }
+    }
+    s.save()
+    s.changed()
+}

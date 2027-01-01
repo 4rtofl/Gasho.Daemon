@@ -1,0 +1,809 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the person does to the sessions (antigravity.rs): answers, interrupts, names, removes, pages, past conversations
+// and forks.
+namespace gasho.antigravity
+
+// ---- what the person does -------------------------------------------------------------------------------------------
+
+/// Answers a request of the agent; returns why it cannot be answered.
+pub fn Sessions.answer(s: Sessions, id: str, permission_id: str, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> Option<str> needs { std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let conn: u64 = 0
+    let why: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) { conn = i.sessions[k].conn }
+    }
+    let open = s.open_conn(conn)
+    let reply: Vec<gasho.json.Value> = Vec.new()
+    let rid: Vec<gasho.json.Value> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { why = .Some(ANSWERED.clone()) }
+            .Some(k) => {
+                let x = i.sessions[k].clone()
+                let at: Option<u64> = .None
+                for n in 0..x.pending.len() { if x.pending[n].info.id == permission_id { at = .Some(n) } }
+                match at {
+                    .None => { why = .Some(ANSWERED.clone()) }
+                    .Some(n) => {
+                        let p = x.pending[n].clone()
+                        if x.conn == 0 || x.conn != conn || !open {
+                            why = .Some(f.disconnected())
+                        } else {
+                            match reply_of(p.ask, decision, answers) {
+                                .Err(e) => { why = .Some(if e == NO_ALWAYS { f.no_always() } else { e.clone() }) }
+                                .Ok(r) => {
+                                    reply.push(r.clone())
+                                    rid.push(p.id.clone())
+                                    if p.tool is .Some(call) {
+                                        let _ = x.answers.put(call.clone(), answer_text(p.info, decision, answers))
+                                    }
+                                    let _ = try x.pending.remove(n)
+                                    x.touch()
+                                    x.status()
+                                    i.sessions[k] = x
+                                    // Under the lock: in the order the requests are answered.
+                                    s.respond(conn, p.id, r.clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if why.is_some() { return why }
+    s.changed()
+    .None
+}
+
+/// Stops the turn (session/cancel); what the agent asks meanwhile is answered as cancelled.
+pub fn Sessions.interrupt(s: Sessions, id: str) -> gasho.proto.CommandResult needs { std.sys.Clock, gasho.c.C } {
+    let conn: u64 = 0
+    let shell: i32 = 0
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            found = true
+            conn = i.sessions[k].conn
+            shell = i.sessions[k].shell
+        }
+    }
+    if !found { return cr_error(NO_SESSION) }
+    // A command after "!": its process group is ended (the agent runs nothing meanwhile).
+    if shell > 0 {
+        let _ = gasho.c.C.kill(-shell, 9i32)
+        s.changed()
+        return cr_ok()
+    }
+    let open = s.open_conn(conn)
+    let working = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            let x = i.sessions[k].clone()
+            if x.conn == conn && open && x.turn.is_some() {
+                working = true
+                let params = gasho.json.object_new()
+                params.set_str("sessionId", id)
+                s.notify(conn, "session/cancel", move params)
+                for p in x.pending {
+                    s.respond(conn, p.id, cancelled(p.ask))
+                    if p.tool is .Some(call) { let _ = x.answers.put(call.clone(), NOT_ANSWERED.clone()) }
+                }
+                x.pending = Vec.new()
+                x.status()
+                i.sessions[k] = x
+            }
+        }
+    }
+    if !working { return cr_error(NOT_WORKING) }
+    s.changed()
+    cr_ok()
+}
+
+/// Renames the session in Gasho: ACP has no name for a conversation.
+pub fn Sessions.rename(s: Sessions, id: str, name: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            found = true
+            i.sessions[k].saved.name = .Some(name.clone())
+            i.sessions[k].saved.auto_name = false
+            i.sessions[k].info.name = .Some(name.clone())
+        }
+    }
+    if !found { return cr_error(NO_SESSION) }
+    s.save()
+    s.changed()
+    if s.flavor_of().as_codex { s.set_title(id, name) }
+    cr_ok()
+}
+
+/// Names a conversation of Codex in Codex too (session/set_title).
+priv fn Sessions.set_title(s: Sessions, id: str, name: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let conn: u64 = 0
+    let account: Option<str> = .None
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            found = true
+            conn = i.sessions[k].conn
+            account = i.sessions[k].saved.account.clone()
+        }
+    }
+    if !found { return }
+    let params = gasho.json.object_new()
+    params.set_str("sessionId", id)
+    params.set_str("title", name)
+    let f = s.flavor_of()
+    let answer: Result<gasho.json.Value, gasho.codex.rpc.RpcError> = if s.open_conn(conn) {
+        s.request(conn, "session/set_title", move params, REQUEST_TIMEOUT_MS)
+    } else {
+        // The account's process for sessions: a chat's conversation is in the same CODEX_HOME.
+        match s.process(account, false) {
+            .Ok(starting) => {
+                let r = s.request(starting.conn, "session/set_title", move params, REQUEST_TIMEOUT_MS)
+                s.done_starting(starting.conn)
+                r
+            }
+            .Err(e) => {
+                let _ = params
+                gasho.util.log("could not name ${f.name}'s session $id in it $e")
+                return
+            }
+        }
+    }
+    match answer {
+        // Listed again with the name.
+        .Ok(_) => s.inner.with_mutex { mut i => i.listed = Map.new() }
+        .Err(e) => gasho.util.log("could not name ${f.name}'s session $id in it ${message_of(f, e)}")
+    }
+}
+
+/// Removes the session from Gasho: closes its conversation (session/close) and ends its agent.
+pub fn Sessions.remove(s: Sessions, id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let removed: Option<Session> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            removed = .Some(i.sessions[k].clone())
+            let _ = try i.sessions.remove(k)
+        }
+    }
+    let x = match removed { .Some(x) => x, .None => { return cr_error(NO_SESSION) } }
+    if x.shell > 0 { let _ = gasho.c.C.kill(-x.shell, 9i32) }
+    if x.conn != 0 && s.open_conn(x.conn) {
+        for p in x.pending { s.respond(x.conn, p.id, cancelled(p.ask)) }
+        s.let_go(id, x.conn, true)
+    }
+    s.save()
+    s.say(Happened.Event(hook_event(id, x.info.cwd, "SessionEnd", .Some("removed".clone()), .None)))
+    s.changed()
+    cr_ok()
+}
+
+/// What can be typed after "/": the commands the agent listed for the session.
+pub fn Sessions.skills(s: Sessions, id: str) -> gasho.proto.CommandResult {
+    let found: Option<Vec<gasho.proto.SkillInfo>> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) { found = .Some(i.sessions[k].commands.clone()) }
+    }
+    match found {
+        .Some(c) => {
+            let r = cr_ok()
+            r.skills = .Some(c.clone())
+            r
+        }
+        .None => cr_error(NO_SESSION)
+    }
+}
+
+/// The turns of a session's conversation, oldest first.
+pub fn Sessions.turns(s: Sessions, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .Some(k) => .Some(gasho.sessions.turns.turns_of(i.sessions[k].whole()))
+            .None => Option<Vec<gasho.proto.TranscriptTurn>>.None
+        }
+    }
+}
+
+/// The inputs waiting for a session, the next one first, as the screen lists them.
+pub fn waiting_of(x: Session) -> Vec<gasho.proto.WaitingInput> {
+    let out: Vec<gasho.proto.WaitingInput> = Vec.new()
+    for n in 0..x.saved.queue.len() {
+        let q = x.saved.queue[n].clone()
+        let id = match q.id { .Some(id) => id.clone(), .None => { continue } }
+        let files: Vec<str> = Vec.new()
+        for img in q.images { files.push(gasho.daemon.sessions.attachment_name(img.path)) }
+        for f in q.files { files.push(gasho.daemon.sessions.attachment_name(f)) }
+        out.push(gasho.proto.WaitingInput {
+            id: id,
+            text: gasho.sessions.turns.head(gasho.js.trim(q.text), 500),
+            files: if files.is_empty() { .None } else { .Some(files) },
+            next: n == 0 && x.turn.is_none(),
+        })
+    }
+    out
+}
+
+/// Takes an input waiting off a session's queue; false when it is not waiting there.
+pub fn Sessions.cancel_input(s: Sessions, id: str, input_id: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let taken = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            let x = i.sessions[k].clone()
+            let at: Option<u64> = .None
+            for n in 0..x.saved.queue.len() {
+                if x.saved.queue[n].id == .Some(input_id.clone()) {
+                    at = .Some(n)
+                    break
+                }
+            }
+            if at is .Some(n) {
+                let _ = try x.saved.queue.remove(n)
+                i.sessions[k] = x
+                taken = true
+            }
+        }
+    }
+    if taken {
+        s.save()
+        s.changed()
+    }
+    taken
+}
+
+pub struct Page {
+    pub entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    pub start: i64 = 0
+    pub total: i64 = 0
+    /// Why it could not be read.
+    pub error: Option<str> = .None
+}
+
+/// A page of a session's conversation.
+pub fn Sessions.page(s: Sessions, id: str, before: Option<i64>, limit: i64) -> Page needs { std.mem.Arena } {
+    let out = Page {}
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { out.error = .Some("session not found".clone()) }
+            .Some(k) => {
+                let entries = i.sessions[k].whole()
+                let total = entries.len().to_i64()
+                let end = before ?? total
+                if end < 0 { end = 0 }
+                if end > total { end = total }
+                let start = end - (if limit > 0 { limit } else { 0i64 })
+                if start < 0 { start = 0 }
+                let page: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+                for n in start.to_u64()..end.to_u64() { page.push(entries[n].clone()) }
+                let words = gasho.g2.Words.new()
+                i.sessions[k].saved.cards.attach(mut words, mut page)
+                out.entries = page
+                out.start = start
+                out.total = total
+            }
+        }
+    }
+    out
+}
+
+/// Whether a page of the session waits for what Gasho let go of to be read from the agent first: a session of Codex that
+/// let go of some, not read yet.
+pub fn Sessions.reads_older(s: Sessions, id: str) -> bool {
+    if !s.flavor_of().as_codex { return false }
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .Some(k) => i.sessions[k].saved.dropped > 0 && i.sessions[k].older.is_none()
+            .None => false
+        }
+    }
+}
+
+/// A page as `page` gives it, once what Gasho let go of has been read from the agent.
+pub fn Sessions.read_page(s: Sessions, id: str, before: Option<i64>, limit: i64) -> Page needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    s.read_older(id)
+    s.page(id, before, limit)
+}
+
+priv fn Sessions.read_older(s: Sessions, id: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if !s.reads_older(id) { return }
+    let all = match s.read_conversation(id) {
+        .Ok(a) => a
+        .Err(e) => {
+            gasho.util.log("could not read the older part of ${s.flavor_of().name}'s session $id $e")
+            return
+        }
+    }
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            if i.sessions[k].older.is_none() {
+                // What comes before the first message Gasho kept, under ids of its own place.
+                let seen: u64 = 0
+                let cut = all.len()
+                for n in 0..all.len() {
+                    if said_by_person(all[n]) { seen += 1 }
+                    if seen > i.sessions[k].saved.dropped_said {
+                        cut = n
+                        break
+                    }
+                }
+                let older: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+                for n in 0..cut {
+                    let e = all[n].clone()
+                    e.uuid = "$id:$n"
+                    older.push(e)
+                }
+                i.sessions[k].older = .Some(older)
+            }
+        }
+    }
+}
+
+/// Reads a conversation of the agent's as entries, without opening it (codex-acp's _session/read): in a process of its
+/// own, with the session's account (else the default).
+pub fn Sessions.read_conversation(s: Sessions, id: str) -> Result<Vec<gasho.proto.TranscriptEntry>, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let cwd: Option<str> = .None
+    let account: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            cwd = .Some(i.sessions[k].info.cwd.clone())
+            account = i.sessions[k].saved.account.clone()
+        }
+    }
+    let dir = "/"
+    if cwd is .Some(c) {
+        if gasho.fsx.is_dir(c) { dir = c.clone() }
+    }
+    let spawned = s.spawn_agent(dir, false, account, "")?
+    let f = s.flavor_of()
+    // What it says of the session is heard as a conversation read (on_update), under this serial.
+    let serial: u64 = 0
+    s.inner.with_mutex { mut i =>
+        i.serial += 1
+        serial = i.serial
+        let saved = Saved.new(id, cwd ?? "".clone())
+        let x = Session.new(serial, saved, f.kind)
+        x.reading = true
+        x.replay = .Some(Vec.new())
+        x.conn = spawned.conn
+        i.reads.push(x)
+    }
+    let first = s.request(spawned.conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS)
+    let read: Result<gasho.json.Value, gasho.codex.rpc.RpcError> = match first {
+        .Err(e) => .Err(e.clone())
+        .Ok(_) => {
+            let params = gasho.json.object_new()
+            params.set_str("sessionId", id)
+            if cwd is .Some(c) { params.set_str("cwd", c) }
+            s.request(spawned.conn, "_session/read", move params, OPEN_TIMEOUT_MS)
+        }
+    }
+    s.close_conn(spawned.conn)
+    let out: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        if i.read_of(serial) is .Some(r) {
+            let x = i.reads[r].clone()
+            let _ = try i.reads.remove(r)
+            let _ = x.flush()
+            if i.index_of(id) is .Some(k) { i.sessions[k].saved.cards.add_older(x.saved.cards.clone()) }
+            if x.replay is .Some(list) { out = list.clone() }
+        }
+    }
+    match read {
+        .Ok(_) => .Ok(out)
+        .Err(e) => .Err(message_of(f, e))
+    }
+}
+
+/// Reads each session's folder again; tells when anything changed.
+pub fn Sessions.refresh_details(s: Sessions) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let ids: Vec<(str, u64)> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for x in i.sessions { ids.push((x.info.session_id.clone(), x.serial)) }
+    }
+    let changed = false
+    for x in ids {
+        if s.describe(x.0, x.1) { changed = true }
+    }
+    if changed { s.changed() }
+}
+
+pub fn Sessions.describe(s: Sessions, id: str, serial: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let cwd = ""
+    let mine = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            cwd = i.sessions[k].info.cwd.clone()
+            mine = true
+        }
+    }
+    if !mine { return false }
+    let folder: Option<gasho.codex.sessions.Folder> = .None
+    let git = false
+    let gate: u64 = 0
+    let reading: u64 = 0
+    s.host.with_mutex { mut h =>
+        match h.describing {
+            .Git => { git = true }
+            .Fixed(f) => { folder = .Some(f.clone()) }
+            .Gated { gate: g, reading: r } => {
+                gate = g
+                reading = r
+            }
+            .Nothing => {}
+        }
+    }
+    if gate != 0 {
+        if gasho.c.C.counter_get(gate) != 0 {
+            gasho.c.C.counter_set(reading, 1)
+            while gasho.c.C.counter_get(gate) != 0 && !s.stopped() { std.sys.Clock.sleep(std.time.millis(5i64)) }
+            folder = .Some(gasho.codex.sessions.Folder {})
+        } else {
+            folder = .Some(gasho.codex.sessions.Folder { git_branch: .Some("main".clone()) })
+        }
+    }
+    if git {
+        folder = .Some(gasho.codex.sessions.Folder { github: gasho.git.github_repo_of(cwd), repos: gasho.git.nested_repos(cwd), worktree: gasho.git.worktree_of(cwd), git_branch: gasho.git.branch_of(cwd) })
+    }
+    let f = match move folder { .Some(f) => move f, .None => { return false } }
+    let changed = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            let before = gasho.json.write(gasho.proto.SessionInfo.write(i.sessions[k].info))
+            i.sessions[k].info.github = f.github.clone()
+            i.sessions[k].info.repos = f.repos.clone()
+            i.sessions[k].info.worktree = f.worktree.clone()
+            i.sessions[k].info.git_branch = f.git_branch.clone()
+            changed = gasho.json.write(gasho.proto.SessionInfo.write(i.sessions[k].info)) != before
+        }
+    }
+    changed
+}
+
+/// Ends the agent of the sessions nobody used for `after_ms`, with nothing under way.
+pub fn Sessions.hibernate_idle(s: Sessions, after_ms: i64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    let open: Vec<u64> = Vec.new()
+    let all: Vec<u64> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for x in i.sessions { if x.conn != 0 && !all.contains(x.conn) { all.push(x.conn) } }
+    }
+    for c in all { if s.open_conn(c) { open.push(c) } }
+    let ended: Vec<(str, u64)> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.sessions.len() {
+            let x = i.sessions[k].clone()
+            if x.conn == 0 || x.hibernated || x.opening != 0 || !open.contains(x.conn) || x.turn.is_some() || !x.pending.is_empty() || !x.saved.queue.is_empty() || x.sending || x.shell != 0 { continue }
+            let last = x.info.last_activity_at ?? 0i64
+            let used = if last > x.saved.launched_at { last } else { x.saved.launched_at }
+            if now - used < after_ms { continue }
+            ended.push((x.info.session_id.clone(), x.conn))
+            i.sessions[k].hibernated = true
+            i.sessions[k].saved.relay = .None
+            i.sessions[k].conn = 0
+        }
+    }
+    if ended.is_empty() { return }
+    for e in ended {
+        s.let_go(e.0, e.1, false)
+        gasho.util.log("hibernated ${s.flavor_of().name}'s session ${e.0}")
+    }
+    s.changed()
+}
+
+// ---- past conversations ---------------------------------------------------------------------------------------------
+
+/// The conversations the agent keeps for `folder` that no session here has open.
+pub fn Sessions.history(s: Sessions, folder: str, subfolders: bool) -> Vec<gasho.proto.PastConversation> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    s.history_as(folder, subfolders, .None)
+}
+
+/// The conversations of `folder` as `history` lists them, with the account `account`.
+pub fn Sessions.history_as(s: Sessions, folder: str, subfolders: bool, account: Option<str>) -> Vec<gasho.proto.PastConversation> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let codex = f.as_codex
+    let cwd: Option<str> = if codex && !subfolders { .Some(folder.clone()) } else { .None }
+    let key = if cwd.is_some() { "$folder\n=" } else { folder.clone() }
+    let listed: Option<Vec<gasho.json.Value>> = .None
+    let now = gasho.time.now_ms()
+    s.inner.with_mutex { mut i =>
+        if i.listed.lookup(key) is .Some(l) {
+            if now - l.at < LIST_FRESH_MS { listed = .Some(l.list.clone()) }
+        }
+    }
+    let list: Vec<gasho.json.Value> = match listed {
+        .Some(l) => l.clone()
+        .None => {
+            match s.list(folder, cwd, account) {
+                .Ok(l) => {
+                    let at = gasho.time.now_ms()
+                    s.inner.with_mutex { mut i =>
+                        let _ = i.listed.put(key.clone(), Listed { at: at, list: l.clone() })
+                    }
+                    l.clone()
+                }
+                .Err(e) => {
+                    gasho.util.log("could not list ${f.name}'s conversations $e")
+                    return Vec.new()
+                }
+            }
+        }
+    }
+    let open: Vec<str> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for x in i.sessions { open.push(x.info.session_id.clone()) }
+    }
+    let out: Vec<gasho.proto.PastConversation> = Vec.new()
+    for c in list {
+        let id = match c.str_at("sessionId") { .Some(v) => v.clone(), .None => { continue } }
+        let dir = match c.str_at("cwd") { .Some(v) => v.clone(), .None => { continue } }
+        if open.contains(id.clone()) || !gasho.sessions.history.in_folder(dir, folder, subfolders) { continue }
+        let title: Option<str> = match c.str_at("title") {
+            .Some(t) => if codex { gasho.sessions.history.one_line(t) } else { .Some(gasho.util.clip(t, 80)) }
+            .None => .None
+        }
+        let at: i64 = match c.str_at("updatedAt") { .Some(t) => ms_of_iso(t) ?? 0i64, .None => 0i64 }
+        out.push(gasho.proto.PastConversation { agent: .Some(f.kind), cwd: dir, last_activity_at: at, session_id: id, title: title })
+    }
+    out
+}
+
+/// The conversations the agent lists (session/list), of the folder `cwd` when it is given, else of every folder.
+priv fn Sessions.list(s: Sessions, folder: str, cwd: Option<str>, account: Option<str>) -> Result<Vec<gasho.json.Value>, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let conn: u64 = 0
+    if f.shared {
+        conn = s.process(account, false)?.conn
+    } else {
+        let dir = if gasho.fsx.is_dir(folder) { folder.clone() } else { "/".clone() }
+        // Only listed, with the default account: no conversation goes on in it.
+        conn = s.spawn_agent(dir, false, .None, "")?.conn
+    }
+    let out = s.list_on(conn, cwd)
+    if f.shared { s.done_starting(conn) } else { s.close_conn(conn) }
+    out
+}
+
+priv fn Sessions.list_on(s: Sessions, conn: u64, cwd: Option<str>) -> Result<Vec<gasho.json.Value>, str> needs { std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    if !f.shared {
+        match s.request(conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(message_of(f, e)) }
+        }
+    }
+    let all: Vec<gasho.json.Value> = Vec.new()
+    let cursor: Option<str> = .None
+    // A few pages at most.
+    for _ in 0..5 {
+        let params = gasho.json.object_new()
+        if cursor is .Some(c) { params.set_str("cursor", c) }
+        if cwd is .Some(c) { params.set_str("cwd", c) }
+        match s.request(conn, "session/list", move params, REQUEST_TIMEOUT_MS) {
+            .Err(e) => { return .Err(message_of(f, e)) }
+            .Ok(page) => {
+                if page.get("sessions") is .Some(.Arr(a)) {
+                    for x in a { all.push(x.clone()) }
+                }
+                cursor = page.str_at("nextCursor")
+            }
+        }
+        if cursor.is_none() { break }
+    }
+    .Ok(all)
+}
+
+priv fn listed_one(list: Vec<gasho.json.Value>, id: str) -> Option<gasho.json.Value> {
+    for c in list {
+        if c.str_at("sessionId") == .Some(id.clone()) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Opens a past conversation again as a session: loads it, with what was said. `chat_folders`: the folder of chats,
+/// one of which is opened again as a chat. `account`: the account it runs with, kept.
+pub fn Sessions.reopen(s: Sessions, id: str, chat_folders: gasho.sessions.chat.ChatFolders, account: Option<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if s.has(id) {
+        s.wake(id)
+        return .Ok(id.clone())
+    }
+    let f = s.flavor_of()
+    let found: Option<gasho.json.Value> = .None
+    s.inner.with_mutex { mut i =>
+        for key in i.listed.keys() {
+            if found.is_some() { break }
+            if i.listed.lookup(key) is .Some(l) { found = listed_one(l.list, id) }
+        }
+    }
+    // Codex's: one the last listings do not have is looked for among all of its threads.
+    if found.is_none() && f.as_codex {
+        match s.list("/", .None, account) {
+            .Ok(l) => found = listed_one(l, id)
+            .Err(_) => {}
+        }
+    }
+    let c = match found { .Some(c) => c, .None => { return .Err(gasho.sessions.history.NO_RECORD.clone()) } }
+    let cwd = c.str_at("cwd") ?? "".clone()
+    let title = c.str_at("title")
+    // A conversation of a chat's folder comes back as a chat, never with every tool.
+    let chat = !cwd.is_empty() && chat_folders.contains(cwd)
+    let now = gasho.time.now_ms()
+    let saved = Saved.new(id, cwd)
+    if chat { saved.profile = .Some(gasho.sessions.chat.word_of(.Chat)) }
+    saved.name = match title { .Some(t) => gasho.dialogs.title_name(t), .None => .None }
+    saved.title = title.clone()
+    saved.auto_name = title.is_none()
+    saved.launched_at = now
+    saved.last_activity_at = now
+    saved.account = account.clone()
+    let serial: u64 = 0
+    s.inner.with_mutex { mut i =>
+        i.serial += 1
+        serial = i.serial
+        i.insert(Session.new(serial, saved, f.kind))
+    }
+    if s.ensure(id) is .Err(e) {
+        s.inner.with_mutex { mut i =>
+            if i.find(id, serial) is .Some(k) { let _ = try i.sessions.remove(k) }
+        }
+        s.changed()
+        return .Err(e.clone())
+    }
+    let _ = s.describe(id, serial)
+    s.save()
+    s.changed()
+    .Ok(id.clone())
+}
+
+/// The account a session runs with (as kept: None for the default when it is not).
+pub fn Sessions.account_of(s: Sessions, id: str) -> Option<str> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => i.sessions[k].saved.account.clone(), .None => Option<str>.None }
+    }
+}
+
+// ---- forks ----------------------------------------------------------------------------------------------------------
+
+/// What a fork copies of the session.
+priv struct Copied {
+    x: Session
+    upto: u64
+}
+
+/// Forks a session of Codex (as_codex) as a new one named `name` (session/fork, codex-acp's).
+pub fn Sessions.fork(s: Sessions, id: str, name: str, account: Option<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let copied: Option<Copied> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            let x = i.sessions[k].clone()
+            // While a turn runs, up to the end of the last one that ended; else all of it.
+            let working = x.turn.is_some() || x.sending
+            let n = x.saved.entries.len()
+            let upto = n
+            if working {
+                match x.saved.end_at {
+                    .Some(at) => {
+                        upto = if at > x.saved.dropped { at - x.saved.dropped } else { 0u64 }
+                        if upto > n { upto = n }
+                    }
+                    .None => {
+                        upto = 0
+                        for j in 0..n { if said_by_person(x.saved.entries[j]) { upto = j } }
+                    }
+                }
+            }
+            copied = .Some(Copied { x: x, upto: upto })
+        }
+    }
+    let c = match copied { .Some(c) => c, .None => { return .Err(NO_SESSION.clone()) } }
+    let chat = c.x.saved.profile.is_some()
+    let account: Option<str> = match account { .Some(a) => .Some(a.clone()), .None => c.x.saved.account.clone() }
+    // A chat's copy goes on as a chat, in the process of chats.
+    let starting = s.process(account, chat)?
+    let out = s.fork_on(id, name, account, starting.conn, starting.caps, c)
+    // The copy has the process now (or it ends, when nothing else uses it).
+    s.done_starting(starting.conn)
+    out
+}
+
+priv fn Sessions.fork_on(s: Sessions, id: str, name: str, account: Option<str>, conn: u64, caps: gasho.json.Value, c: Copied) -> Result<str, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    if !offers(caps, "fork") { return .Err("この ${f.name} は、会話をフォークできません。") }
+    let x = c.x.clone()
+    let chat = x.saved.profile.is_some()
+    let cwd = x.info.cwd.clone()
+    // A copy of a chat is a chat too, without the rule; the screen tools as a session started now has them.
+    let now_tools = s.host.with_mutex { mut h => h.mcp_tools }
+    let wanted = if chat { x.saved.tools } else { x.saved.tools.again(now_tools) }
+    let mcp = s.server(wanted, .None)
+    let tools: gasho.mcp.Tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
+    let instructions = ""
+    if !chat {
+        instructions = s.host.with_mutex { mut h => h.rules.of(tools) }
+    }
+    let params = gasho.json.object_new()
+    params.set_str("sessionId", id)
+    params.set_str("cwd", cwd)
+    params.set("mcpServers", servers_of(mcp))
+    if f.system_prompt && !instructions.is_empty() { params.set("systemPrompt", system_prompt_of(instructions)) }
+    if x.saved.end_cursor is .Some(cursor) { params.set_str("cursorId", cursor) }
+    let forked = match s.request(conn, "session/fork", move params, OPEN_TIMEOUT_MS) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(message_of(f, e)) }
+    }
+    let fork: str = match forked.str_at("sessionId") {
+        .Some(v) => v.clone()
+        .None => "".clone()
+    }
+    if fork.is_empty() { return .Err("${f.name} がセッションの ID を返しませんでした。") }
+    if mcp is .Some(m) {
+        if m.key() is .Some(key) {
+            let keys = s.host.with_mutex { mut h => h.screen_keys }
+            if keys { s.say(Happened.BindKey { key: key.clone(), id: fork.clone() }) }
+        }
+    }
+    let now = gasho.time.now_ms()
+    let saved = Saved.new(fork, cwd)
+    saved.name = .Some(name.clone())
+    saved.launched_at = now
+    saved.last_activity_at = now
+    saved.level = x.saved.level.clone()
+    saved.model = x.saved.model.clone()
+    saved.profile = x.saved.profile.clone()
+    for j in 0..c.upto { saved.entries.push(x.saved.entries[j].clone()) }
+    saved.cards = x.saved.cards.clone()
+    saved.tools = tools
+    saved.switched = x.saved.switched
+    saved.subtask = x.saved.subtask.clone()
+    saved.account = account.clone()
+    saved.dropped = x.saved.dropped
+    saved.dropped_said = x.saved.dropped_said
+    let config = config_of_answer(forked)
+    let open = s.open_conn(conn)
+    let heard: Vec<gasho.acp.rpc.Incoming> = Vec.new()
+    let serial: u64 = 0
+    let learnt = false
+    s.inner.with_mutex { mut i =>
+        heard = i.take_early(conn, fork)
+        i.serial += 1
+        serial = i.serial
+        let y = Session.new(serial, saved, f.kind)
+        y.apply_config(config, false)
+        if open {
+            y.conn = conn
+            y.hibernated = false
+        }
+        i.insert(move y)
+        learnt = learn(mut i.models, config, false)
+    }
+    if learnt { s.models_learnt() }
+    for m in heard { s.on_incoming(conn, m) }
+    // On the model and at the level of the session, as it is opened again.
+    let model: Option<str> = .None
+    let level: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(fork, serial) is .Some(k) {
+            model = i.sessions[k].saved.model.clone()
+            level = i.sessions[k].saved.level.clone()
+        }
+    }
+    let sw = s.switch_to(fork, serial, model, level, false)
+    if sw.model is .Err(e) { gasho.util.log("could not set the fork $fork of ${f.name}'s session $id as it ran $e") }
+    if sw.level is .Err(e) { gasho.util.log("could not set the fork $fork of ${f.name}'s session $id as it ran $e") }
+    // A copy of a subtask is kept to what it was.
+    if s.set_mode(fork, serial) is .Err(e) {
+        if s.unkept(fork) {
+            let _ = s.remove(fork)
+            return .Err("権限のモードを設定できませんでした：$e")
+        }
+    }
+    let _ = s.describe(fork, serial)
+    s.save()
+    s.changed()
+    gasho.util.log("forked ${f.name}'s session $id as $fork")
+    .Ok(fork)
+}

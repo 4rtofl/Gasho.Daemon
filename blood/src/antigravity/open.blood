@@ -1,0 +1,1371 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Starting the agent of a session and its conversation (antigravity.rs): shared processes, the models and switches,
+// a new session, and a session that starts again.
+namespace gasho.antigravity
+
+/// ACP's systemPrompt of session/new and session/load: the rule, appended to the agent's own.
+pub fn system_prompt_of(rule: str) -> gasho.json.Value {
+    let part = gasho.json.object_new()
+    part.set_str("type", "text")
+    part.set_str("text", rule)
+    let content: Vec<gasho.json.Value> = Vec.new()
+    content.push(part)
+    let o = gasho.json.object_new()
+    o.set_str("mode", "append")
+    o.set("content", gasho.json.Value.Arr(content))
+    o
+}
+
+/// `_meta.antigravity.systemPrompt.append`.
+priv fn meta_prompt(rule: str) -> gasho.json.Value {
+    let append = gasho.json.object_new()
+    append.set_str("append", rule)
+    let prompt = gasho.json.object_new()
+    prompt.set("systemPrompt", append)
+    let o = gasho.json.object_new()
+    o.set("antigravity", prompt)
+    o
+}
+
+/// Whether initialize's agentCapabilities offer a capability of sessions.
+pub fn offers(caps: gasho.json.Value, name: str) -> bool {
+    match caps.get("sessionCapabilities") {
+        .Some(c) => match c.get(name) { .Some(x) => gasho.json.is_object(x), .None => false }
+        .None => false
+    }
+}
+
+priv fn has_quota(caps: gasho.json.Value) -> bool {
+    match caps.get("quota") { .Some(q) => gasho.json.is_object(q), .None => false }
+}
+
+/// The clientInfo and clientCapabilities of initialize: Gasho, as itself.
+pub fn hello(flavor: Flavor, version: str) -> gasho.json.Value {
+    let info = gasho.json.object_new()
+    info.set_str("name", "gasho-daemon")
+    info.set_str("title", "Gasho")
+    info.set_str("version", version)
+    let fs = gasho.json.object_new()
+    fs.set("readTextFile", gasho.json.Value.Bool(false))
+    fs.set("writeTextFile", gasho.json.Value.Bool(false))
+    let elicitation = gasho.json.object_new()
+    elicitation.set("form", gasho.json.object_new())
+    let auth = gasho.json.object_new()
+    auth.set("terminal", gasho.json.Value.Bool(true))
+    let caps = gasho.json.object_new()
+    caps.set("fs", fs)
+    caps.set("terminal", gasho.json.Value.Bool(false))
+    caps.set("elicitation", elicitation)
+    caps.set("auth", auth)
+    if flavor.as_codex {
+        caps.set("subagents", gasho.json.object_new())
+        // The positions of a session: a fork is made at the end of its last turn.
+        let session = gasho.json.object_new()
+        session.set("compaction", gasho.json.object_new())
+        session.set("cursors", gasho.json.object_new())
+        caps.set("session", session)
+    }
+    let h = gasho.json.object_new()
+    h.set("protocolVersion", gasho.json.num(1))
+    h.set("clientInfo", info)
+    h.set("clientCapabilities", caps)
+    h
+}
+
+/// What can be said of an error of the agent: a login it asks for, a conversation it does not have, or its message.
+pub fn message_of(flavor: Flavor, e: gasho.codex.rpc.RpcError) -> str {
+    if e.kind == .Failed {
+        if e.code == .Some(-32000i64) {
+            if flavor.kind == gasho.proto.AgentKind.Qwen && e.message.contains("Missing credentials") { return QWEN_NO_KEY.clone() }
+            return flavor.login.clone()
+        }
+        if e.code == .Some(-32002i64) { return "${flavor.name} にこの会話がありません（閉じられたか、消えました）。" }
+        // How the ACP library that agents are written with answers for any exception: why is only in its data.
+        if e.message == "Internal error" {
+            if e.data is .Some(d) {
+                return d.str_at("details") ?? e.message.clone()
+            }
+        }
+    }
+    e.message.clone()
+}
+
+/// An error of the agent's with its code -32000 (not logged in).
+pub fn not_logged_in(e: gasho.codex.rpc.RpcError) -> bool {
+    e.kind == .Failed && e.code == .Some(-32000i64)
+}
+
+pub fn servers_of(mcp: Option<gasho.session_args.GashoMcp>) -> gasho.json.Value {
+    let a: Vec<gasho.json.Value> = Vec.new()
+    if mcp is .Some(m) { a.push(m.acp()) }
+    gasho.json.Value.Arr(a)
+}
+
+pub fn object1(key: str, value: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str(key, value)
+    o
+}
+
+priv fn config_params(id: str, config_id: str, value: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("sessionId", id)
+    o.set_str("configId", config_id)
+    o.set_str("value", value)
+    o
+}
+
+pub fn config_of_answer(answer: gasho.json.Value) -> gasho.json.Value {
+    match answer.get("configOptions") { .Some(c) => c.clone(), .None => gasho.json.Value.Null }
+}
+
+// ---- shared processes (Flavor::shared) ------------------------------------------------------------------------------
+
+/// A shared process a start is under way on, and what initialize said it can do.
+pub struct Starting {
+    pub conn: u64
+    pub caps: gasho.json.Value
+}
+
+/// The start on the shared process is over: it ends if nothing uses it.
+pub fn Sessions.done_starting(s: Sessions, conn: u64) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.procs.len() {
+            if i.procs[k].conn == conn && i.procs[k].starting > 0 { i.procs[k].starting -= 1 }
+        }
+    }
+    s.release_process(conn)
+}
+
+priv fn Sessions.running_process(s: Sessions, account: Option<str>, chat: bool) -> Option<Starting> needs { gasho.c.C } {
+    let found: Option<Starting> = .None
+    let conn: u64 = 0
+    s.inner.with_mutex { mut i =>
+        for p in i.procs {
+            if same_opt(p.account, account) && p.chat == chat { conn = p.conn }
+        }
+    }
+    if conn == 0 || !s.open_conn(conn) { return .None }
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.procs.len() {
+            if i.procs[k].conn == conn {
+                i.procs[k].starting += 1
+                found = .Some(Starting { conn: conn, caps: i.procs[k].caps.clone() })
+            }
+        }
+    }
+    found
+}
+
+/// The shared process of `account`, started and initialized when none runs; one start at a time.
+pub fn Sessions.process(s: Sessions, account: Option<str>, chat: bool) -> Result<Starting, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    while true {
+        let mine = false
+        s.spawning.with_mutex { mut n =>
+            if n == 0 {
+                n = 1
+                mine = true
+            }
+        }
+        if mine { break }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    let got = s.process_alone(account, chat)
+    s.spawning.with_mutex { mut n => n = 0 }
+    got
+}
+
+priv fn Sessions.process_alone(s: Sessions, account: Option<str>, chat: bool) -> Result<Starting, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if s.running_process(account, chat) is .Some(p) { return .Ok(p.clone()) }
+    let f = s.flavor_of()
+    // In no folder of a session's: each session says its own.
+    let spawned = s.spawn_agent("/", chat, account, "")?
+    let conn = spawned.conn
+    // What it says of a session before the session is known here is kept for it (take_early).
+    s.inner.with_mutex { mut i => i.early.push(Early { conn: conn, heard: Vec.new() }) }
+    let init = match s.request(conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS) {
+        .Ok(i) => i.clone()
+        .Err(e) => {
+            s.inner.with_mutex { mut i => let _ = i.forget_early(conn) }
+            s.close_conn(conn)
+            return .Err(message_of(f, e))
+        }
+    }
+    let caps = match init.get("agentCapabilities") { .Some(c) => c.clone(), .None => gasho.json.object_new() }
+    let before: u64 = 0
+    s.inner.with_mutex { mut i =>
+        let k: u64 = 0
+        while k < i.procs.len() {
+            if same_opt(i.procs[k].account, account) && i.procs[k].chat == chat {
+                before = i.procs[k].conn
+                let _ = try i.procs.remove(k)
+            } else {
+                k += 1
+            }
+        }
+        i.procs.push(Proc { account: account.clone(), chat: chat, conn: conn, caps: caps.clone(), relay: spawned.relay.clone(), starting: 1 })
+    }
+    // One that had ended.
+    if before != 0 { s.close_conn(before) }
+    let whose = account ?? "the default account".clone()
+    let chats = if chat { "'s chats" } else { "" }
+    gasho.util.log("started a process of ${f.name} for $whose$chats")
+    // codex-acp tells the plan's usage limits of the account.
+    if f.as_codex && has_quota(caps) {
+        s.spawn_work(Work.ReadAccount { conn: conn, account: account.clone() })
+    }
+    .Ok(Starting { conn: conn, caps: caps })
+}
+
+/// The relay a shared process runs in.
+pub fn Sessions.relay_of(s: Sessions, conn: u64) -> Option<str> {
+    s.inner.with_mutex { mut i =>
+        let found: Option<str> = .None
+        for p in i.procs { if p.conn == conn { found = p.relay.clone() } }
+        found
+    }
+}
+
+/// Ends the shared process `conn` when nothing uses it: no session has it, and no start is under way on it.
+pub fn Sessions.release_process(s: Sessions, conn: u64) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let unused = false
+    s.inner.with_mutex { mut i =>
+        let used = false
+        for x in i.sessions { if x.conn == conn { used = true } }
+        for p in i.procs { if p.conn == conn && p.starting > 0 { used = true } }
+        if !used {
+            let keep: Vec<Proc> = Vec.new()
+            for p in i.procs { if p.conn != conn { keep.push(p.clone()) } }
+            i.procs = keep
+            let _ = i.forget_early(conn)
+            unused = true
+        }
+    }
+    if unused && s.open_conn(conn) {
+        gasho.util.log("a process of ${s.flavor_of().name} is no longer used")
+        s.close_conn(conn)
+    }
+}
+
+// ---- the account's usage limits (as_codex) ----
+
+/// The account (None: the default) of a shared process.
+priv struct Owner {
+    account: Option<str>
+}
+
+priv fn Sessions.account_of_process(s: Sessions, conn: u64) -> Option<Owner> {
+    s.inner.with_mutex { mut i =>
+        let found: Option<Owner> = .None
+        for p in i.procs { if p.conn == conn { found = .Some(Owner { account: p.account.clone() }) } }
+        found
+    }
+}
+
+/// Reads what codex-acp's process says of the account once it starts: the plan its login names, then the usage limits.
+pub fn Sessions.read_account(s: Sessions, conn: u64, account: Option<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match s.request(conn, "auth/status", gasho.json.object_new(), REQUEST_TIMEOUT_MS) {
+        .Ok(status) => { let _ = s.take_plan(account, status) }
+        .Err(e) => gasho.util.log("codex-acp did not tell the login of its account ${e.message}")
+    }
+    match s.request(conn, "quota/status", gasho.json.object_new(), REQUEST_TIMEOUT_MS) {
+        .Ok(quota) => s.take_quota(conn, quota, true)
+        .Err(e) => gasho.util.log("codex-acp did not tell the usage limits of its plan ${e.message}")
+    }
+}
+
+priv fn Sessions.take_plan(s: Sessions, account: Option<str>, status: gasho.json.Value) -> bool {
+    let plan = match gasho.accounts.codex_acp_state_of(status) {
+        .Some(st) => match st.plan { .Some(p) => p.clone(), .None => { return false } }
+        .None => { return false }
+    }
+    let key = account_key(account)
+    s.inner.with_mutex { mut i =>
+        if i.limits.lookup(key) is .Some(l) {
+            let x = l.clone()
+            x.plan = .Some(plan.clone())
+            let _ = i.limits.put(key.clone(), x)
+        }
+        let _ = i.plans.put(key.clone(), plan.clone())
+    }
+    true
+}
+
+priv fn limits_text(l: Option<gasho.proto.CodexLimits>) -> str {
+    match l { .Some(x) => gasho.json.write(gasho.proto.CodexLimits.write(x)), .None => "".clone() }
+}
+
+/// A snapshot of the account's quota (quota/status's answer, `read`, or quota/status_update).
+pub fn Sessions.take_quota(s: Sessions, conn: u64, quota: gasho.json.Value, read: bool) needs { std.sys.Clock } {
+    let account = match s.account_of_process(conn) { .Some(o) => o.account.clone(), .None => { return } }
+    let key = account_key(account)
+    let now = gasho.time.now_ms()
+    let changed = false
+    s.inner.with_mutex { mut i =>
+        let plan: Option<str> = i.plans.lookup(key)
+        let limits = gasho.accounts.limits_of_quota(quota, plan, now)
+        let before: Option<gasho.proto.CodexLimits> = i.limits.lookup(key)
+        match limits {
+            .Some(l) => { let _ = i.limits.put(key.clone(), l.clone()) }
+            .None => { if read { let _ = i.limits.remove(key) } }
+        }
+        let after: Option<gasho.proto.CodexLimits> = i.limits.lookup(key)
+        changed = limits_text(after) != limits_text(before)
+    }
+    if changed { s.changed() }
+}
+
+/// auth/status_update: the account's plan, kept; a logout told as the agent not logged in.
+pub fn Sessions.take_auth(s: Sessions, conn: u64, status: gasho.json.Value) {
+    let account = match s.account_of_process(conn) { .Some(o) => o.account.clone(), .None => { return } }
+    if s.take_plan(account, status) { s.changed() }
+    if gasho.accounts.codex_acp_state_of(status) is .Some(st) {
+        if st.status == gasho.proto.AgentStatus.LoginRequired { s.say(Happened.LoggedOut(account.clone())) }
+    }
+}
+
+/// The plan's usage limits of `account` read now on codex-acp's process of it, while one runs: None when none does.
+pub fn Sessions.read_limits_now(s: Sessions, account: str) -> Option<Result<Option<gasho.proto.CodexLimits>, str>> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let found: Vec<u64> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for chat in [false, true] {
+            for p in i.procs {
+                if p.account == .Some(account.clone()) && p.chat == chat && has_quota(p.caps) { found.push(p.conn) }
+            }
+        }
+    }
+    let conn: u64 = 0
+    for c in found {
+        if s.open_conn(c) {
+            conn = c
+            break
+        }
+    }
+    if conn == 0 { return .None }
+    match s.request(conn, "quota/status", gasho.json.object_new(), REQUEST_TIMEOUT_MS) {
+        .Ok(quota) => {
+            s.take_quota(conn, quota, true)
+            let key = account_key(.Some(account.clone()))
+            let l = s.inner.with_mutex { mut i =>
+                i.limits.lookup(key)
+            }
+            .Some(.Ok(l))
+        }
+        .Err(e) => .Some(.Err(e.message.clone()))
+    }
+}
+
+/// Lets go of the process the session had (it no longer has it). Its own process ends, its conversation first closed
+/// (session/close) when `close`; a shared one closes the conversation when the agent offers session/close.
+pub fn Sessions.let_go(s: Sessions, id: str, conn: u64, close: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let closing = close
+    if f.shared {
+        closing = s.inner.with_mutex { mut i =>
+            let found = false
+            for p in i.procs { if p.conn == conn { found = offers(p.caps, "close") } }
+            found
+        }
+    }
+    if closing && s.open_conn(conn) {
+        match s.request(conn, "session/close", object1("sessionId", id), REQUEST_TIMEOUT_MS) {
+            .Ok(_) => {}
+            .Err(e) => gasho.util.log("could not close ${f.name}'s session $id ${e.message}")
+        }
+    }
+    if f.shared { s.release_process(conn) } else { s.close_conn(conn) }
+}
+
+// ---- models ---------------------------------------------------------------------------------------------------------
+
+/// Learns the models from configOptions; tells and keeps them when they changed.
+pub fn Sessions.learn_models(s: Sessions, config: gasho.json.Value, fresh: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let learnt = s.inner.with_mutex { mut i => learn(mut i.models, config, fresh) }
+    if learnt { s.models_learnt() }
+}
+
+/// Reads the models the agent offers in `folder` before any session runs, with the account `account`.
+pub fn Sessions.read_models(s: Sessions, folder: str, account: Option<str>) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    if !f.options { return s.read_opened_models(folder, account) }
+    let starting = s.process(account, false)?
+    if !offers(starting.caps, "options") {
+        s.done_starting(starting.conn)
+        return .Err("この ${f.name} は、開く前にモデルを知らせません。")
+    }
+    let got = s.request(starting.conn, "session/options", object1("cwd", folder), REQUEST_TIMEOUT_MS)
+    let result: Result<(), str> = match got {
+        .Ok(answer) => {
+            s.learn_models(config_of_answer(answer), true)
+            .Ok(())
+        }
+        .Err(e) => .Err(message_of(f, e))
+    }
+    s.done_starting(starting.conn)
+    result
+}
+
+/// The models of an agent that says them only as a conversation opens: one in which nothing is said is opened in a
+/// process started for it, and closed.
+priv fn Sessions.read_opened_models(s: Sessions, folder: str, account: Option<str>) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let spawned = s.spawn_agent(folder, false, account, "")?
+    let conn = spawned.conn
+    let params = gasho.json.object_new()
+    params.set_str("cwd", folder)
+    params.set("mcpServers", gasho.json.Value.Arr(Vec.new()))
+    let opened: Result<gasho.json.Value, gasho.codex.rpc.RpcError> = match s.request(conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS) {
+        .Ok(_) => s.request(conn, "session/new", params, OPEN_TIMEOUT_MS)
+        .Err(e) => .Err(e.clone())
+    }
+    let result: Result<(), str> = match opened {
+        .Ok(o) => {
+            s.learn_models(config_of_answer(o), true)
+            if o.str_at("sessionId") is .Some(id) { s.let_go(id, conn, true) }
+            .Ok(())
+        }
+        .Err(e) => {
+            if not_logged_in(e) { s.say(Happened.LoggedOut(account.clone())) }
+            .Err(message_of(f, e))
+        }
+    }
+    s.close_conn(conn)
+    result
+}
+
+/// Why a session cannot start on `model`, given the configOptions the agent offers.
+priv fn Sessions.model_problem_of(s: Sessions, model: str, config: gasho.json.Value) -> Option<str> {
+    let offered: Vec<str> = Vec.new()
+    if config is .Arr(list) {
+        if select_of(list.clone(), "model") is .Some(sel) {
+            for c in sel.choices { offered.push(c.0.clone()) }
+        }
+    }
+    gasho.codex.sessions.model_problem(s.flavor_of().name, model, offered)
+}
+
+priv fn id_of_category(list: Vec<gasho.json.Value>, category: str) -> Option<str> {
+    for o in list {
+        if o.str_at("category") == .Some(category.clone()) { return o.str_at("id") }
+    }
+    .None
+}
+
+priv fn entry_value(config: str, value: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("configId", config)
+    o.set_str("value", value)
+    o
+}
+
+/// The configOptions a session starts with (Flavor::options).
+priv fn Sessions.initial_options(s: Sessions, conn: u64, cwd: str, effort: Option<str>, model: Option<str>, defaults: Option<gasho.proto.AgentDefault>) -> Result<Vec<gasho.json.Value>, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let entries: Vec<gasho.json.Value> = Vec.new()
+    let listed = match s.request(conn, "session/options", object1("cwd", cwd), REQUEST_TIMEOUT_MS) {
+        .Ok(a) => config_of_answer(a)
+        .Err(e) => {
+            // A model asked for is then looked for once the conversation opens (start).
+            gasho.util.log("could not read the options of ${f.name} ${e.message}")
+            return .Ok(entries)
+        }
+    }
+    s.learn_models(listed, true)
+    if model is .Some(m) {
+        if s.model_problem_of(m, listed) is .Some(problem) { return .Err(problem.clone()) }
+    }
+    let list = match listed {
+        .Arr(l) => l.clone()
+        _ => { return .Ok(entries) }
+    }
+    let chosen: Option<str> = .None
+    if select_of(list, "model") is .Some(sel) {
+        let wanted: Option<str> = match model {
+            .Some(m) => .Some(m.clone())
+            .None => match defaults { .Some(d) => d.model.clone(), .None => .None }
+        }
+        if wanted is .Some(w) {
+            for c in sel.choices { if c.0 == w { chosen = .Some(w.clone()) } }
+        }
+    }
+    if chosen is .Some(m) {
+        if id_of_category(list, "model") is .Some(config) { entries.push(entry_value(config, m)) }
+    }
+    let level: Option<str> = match effort {
+        .Some(e) => .Some(e.clone())
+        .None => match defaults { .Some(d) => d.effort.clone(), .None => .None }
+    }
+    if level is .Some(l) {
+        if id_of_category(list, "thought_level") is .Some(config) {
+            // The levels of the model it starts on, as known; else all of the agent's.
+            let on: Option<str> = match chosen {
+                .Some(m) => .Some(m.clone())
+                .None => match select_of(list, "model") { .Some(x) => .Some(x.current.clone()), .None => .None }
+            }
+            let choices = f.levels.clone()
+            s.inner.with_mutex { mut i =>
+                for k in i.models {
+                    if on == .Some(k.id.clone()) {
+                        if k.levels is .Some(have) { choices = have.clone() }
+                    }
+                }
+            }
+            if level_for(f.levels, l, choices) is .Some(v) { entries.push(entry_value(config, v)) }
+        }
+    }
+    .Ok(entries)
+}
+
+// ---- switches -------------------------------------------------------------------------------------------------------
+
+/// What a switch asks the agent: nothing, or a value of one of its settings.
+priv enum Ask1 {
+    Done
+    Set { conn: u64, config: str, value: str }
+    Fail(str)
+}
+
+priv fn Sessions.conn_of(s: Sessions, id: str, serial: u64) -> u64 {
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) { .Some(k) => i.sessions[k].conn, .None => 0u64 }
+    }
+}
+
+/// Sets the thinking level nearest to `effort`, and remembers it to set it again.
+priv fn Sessions.set_level(s: Sessions, id: str, serial: u64, effort: str, asked: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let open = s.open_conn(s.conn_of(id, serial))
+    let ask: Ask1 = .Done
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .None => { ask = .Fail(NO_SESSION.clone()) }
+            .Some(k) => {
+                match i.sessions[k].select("thought_level") {
+                    .None => { if asked { ask = .Fail("このモデルには、思考レベルがありません。".clone()) } }
+                    .Some(sel) => {
+                        let values: Vec<str> = Vec.new()
+                        for c in sel.choices { values.push(c.0.clone()) }
+                        match level_for(f.levels, effort, values) {
+                            .None => { ask = .Fail("この思考レベルは選べません：$effort") }
+                            .Some(level) => {
+                                i.sessions[k].saved.level = .Some(level.clone())
+                                if sel.current != level {
+                                    if !open {
+                                        ask = .Fail(f.disconnected())
+                                    } else {
+                                        ask = .Set { conn: i.sessions[k].conn, config: i.sessions[k].config_id("thought_level") ?? "thought_level".clone(), value: level.clone() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match ask {
+        .Done => .Ok(())
+        .Fail(e) => .Err(e.clone())
+        .Set { conn, config, value } => {
+            match s.request(conn, "session/set_config_option", config_params(id, config, value), REQUEST_TIMEOUT_MS) {
+                .Ok(answer) => {
+                    s.take_config(id, serial, config_of_answer(answer), true)
+                    s.changed()
+                    .Ok(())
+                }
+                .Err(e) => .Err(message_of(f, e))
+            }
+        }
+    }
+}
+
+/// Puts the session in the flavor's mode (a subtask, in the one it is kept to), unless it is a chat.
+pub fn Sessions.set_mode(s: Sessions, id: str, serial: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let mode: Option<str> = .None
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            found = true
+            let kept: Option<str> = match i.sessions[k].saved.subtask {
+                .Some(t) => .Some(gasho.orchestration.subtask_acp_mode(t, f.kind))
+                .None => .None
+            }
+            let wanted: Option<str> = match kept { .Some(m) => .Some(m.clone()), .None => f.mode.clone() }
+            if i.sessions[k].saved.profile.is_none() { mode = wanted }
+        }
+    }
+    if !found { return .Err(NO_SESSION.clone()) }
+    match mode {
+        .Some(m) => s.go_to_mode(id, serial, m)
+        .None => .Ok(())
+    }
+}
+
+/// Puts the session in Plan, or back in the mode it was in before.
+pub fn Sessions.set_plan_of(s: Sessions, id: str, serial: u64, on: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let mode: Option<str> = .None
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            found = true
+            if on {
+                mode = .Some(PLAN.clone())
+            } else if i.sessions[k].saved.plan {
+                mode = match i.sessions[k].saved.subtask {
+                    .Some(t) => .Some(gasho.orchestration.subtask_acp_mode(t, f.kind))
+                    // Not known of one that was in Plan already when Gasho first heard of its mode: one that asks.
+                    .None => match i.sessions[k].saved.before_plan {
+                        .Some(m) => .Some(m.clone())
+                        .None => .Some("default".clone())
+                    }
+                }
+            }
+        }
+    }
+    if !found { return .Err(NO_SESSION.clone()) }
+    match mode {
+        .Some(m) => s.go_to_mode(id, serial, m)
+        .None => .Ok(())
+    }
+}
+
+/// Puts the session in the agent's `mode`, unless it is in it already.
+priv fn Sessions.go_to_mode(s: Sessions, id: str, serial: u64, mode: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let open = s.open_conn(s.conn_of(id, serial))
+    let ask: Ask1 = .Done
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .None => { ask = .Fail(NO_SESSION.clone()) }
+            .Some(k) => {
+                match i.sessions[k].select("mode") {
+                    .None => { ask = .Fail("${f.name} にモードの設定がありません。") }
+                    .Some(sel) => {
+                        if sel.current != mode {
+                            let offered = false
+                            for c in sel.choices { if c.0 == mode { offered = true } }
+                            if !offered {
+                                ask = .Fail("この ${f.name} には $mode のモードがありません。")
+                            } else if !open {
+                                ask = .Fail(f.disconnected())
+                            } else {
+                                ask = .Set { conn: i.sessions[k].conn, config: i.sessions[k].config_id("mode") ?? "mode".clone(), value: mode.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match ask {
+        .Done => .Ok(())
+        .Fail(e) => .Err(e.clone())
+        .Set { conn, config, value } => {
+            let answer = match s.request(conn, "session/set_config_option", config_params(id, config, value), REQUEST_TIMEOUT_MS) {
+                .Ok(a) => a.clone()
+                .Err(e) => { return .Err(message_of(f, e)) }
+            }
+            // The mode is no model: the one the session runs on is kept as it is.
+            s.take_config(id, serial, config_of_answer(answer), false)
+            s.changed()
+            // An answer without an error does not say that it switched: the mode it is in now does.
+            let now: Option<str> = .None
+            let there = false
+            s.inner.with_mutex { mut i =>
+                if i.find(id, serial) is .Some(k) {
+                    there = true
+                    now = i.sessions[k].mode()
+                }
+            }
+            if !there { return .Err(NO_SESSION.clone()) }
+            match now {
+                .None => .Err("${f.name} にモードの設定がありません。")
+                .Some(current) => if current == mode { .Ok(()) } else { .Err("${f.name} が、切り替えのあとも $current のモードのままです。") }
+            }
+        }
+    }
+}
+
+/// Switches the session to the agent's `model`, and remembers it to set it again.
+priv fn Sessions.set_model(s: Sessions, id: str, serial: u64, model: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let f = s.flavor_of()
+    let open = s.open_conn(s.conn_of(id, serial))
+    let ask: Ask1 = .Done
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .None => { ask = .Fail(NO_SESSION.clone()) }
+            .Some(k) => {
+                match i.sessions[k].select("model") {
+                    .None => { ask = .Fail("${f.name} にモデルの設定がありません。") }
+                    .Some(sel) => {
+                        let offered = false
+                        for c in sel.choices { if c.0 == model { offered = true } }
+                        if !offered {
+                            ask = .Fail("このモデルは、この ${f.name} にありません：$model")
+                        } else {
+                            i.sessions[k].saved.model = .Some(model.clone())
+                            if sel.current != model {
+                                if !open {
+                                    ask = .Fail(f.disconnected())
+                                } else {
+                                    ask = .Set { conn: i.sessions[k].conn, config: i.sessions[k].config_id("model") ?? "model".clone(), value: model.clone() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match ask {
+        .Done => .Ok(())
+        .Fail(e) => .Err(e.clone())
+        .Set { conn, config, value } => {
+            let answer = match s.request(conn, "session/set_config_option", config_params(id, config, value), REQUEST_TIMEOUT_MS) {
+                .Ok(a) => a.clone()
+                .Err(e) => { return .Err(message_of(f, e)) }
+            }
+            s.take_config(id, serial, config_of_answer(answer), true)
+            // The agent keeps the level, or takes the nearest below that the new model has: what it says stands.
+            s.inner.with_mutex { mut i =>
+                if i.find(id, serial) is .Some(k) {
+                    if i.sessions[k].select("thought_level") is .Some(l) { i.sessions[k].saved.level = .Some(l.current.clone()) }
+                }
+            }
+            s.changed()
+            .Ok(())
+        }
+    }
+}
+
+/// How setting the model and the thinking level went.
+pub struct Switches {
+    pub model: Result<(), str>
+    pub level: Result<(), str>
+}
+
+/// Switches the session to `model`, then to the thinking level nearest to `level`.
+pub fn Sessions.switch_to(s: Sessions, id: str, serial: u64, model: Option<str>, level: Option<str>, asked: bool) -> Switches needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let model_set: Result<(), str> = match model { .Some(m) => s.set_model(id, serial, m), .None => .Ok(()) }
+    let level_set: Result<(), str> = match level { .Some(l) => s.set_level(id, serial, l, asked), .None => .Ok(()) }
+    Switches { model: model_set, level: level_set }
+}
+
+/// Takes configOptions the agent gave a session (see apply_config), and learns its models from them.
+pub fn Sessions.take_config(s: Sessions, id: str, serial: u64, options: gasho.json.Value, remember: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let learnt = s.inner.with_mutex { mut i =>
+        let fresh = false
+        if i.find(id, serial) is .Some(k) {
+            fresh = without_levels(i.sessions[k].config)
+            i.sessions[k].apply_config(options, remember)
+        }
+        learn(mut i.models, options, fresh)
+    }
+    if learnt { s.models_learnt() }
+}
+
+// ---- opening --------------------------------------------------------------------------------------------------------
+
+/// Whether the agent runs and goes on with the conversation.
+pub fn Sessions.connected(s: Sessions, id: str) -> bool needs { gasho.c.C } {
+    let conn = s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .Some(k) => if !i.sessions[k].hibernated && i.sessions[k].opening == 0 { i.sessions[k].conn } else { 0u64 }
+            .None => 0u64
+        }
+    }
+    conn != 0 && s.open_conn(conn)
+}
+
+/// Makes sure the session's agent runs: starts it and goes on with the conversation, once however often it is asked
+/// for.
+pub fn Sessions.ensure(s: Sessions, id: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if s.connected(id) { return .Ok(()) }
+    let token: u64 = 0
+    let serial: u64 = 0
+    let mine = false
+    let missing = false
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { missing = true }
+            .Some(k) => {
+                serial = i.sessions[k].serial
+                if i.sessions[k].opening != 0 {
+                    token = i.sessions[k].opening
+                } else {
+                    i.openings += 1
+                    token = i.openings
+                    i.sessions[k].opening = token
+                    mine = true
+                }
+            }
+        }
+    }
+    if missing { return .Err(NO_SESSION.clone()) }
+    s.changed()
+    let result: Result<(), str> = .Ok(())
+    if mine {
+        result = s.open(id, serial)
+        s.inner.with_mutex { mut i =>
+            // Only this start's mark: another may have begun since (after this one failed).
+            if i.index_of(id) is .Some(k) {
+                if i.sessions[k].opening == token {
+                    i.sessions[k].opening = 0
+                    i.sessions[k].open_seq = token
+                    i.sessions[k].open_error = match result { .Ok(_) => Option<str>.None, .Err(e) => .Some(e.clone()) }
+                }
+            }
+        }
+    } else {
+        loop {
+            let waiting = false
+            s.inner.with_mutex { mut i =>
+                if i.index_of(id) is .Some(k) {
+                    if i.sessions[k].opening == token {
+                        waiting = true
+                    } else if i.sessions[k].open_seq == token {
+                        if i.sessions[k].open_error is .Some(e) { result = .Err(e.clone()) }
+                    }
+                }
+            }
+            if !waiting || s.stopped() { break }
+            std.sys.Clock.sleep(std.time.millis(2i64))
+        }
+    }
+    s.changed()
+    result
+}
+
+priv fn Sessions.failed_to_open(s: Sessions, id: str, serial: u64, e: str) -> Result<(), str> needs { std.sys.Stdio, std.sys.Clock } {
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            i.sessions[k].conn = 0
+            i.sessions[k].saved.relay = .None
+            i.sessions[k].hibernated = true
+            i.sessions[k].resume_error = .Some(e.clone())
+        }
+    }
+    gasho.util.log("could not start ${s.flavor_of().name}'s session $id again $e")
+    .Err(e.clone())
+}
+
+/// What opening needs of the session.
+priv struct Opening1 {
+    cwd: str
+    fresh: bool
+    chat: bool
+    tools: gasho.mcp.Tools
+    late: bool
+    account: Option<str>
+}
+
+priv fn Sessions.open(s: Sessions, id: str, serial: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let what: Option<Opening1> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            what = .Some(Opening1 {
+                cwd: i.sessions[k].info.cwd.clone(),
+                fresh: i.sessions[k].saved.entries.is_empty(),
+                chat: i.sessions[k].saved.profile.is_some(),
+                tools: i.sessions[k].saved.tools,
+                late: i.sessions[k].saved.orchestration_late,
+                account: i.sessions[k].saved.account.clone(),
+            })
+        }
+    }
+    let w = match move what { .Some(w) => move w, .None => { return .Err(NO_SESSION.clone()) } }
+    if !gasho.fsx.is_dir(w.cwd) { return s.failed_to_open(id, serial, "会話のフォルダーがありません：${w.cwd}") }
+    // A chat starts again as a chat. Qwen Code is given the rule again each time it starts; agy keeps it.
+    let rules = ""
+    if !(w.chat || f.prompt_in_meta) {
+        s.host.with_mutex { mut h => rules = h.rules.of(w.tools) }
+    }
+    let conn: u64 = 0
+    let relay: Option<str> = .None
+    let caps: Option<gasho.json.Value> = .None
+    let starting = false
+    if f.shared {
+        match s.process(w.account, w.chat) {
+            .Ok(p) => {
+                conn = p.conn
+                relay = s.relay_of(conn)
+                caps = .Some(p.caps.clone())
+                starting = true
+            }
+            .Err(e) => { return s.failed_to_open(id, serial, e) }
+        }
+    } else {
+        match s.spawn_agent(w.cwd, w.chat, w.account, rules) {
+            .Ok(x) => {
+                conn = x.conn
+                relay = x.relay.clone()
+            }
+            .Err(e) => { return s.failed_to_open(id, serial, e) }
+        }
+    }
+    let result = s.open_on(id, serial, w, conn, relay, caps, rules)
+    // A shared process ends with the start, if nothing else uses it.
+    if starting { s.done_starting(conn) }
+    result
+}
+
+priv fn Sessions.open_on(s: Sessions, id: str, serial: u64, w: Opening1, conn: u64, relay: Option<str>, known: Option<gasho.json.Value>, rules: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let before: u64 = 0
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            i.sessions[k].saved.relay = match relay { .Some(n) => .Some(RelayKept.named(n)), .None => Option<RelayKept>.None }
+            before = i.sessions[k].conn
+            i.sessions[k].conn = conn
+        }
+    }
+    // A process the session had (one that did not end) is not left running.
+    if before != 0 && before != conn {
+        if f.shared { s.release_process(before) } else { s.close_conn(before) }
+    }
+    let opened: Result<gasho.json.Value, str> = s.open_conversation(id, serial, w, conn, known, rules)
+    let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let model: Option<str> = .None
+    let level: Option<str> = .None
+    let learnt = false
+    let gone = false
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .None => { gone = true }
+            .Some(k) => {
+                // What was written last is replayed too.
+                let _ = i.sessions[k].flush()
+                let replayed: Vec<gasho.proto.TranscriptEntry> = match i.sessions[k].replay { .Some(r) => r.clone(), .None => Vec.new() }
+                i.sessions[k].replay = .None
+                // A load that failed leaves what Gasho kept as it was.
+                if opened is .Ok(_) {
+                    for e in merge_replayed(i.sessions[k].saved.entries, i.sessions[k].saved.dropped_said, replayed) {
+                        i.sessions[k].keep(e)
+                        appended.push(e.clone())
+                    }
+                    // The end cursor it gave is at the end of the conversation as merged.
+                    if i.sessions[k].end_replayed {
+                        i.sessions[k].end_replayed = false
+                        i.sessions[k].saved.end_at = .Some(i.sessions[k].saved.dropped + i.sessions[k].saved.entries.len())
+                    }
+                }
+                if opened is .Ok(o) {
+                    let config = config_of_answer(o)
+                    // What the agent goes back to is not the session's model: the one kept is set again below.
+                    i.sessions[k].apply_config(config, false)
+                    learnt = learn(mut i.models, config, false)
+                    i.sessions[k].hibernated = false
+                    i.sessions[k].resume_error = .None
+                    // Woken: idle from now on, not since it was last used.
+                    i.sessions[k].touch()
+                }
+                model = i.sessions[k].saved.model.clone()
+                level = i.sessions[k].saved.level.clone()
+                if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
+            }
+        }
+    }
+    if gone {
+        if !f.shared { s.close_conn(conn) }
+        return .Err(NO_SESSION.clone())
+    }
+    if learnt { s.models_learnt() }
+    if opened is .Err(e) {
+        let failed = s.failed_to_open(id, serial, e)
+        if !f.shared { s.close_conn(conn) }
+        return failed
+    }
+    // The agent goes back to its default model and thinking level: the model the session ran on and the level Gasho
+    // chose are set again, the model first.
+    let sw = s.switch_to(id, serial, model, level, false)
+    if sw.model is .Err(e) { gasho.util.log("could not set the model of ${f.name}'s session $id again $e") }
+    if sw.level is .Err(e) { gasho.util.log("could not set the thinking level of ${f.name}'s session $id again $e") }
+    // The agent opens it again in its default mode.
+    let planning = s.inner.with_mutex { mut i =>
+        match i.find(id, serial) { .Some(k) => i.sessions[k].saved.plan, .None => false }
+    }
+    if planning {
+        if s.go_to_mode(id, serial, PLAN) is .Err(e) {
+            gasho.util.log("could not put ${f.name}'s session $id in Plan again $e")
+            planning = false
+            s.inner.with_mutex { mut i =>
+                if i.find(id, serial) is .Some(k) {
+                    i.sessions[k].saved.plan = false
+                    i.sessions[k].saved.before_plan = .None
+                    i.sessions[k].info.plan = .None
+                }
+            }
+        }
+    }
+    // Not told again: its start told it when the mode could not be set.
+    if !planning {
+        if s.set_mode(id, serial) is .Err(e) {
+            gasho.util.log("could not set the mode of ${f.name}'s session $id again $e")
+            // Nor is a subtask gone on with then (see start).
+            if s.unkept(id) {
+                let failed = s.failed_to_open(id, serial, "権限のモードを設定できませんでした：$e")
+                s.let_go(id, conn, true)
+                return failed
+            }
+        }
+    }
+    gasho.util.log("${f.name}'s session $id runs again")
+    s.save()
+    .Ok(())
+}
+
+/// initialize, then session/resume or session/load: the answer.
+priv fn Sessions.open_conversation(s: Sessions, id: str, serial: u64, w: Opening1, conn: u64, known: Option<gasho.json.Value>, rules: str) -> Result<gasho.json.Value, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let f = s.flavor_of()
+    let caps = match known {
+        .Some(c) => c.clone()
+        .None => {
+            match s.request(conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS) {
+                .Ok(i) => match i.get("agentCapabilities") { .Some(c) => c.clone(), .None => gasho.json.object_new() }
+                .Err(e) => { return .Err(message_of(f, e)) }
+            }
+        }
+    }
+    let resume = offers(caps, "resume") && !f.load
+    let load = caps.bool_at("loadSession") == .Some(true)
+    // A conversation Gasho has nothing of is loaded, so that it shows what was said.
+    let method = if resume && !w.fresh {
+        "session/resume"
+    } else if load {
+        "session/load"
+    } else {
+        return .Err("この ${f.name} は、会話を続けられません。新しいセッションを起動してください。")
+    }
+    if method == "session/load" {
+        s.inner.with_mutex { mut i =>
+            if i.find(id, serial) is .Some(k) { i.sessions[k].replay = .Some(Vec.new()) }
+        }
+    }
+    // The screen tools as a session started now has them (unless it was started without them, or is a chat).
+    let tools = w.tools
+    if !w.chat {
+        let now = s.host.with_mutex { mut h => h.mcp_tools }
+        tools = w.tools.again(now)
+    }
+    let params = gasho.json.object_new()
+    params.set_str("sessionId", id)
+    params.set_str("cwd", w.cwd)
+    params.set("mcpServers", servers_of(s.server(tools, .Some(id.clone()))))
+    if w.late { params.set("_meta", meta_prompt(gasho.mcp.ORCHESTRATION_RULE_TEXT)) }
+    // Given again: a process started anew has not kept it.
+    if f.system_prompt && !rules.is_empty() { params.set("systemPrompt", system_prompt_of(rules)) }
+    match s.request(conn, method, params, OPEN_TIMEOUT_MS) {
+        .Ok(a) => .Ok(a.clone())
+        .Err(e) => {
+            if not_logged_in(e) { s.say(Happened.LoggedOut(w.account.clone())) }
+            .Err(message_of(f, e))
+        }
+    }
+}
+
+/// Gives the session, started without them, the orchestration tools: it is ended and started again.
+pub fn Sessions.give_orchestration(s: Sessions, id: str, serial: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    if !f.prompt_in_meta { return .Err("${f.name} のセッションには、途中から道具を渡せません。") }
+    // The session's before anything is waited for.
+    let waking = false
+    let already = false
+    let missing = true
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            missing = false
+            if i.sessions[k].saved.tools.orchestration {
+                already = true
+            } else {
+                let t = i.sessions[k].saved.tools
+                t.orchestration = true
+                i.sessions[k].saved.tools = t
+                i.sessions[k].saved.orchestration_late = true
+                waking = i.sessions[k].opening != 0
+            }
+        }
+    }
+    if missing { return .Err(NO_SESSION.clone()) }
+    if already { return .Ok(()) }
+    let opened = s.reopen_with_tools(id, serial, waking)
+    if opened is .Err(_) {
+        s.inner.with_mutex { mut i =>
+            if i.find(id, serial) is .Some(k) {
+                let t = i.sessions[k].saved.tools
+                t.orchestration = false
+                i.sessions[k].saved.tools = t
+                i.sessions[k].saved.orchestration_late = false
+                i.sessions[k].saved.switched = gasho.managed.Switched {}
+            }
+        }
+        // Its `resume_error` says why not, when it does not.
+        let _ = s.ensure(id)
+    }
+    opened
+}
+
+priv fn Sessions.reopen_with_tools(s: Sessions, id: str, serial: u64, waking: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    // Without them.
+    if waking { let _ = s.ensure(id) }
+    let conn: u64 = 0
+    let busy = false
+    let missing = true
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            missing = false
+            if i.sessions[k].turn.is_some() || !i.sessions[k].pending.is_empty() || i.sessions[k].sending || i.sessions[k].shell != 0 {
+                busy = true
+            } else {
+                i.sessions[k].hibernated = true
+                i.sessions[k].saved.relay = .None
+                conn = i.sessions[k].conn
+                i.sessions[k].conn = 0
+            }
+        }
+    }
+    if missing { return .Err(NO_SESSION.clone()) }
+    if busy { return .Err(WORKING.clone()) }
+    if conn != 0 { s.let_go(id, conn, false) }
+    s.ensure(id)
+}
+
+// ---- starting a session ----------------------------------------------------------------------------------------------
+
+/// What a session is started with.
+pub struct StartRequest {
+    pub cwd: str
+    pub name: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub model: Option<str> = .None
+    pub defaults: Option<gasho.proto.AgentDefault> = .None
+    pub parent: Option<gasho.proto.SessionParent> = .None
+    pub chat: bool = false
+    pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
+    pub account: Option<str> = .None
+}
+
+/// The session started, and why a default was left out.
+pub struct StartedSession {
+    pub id: str
+    pub warning: Option<str>
+}
+
+/// What the start of the agent's process gives.
+priv struct Opened {
+    id: str
+    answer: gasho.json.Value
+}
+
+priv fn Sessions.new_conversation(s: Sessions, conn: u64, r: StartRequest, known: Option<gasho.json.Value>, mcp: Option<gasho.session_args.GashoMcp>, rules: str, defaults: Option<gasho.proto.AgentDefault>) -> Result<Opened, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let f = s.flavor_of()
+    let caps = match known {
+        .Some(c) => c.clone()
+        .None => {
+            match s.request(conn, "initialize", hello(f, s.version()), OPEN_TIMEOUT_MS) {
+                .Ok(i) => match i.get("agentCapabilities") { .Some(c) => c.clone(), .None => gasho.json.object_new() }
+                .Err(e) => { return .Err(message_of(f, e)) }
+            }
+        }
+    }
+    let params = gasho.json.object_new()
+    params.set_str("cwd", r.cwd)
+    params.set("mcpServers", servers_of(mcp))
+    if f.prompt_in_meta && !rules.is_empty() { params.set("_meta", meta_prompt(rules)) }
+    if f.system_prompt && !rules.is_empty() { params.set("systemPrompt", system_prompt_of(rules)) }
+    if f.options && offers(caps, "options") {
+        let entries = s.initial_options(conn, r.cwd, r.effort, r.model, defaults)?
+        if !entries.is_empty() { params.set("configOptions", gasho.json.Value.Arr(entries)) }
+    }
+    let answer = match s.request(conn, "session/new", params, OPEN_TIMEOUT_MS) {
+        .Ok(a) => a.clone()
+        .Err(e) => {
+            if not_logged_in(e) { s.say(Happened.LoggedOut(r.account.clone())) }
+            return .Err(message_of(f, e))
+        }
+    }
+    let id = answer.str_at("sessionId") ?? "".clone()
+    if id.is_empty() { return .Err("${f.name} がセッションの ID を返しませんでした。") }
+    .Ok(Opened { id: id, answer: answer })
+}
+
+/// Starts a session in `cwd`: a process of the agent, and a new conversation of it.
+pub fn Sessions.start(s: Sessions, r: StartRequest) -> Result<StartedSession, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let defaults: Option<gasho.proto.AgentDefault> = if r.options.subtask.is_none() { r.defaults.clone() } else { .None }
+    // An effort level of Claude Code's, or a level of the agent's by its name.
+    if r.effort is .Some(e) {
+        if effort_level(e).is_none() && !f.levels.contains(e.clone()) {
+            return .Err("この Effort は選べません：$e（low・medium・high・xhigh・max のどれか）")
+        }
+    }
+    // Gasho's MCP server and the rule on its tools: the session keeps them. A chat has the web only.
+    let tools = gasho.mcp.Tools {}
+    let known_mcp = s.host.with_mutex { mut h => h.mcp.is_some() }
+    if known_mcp && !r.chat {
+        let now = s.host.with_mutex { mut h => h.mcp_tools }
+        tools = now.asked(r.options.no_screen, r.options.tables, r.options.g2rusl, r.options.orchestration)
+    }
+    // The key of this start is bound to the session once the agent names it.
+    let mcp = s.server(tools, .None)
+    tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
+    let rules = ""
+    if !r.chat { s.host.with_mutex { mut h => rules = h.rules.of(tools) } }
+    let given = if f.prompt_in_meta || f.system_prompt { "".clone() } else { rules.clone() }
+    let conn: u64 = 0
+    let relay: Option<str> = .None
+    let caps: Option<gasho.json.Value> = .None
+    if f.shared {
+        let p = s.process(r.account, r.chat)?
+        conn = p.conn
+        relay = s.relay_of(conn)
+        caps = .Some(p.caps.clone())
+    } else {
+        let x = s.spawn_agent(r.cwd, r.chat, r.account, given)?
+        conn = x.conn
+        relay = x.relay.clone()
+        // What it says from initialize on is kept until the session is added.
+        s.inner.with_mutex { mut i => i.early.push(Early { conn: conn, heard: Vec.new() }) }
+    }
+    let opened: Result<Opened, str> = s.new_conversation(conn, r, caps, mcp, rules, defaults)
+    // An agent without session/options says which models it offers only as a conversation opens: one opened in vain is
+    // closed again.
+    let checked: Result<Opened, str> = match opened {
+        .Ok(o) => {
+            let config = config_of_answer(o.answer)
+            let problem: Option<str> = match r.model { .Some(m) => s.model_problem_of(m, config), .None => .None }
+            match problem {
+                .Some(p) => {
+                    s.learn_models(config, true)
+                    s.let_go(o.id, conn, true)
+                    .Err(p.clone())
+                }
+                .None => .Ok(o.clone())
+            }
+        }
+        .Err(e) => .Err(e.clone())
+    }
+    let o = match checked {
+        .Ok(o) => o.clone()
+        .Err(e) => {
+            if !f.shared {
+                s.inner.with_mutex { mut i => let _ = i.forget_early(conn) }
+                s.close_conn(conn)
+            } else {
+                s.done_starting(conn)
+            }
+            return .Err(e.clone())
+        }
+    }
+    let id = o.id.clone()
+    if mcp is .Some(m) {
+        if m.key() is .Some(key) { s.say(Happened.BindKey { key: key.clone(), id: id.clone() }) }
+    }
+    let now = gasho.time.now_ms()
+    let saved = Saved.new(id, r.cwd)
+    saved.name = r.name.clone()
+    saved.auto_name = r.name.is_none()
+    saved.launched_at = now
+    saved.last_activity_at = now
+    saved.launched_by = r.parent.clone()
+    saved.profile = if r.chat { .Some(gasho.sessions.chat.word_of(.Chat)) } else { .None }
+    saved.tools = tools
+    saved.subtask = r.options.subtask.clone()
+    saved.account = r.account.clone()
+    saved.relay = match relay { .Some(n) => .Some(RelayKept.named(n)), .None => .None }
+    let config = config_of_answer(o.answer)
+    let open = s.open_conn(conn)
+    let serial: u64 = 0
+    let heard: Vec<gasho.acp.rpc.Incoming> = Vec.new()
+    let offered: Vec<str> = Vec.new()
+    let learnt = false
+    // Under one lock: what the agent says meanwhile is either kept in `early` or heard by the session.
+    s.inner.with_mutex { mut i =>
+        heard = if f.shared { i.take_early(conn, id) } else { i.forget_early(conn) }
+        i.serial += 1
+        serial = i.serial
+        let x = Session.new(serial, saved, f.kind)
+        x.apply_config(config, true)
+        if x.select("model") is .Some(sel) {
+            for c in sel.choices { offered.push(c.0.clone()) }
+        }
+        // The agent may have ended already: then the session is kept as hibernated.
+        if open {
+            x.conn = conn
+            x.hibernated = false
+        }
+        i.insert(move x)
+        learnt = learn(mut i.models, config, true)
+    }
+    // The session has the process now: the start is over.
+    if f.shared { s.done_starting(conn) }
+    if learnt { s.models_learnt() }
+    for m in heard { s.on_incoming(conn, m) }
+    // The defaults the agent does not offer are left out, and the warning says why.
+    let why: Vec<str> = Vec.new()
+    let asked = r.model.clone()
+    let model: Option<str> = asked.clone()
+    if model.is_none() {
+        if defaults is .Some(d) {
+            if d.model is .Some(m) {
+                if offered.contains(m.clone()) {
+                    model = .Some(m.clone())
+                } else {
+                    why.push("既定のモデル「$m」は、この working server の ${f.name} にないため、使わずに起動しました。")
+                }
+            }
+        }
+    }
+    // An effort level asked for goes before the default one.
+    let level: Option<str> = r.effort.clone()
+    if level.is_none() {
+        if defaults is .Some(d) {
+            if d.effort is .Some(e) {
+                if level_for(f.levels, e, f.levels).is_some() {
+                    level = .Some(e.clone())
+                } else {
+                    why.push("既定の Effort「$e」は、${f.name} の思考レベルにないため、使わずに起動しました。")
+                }
+            }
+        }
+    }
+    let sw = s.switch_to(id, serial, model, level, r.effort.is_some())
+    if sw.model is .Err(e) {
+        gasho.util.log("could not set the model of ${f.name}'s session $id $e")
+        if asked is .Some(m) {
+            s.remove(id)
+            return .Err("モデル「$m」に切り替えられませんでした：$e")
+        }
+        why.push("モデルを設定できず、${f.name} の既定のモデルで起動しました：$e")
+    }
+    if sw.level is .Err(e) {
+        gasho.util.log("could not set the thinking level of ${f.name}'s session $id $e")
+        why.push("思考レベルを設定できず、${f.name} の既定のまま起動しました：$e")
+    }
+    // Told at the start only: one opened again is put in it again without a word (see open).
+    if s.set_mode(id, serial) is .Err(e) {
+        gasho.util.log("could not set the mode of ${f.name}'s session $id $e")
+        // A subtask is not left in a mode that may go further than the session that gave it.
+        if s.unkept(id) {
+            s.remove(id)
+            return .Err("権限のモードを設定できませんでした：$e")
+        }
+        let mode = f.mode ?? "".clone()
+        why.push("${f.name} を $mode のモードにできず、既定のモードのまま起動しました：$e")
+    }
+    let warning: Option<str> = if why.is_empty() { .None } else { .Some(std.text.join(why, "\n")) }
+    let _ = s.describe(id, serial)
+    s.save()
+    s.changed()
+    .Ok(StartedSession { id: id, warning: warning })
+}
+
+/// `session.wake`, or what waits to be sent: starts the session's agent again, then sends what waits (on a thread).
+pub fn Sessions.wake(s: Sessions, id: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    s.spawn_work(Work.Wake { id: id.clone() })
+}

@@ -1,0 +1,337 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Models and thinking levels (antigravity/tests.rs).
+namespace gasho.antigravity
+
+/// Switches to one of agy's models, and to one of its thinking levels.
+priv fn to(model: Option<str>, level: Option<str>) -> AgySwitch {
+    AgySwitch { model: model.clone(), agent_effort: level.clone(), effort: .None, plan: .None, orchestration: .None }
+}
+
+priv fn m(model: str) -> AgySwitch { to(.Some(model.clone()), .None) }
+
+priv fn lv(level: str) -> AgySwitch { to(.None, .Some(level.clone())) }
+
+priv fn both(model: str, level: str) -> AgySwitch { to(.Some(model.clone()), .Some(level.clone())) }
+
+/// "id=levels/default" of each model listed.
+priv fn listed(s: Sessions) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if s.models() is .Some(list) {
+        for x in list {
+            let levels: Vec<str> = Vec.new()
+            for e in x.efforts { levels.push(e.clone()) }
+            let default: str = match x.default_effort { .Some(e) => e.clone(), .None => "-".clone() }
+            out.push("${x.id}=${std.text.join(levels, ",")}/$default")
+        }
+    }
+    out
+}
+
+priv fn of_model(s: Sessions, id: str) -> str {
+    for x in listed(s) {
+        if x.starts_with("$id=") { return x.clone() }
+    }
+    "".clone()
+}
+
+/// "configId=value" of each set_config_option but the mode's.
+priv fn fk_set(t: FkSetup) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in t.fk.received("session/set_config_option") {
+        if x.get("params") is .Some(p) {
+            let config = p.str_at("configId") ?? "".clone()
+            if config != "mode" { out.push("$config=${p.str_at("value") ?? "".clone()}") }
+        }
+    }
+    out
+}
+
+priv fn fk_model_of(t: FkSetup, id: str) -> str {
+    let info = t.info(id)
+    "${info.model ?? "-".clone()} ${info.agent_effort ?? "-".clone()}"
+}
+
+priv fn fk_conv_of(t: FkSetup, id: str) -> str {
+    match t.fk.conv(id) { .Some(c) => "${c.model} ${c.level}", .None => "".clone() }
+}
+
+priv fn fk_from(all: Vec<str>, at: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for i in at..all.len() { out.push(all[i].clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn fk_send(t: FkSetup, id: str, text: str, switch: AgySwitch) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    t.s.input(id, fk_said(text), switch)
+}
+
+// Rust: antigravity::tests::the_models_are_learnt_from_the_sessions_of_agy_kept_and_listed_before_agy_runs_again
+test "the models are learnt from the sessions of agy, kept and listed before agy runs again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        assert s.s.models().is_none()
+        let id = s.launch()
+        let models = listed(s.s)
+        assert models.len() == 8
+        assert models[0] == "gemini-4-neon=low,medium,high,xhigh/high"
+        assert of_model(s.s, "claude-sonnet-5-5") == "claude-sonnet-5-5=low,medium,high,xhigh/-"
+        let all = s.s.models() ?? Vec.new()
+        assert all[7].name == "Claude Sonnet 5.5"
+
+        let r = fk_send(s, id, "切り替えて", m("claude-sonnet-5-5"))
+        assert r.ok && r.warning.is_none()
+        assert s.idle(id)
+        assert of_model(s.s, "claude-sonnet-5-5").starts_with("claude-sonnet-5-5=low,medium,high/")
+        assert fk_model_of(s, id) == "claude-sonnet-5-5 high"
+
+        assert s.until({ x => (gasho.fsx.read_text("${x.dir.path()}/antigravity-models.json") ?? "".clone()).contains("\"levels\":[\"low\",\"medium\",\"high\"]") })
+        assert s.until({ x => (gasho.fsx.read_text(x.file) ?? "".clone()).contains("claude-sonnet-5-5") })
+        let before = std.text.join(listed(s.s), ";")
+        s.start_again()
+        assert std.text.join(listed(s.s), ";") == before
+        assert fk_hibernated(s, id)
+        assert fk_model_of(s, id) == "claude-sonnet-5-5 high"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::switching_the_model_keeps_the_thinking_level_agy_gives_and_the_level_asked_for_goes_after_it
+test "switching the model keeps the level agy gives, and the level asked for goes after it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = fk_send(s, id, "最も高く", lv("xhigh"))
+        assert s.idle(id)
+        let _ = fk_send(s, id, "Sonnet で", m("claude-sonnet-5-5"))
+        assert s.idle(id)
+        assert std.text.join(fk_set(s), " ") == "thought_level=xhigh model=claude-sonnet-5-5"
+        assert fk_model_of(s, id) == "claude-sonnet-5-5 high"
+        let _ = fk_send(s, id, "Neon で低く", both("gemini-4-neon", "low"))
+        assert s.idle(id)
+        assert fk_from(fk_set(s), 2) == "model=gemini-4-neon thought_level=low"
+        let _ = s.s.input(id, fk_said("最大"), fk_effort("max"))
+        assert s.idle(id)
+        assert fk_conv_of(s, id) == "gemini-4-neon xhigh"
+        assert s.info(id).effort == .Some(.Xhigh)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_model_without_thinking_levels_takes_none_and_the_level_is_not_set_again_on_it
+test "a model without thinking levels takes none, and no level is set on it again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = fk_send(s, id, "低く", lv("low"))
+        assert s.idle(id)
+        let r = fk_send(s, id, "Orchestrator で", m("gemini-pro-orchestrator"))
+        assert r.ok && r.warning.is_none()
+        assert s.idle(id)
+        assert fk_model_of(s, id) == "gemini-pro-orchestrator -"
+        assert s.info(id).effort.is_none()
+        assert of_model(s.s, "gemini-pro-orchestrator") == "gemini-pro-orchestrator=/-"
+        let r = fk_send(s, id, "x", lv("low"))
+        assert r.error == .Some("この Effort は、このモデルでは選べません。".clone())
+        let r = s.s.input(id, fk_said("上げて"), fk_effort("high"))
+        assert r.warning == .Some("思考レベルを切り替えられませんでした：このモデルには、思考レベルがありません。".clone())
+        assert s.idle(id)
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        let before = fk_set(s).len()
+        let _ = s.send(id, "起きて")
+        assert s.until({ x => x.joined(id).ends_with("Assistant:応答：起きて（text）") })
+        assert s.idle(id)
+        assert fk_from(fk_set(s), before) == "model=gemini-pro-orchestrator"
+        assert s.info(id).agent_effort.is_none()
+
+        let _ = fk_send(s, id, "Hydrogen で", m("gemini-4-hydrogen"))
+        assert s.idle(id)
+        assert of_model(s.s, "gemini-4-hydrogen").ends_with("/medium")
+        assert s.info(id).agent_effort == .Some("medium".clone())
+
+        let _ = fk_send(s, id, "戻して", m("gemini-pro-orchestrator"))
+        assert s.idle(id)
+        assert s.until({ x => (gasho.fsx.read_text(x.file) ?? "".clone()).contains("\"model\":\"gemini-pro-orchestrator\"") })
+        assert s.until({ x => (gasho.fsx.read_text("${x.dir.path()}/antigravity-models.json") ?? "".clone()).contains("\"levels\":[]") })
+        s.start_again()
+        assert fk_model_of(s, id) == "gemini-pro-orchestrator -"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_model_agy_does_not_offer_or_a_level_the_model_has_not_is_refused_and_nothing_is_sent
+test "a model agy does not offer, or a level the model has not, is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let r = fk_send(s, id, "x", m("gpt-z"))
+        assert r.error == .Some("このモデルは、この working server の Antigravity にありません。".clone())
+        let r = fk_send(s, id, "x", lv("ultra"))
+        assert r.error == .Some("この Effort は、このモデルでは選べません。".clone())
+        assert fk_set(s).is_empty()
+        assert s.fk.count("session/prompt") == 0
+        assert s.s.waiting_inputs() == 0
+
+        let _ = fk_send(s, id, "Sonnet で", m("claude-sonnet-5-5"))
+        assert s.idle(id)
+        let before = fk_set(s).len()
+        let r = fk_send(s, id, "x", both("claude-sonnet-5-5", "xhigh"))
+        assert r.error == .Some("この Effort は、このモデルでは選べません。".clone())
+        let r = fk_send(s, id, "x", lv("xhigh"))
+        assert r.error == .Some("この Effort は、このモデルでは選べません。".clone())
+        let r = fk_send(s, id, "Neon で", both("gemini-4-neon", "xhigh"))
+        assert r.ok
+        assert s.idle(id)
+        assert fk_from(fk_set(s), before) == "model=gemini-4-neon thought_level=xhigh"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::while_agy_works_the_model_is_not_switched_and_the_input_goes_as_it_is
+test "while agy works the model is not switched, and the input goes as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = s.send(id, "長く書いて")
+        assert s.until({ x => fk_status(x, id) is .Busy })
+        let r = fk_send(s, id, "足して", m("claude-opus-5-5"))
+        assert r.ok
+        assert (r.warning ?? "".clone()).contains("作業中")
+        assert s.idle(id)
+        assert fk_set(s).is_empty()
+        assert fk_conv_of(s, id).starts_with("gemini-4-neon ")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::after_session_resume_and_session_load_the_model_is_set_again_before_the_thinking_level
+test "after session/resume and session/load the model is set again before the level" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        // Started on its defaults and never used: it comes back with session/load.
+        let request = StartRequest { cwd: s.cwd.clone(), defaults: .Some(gasho.proto.AgentDefault { model: .Some("claude-opus-5-5".clone()), effort: .Some("medium".clone()) }) }
+        let loaded = match s.s.start(request) {
+            .Ok(x) => { assert x.warning.is_none(); x.id.clone() }
+            .Err(e) => e.clone()
+        }
+        let resumed = s.launch()
+        let _ = fk_send(s, resumed, "切り替えて", both("claude-sonnet-5-5", "low"))
+        assert s.idle(resumed)
+        let before = fk_set(s).len()
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.s.wake(loaded)
+        assert s.until({ x => x.info(loaded).hibernation.is_none() })
+        let _ = s.send(resumed, "続けて")
+        assert s.until({ x => x.texts(resumed).len() == 4 })
+        assert s.fk.count("session/load") == 1
+        assert s.fk.count("session/resume") == 1
+        assert fk_set(s).len() == before + 4
+        assert fk_conv_of(s, loaded) == "claude-opus-5-5 medium"
+        assert fk_conv_of(s, resumed) == "claude-sonnet-5-5 low"
+        assert fk_model_of(s, loaded) == "claude-opus-5-5 medium"
+        assert fk_model_of(s, resumed) == "claude-sonnet-5-5 low"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_permission_without_a_choice_to_reject_once_cannot_be_denied
+test "a permission without a choice to reject once cannot be denied" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let ask = Ask.Permission { allow: .Some("allow".clone()), deny: .None, always: .None }
+        assert reply_of(ask, .Deny, .None) is .Err(_)
+    }
+}
+
+// Rust: antigravity::tests::only_one_other_at_the_end_makes_a_free_answer
+test "only one other at the end makes a free answer" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let params = gasho.json.parse("{\"mode\":\"form\",\"message\":\"?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"title\":\"A?\",\"oneOf\":[{\"const\":\"1\",\"title\":\"はい\"}]},\"a_other_other\":{\"type\":\"string\",\"title\":\"別の問い\"}}}}")?
+        let n = match question_of(params) {
+            .Some(a) => match a.info.questions { .Some(q) => q.len(), .None => 0 }
+            .None => 0
+        }
+        assert n == 2
+    }
+}
+
+// Rust: antigravity::tests::an_image_that_cannot_be_read_any_more_is_not_sent_and_the_conversation_says_why
+test "an image that cannot be read any more is not sent, and the conversation says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let input = fk_said("見て")
+        input.images.push(AgyImage { mime_type: "image/png".clone(), path: "/nonexistent/shot.png".clone(), data: "".clone() })
+        assert s.s.input(id, input, AgySwitch.none()).ok
+        assert s.until({ x => x.joined(id).contains("/nonexistent/shot.png") })
+        let said = false
+        for t in s.texts(id) {
+            if t.starts_with("System:") && t.contains("/nonexistent/shot.png") { said = true }
+        }
+        assert said
+        assert s.fk.count("session/prompt") == 0
+        assert s.s.waiting_inputs() == 0
+        assert s.info(id).status is .Idle
+        s.close()
+    }
+}
+
+priv linear struct FkSend {
+    s: Sessions
+    id: str
+    out: std.sync.Sink<bool>
+}
+
+priv fn fk_send_low(move job: FkSend) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let FkSend { s, id, out } = move job
+    let ok = false
+    provide { std.mem.Arena } {
+        ok = s.input(id, fk_said("下げて"), fk_effort("low")).ok
+    }
+    let _ = out.try_send(ok)
+    out.release()
+    s.release()
+}
+
+priv fn fk_spawn_send(move job: FkSend) -> std.sys.Thread<()> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, fk_send_low) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_send(move arg)
+        }
+    }
+}
+
+// Rust: antigravity::tests::an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_before_what_comes_after_it
+test "an input that switches the level is sent after the switch and before what comes after it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        s.fk.hold("session/set_config_option")
+        let ch = std.sync.Channel.unbounded<bool>()
+        let job = FkSend { s: s.s.share(), id: id.clone(), out: ch.sink() }
+        let thread = fk_spawn_send(move job)
+        assert s.until({ x => x.fk.count("session/set_config_option") == 2 })
+        assert s.s.waiting_inputs() == 1
+        let _ = s.send(id, "次")
+        fk_sleep(100)
+        assert s.fk.count("session/prompt") == 0
+        s.fk.release_held("session/set_config_option")
+        std.sys.Thread.join(move thread)
+        assert (try ch.recv()) is .Ok(true)
+        ch.close_drain({ move x => let _ = x })
+        assert s.until({ x => x.fk.count("session/prompt") == 2 })
+        assert s.fk.params("session/prompt", 0).contains("下げて")
+        assert s.fk.params("session/prompt", 1).contains("次")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hibernated is not ported here
+// (see status).

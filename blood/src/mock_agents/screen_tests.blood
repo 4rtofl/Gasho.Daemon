@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of screen.rs, and a gasho-daemon in place of the real one for the tests of the mocks.
+namespace gasho.mock
+
+/// A screenshot's answer, as gasho-daemon gives it.
+pub fn shot_answer() -> gasho.json.Value {
+    gasho.json.parse(r#"{ "content": [{ "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }, { "type": "text", "text": "モックの Senju（つながっている）の画面 1280x800 画素（画面 main）。" }], "isError": false }"#) catch { _ => gasho.json.Value.Null }
+}
+
+pub fn refused_answer(reason: str) -> gasho.json.Value {
+    gasho.senju.text_answer(reason, true)
+}
+
+priv linear struct Fake {
+    listener: std.os.Fd
+    answers: Vec<str>
+}
+
+/// Answers a request per connection until "__stop"; gives the requests it was sent.
+priv fn fake_serve_screen(move s: Fake) -> Vec<str> needs { std.sys.Net } {
+    let Fake { listener, answers } = move s
+    let calls: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let c = match try std.sys.Net.accept(listener) { .Ok(c) => c, .Err(_) => { break } }
+        let rx = std.bytes.Bytes.new()
+        loop {
+            match try std.sys.Net.recv_upto(c, mut rx, 65536) {
+                .Ok(n) => if n == 0 { break },
+                .Err(_) => break,
+            }
+            let view = rx.view_of()
+            if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+        }
+        let line = std.text.from_utf8_lossy(rx.view_of()).trim().clone()
+        if line == "__stop" {
+            std.sys.Net.close_quiet(move c)
+            break
+        }
+        calls.push(line.clone())
+        let result: str = if at < answers.len() { answers[at].clone() } else { "null".clone() }
+        at += 1
+        let reply = "{\"ok\":true,\"result\":$result}\n"
+        let _ = try std.sys.Net.send(c, std.bytes.of_str(reply))
+        std.sys.Net.close_quiet(move c)
+    }
+    std.sys.Net.close_quiet(move listener)
+    calls
+}
+
+pub linear struct FakeDaemon {
+    pub dir: std.test.TempDir
+    pub env: ScreenEnv
+    thread: std.sys.Thread<Vec<str>>
+}
+
+/// A gasho-daemon that answers so, once each.
+pub fn fake_daemon(answers: Vec<gasho.json.Value>) -> FakeDaemon needs { std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.new_in("/tmp", "gs-")?
+    let socket = "${dir.path()}/c.sock"
+    let listener = match try std.sys.Unix.listen(socket, 16) {
+        .Ok(l) => move l
+        .Err(e) => {
+            dir.close_quiet()
+            fail e
+        }
+    }
+    let texts: Vec<str> = []
+    for a in answers { texts.push(gasho.json.write(a)) }
+    let env = ScreenEnv { key: "key-1".clone(), socket: socket.clone(), screen: true, orchestration: true }
+    match std.sys.Thread.spawn(Fake { listener: listener, answers: move texts }, std.sys.Thread.Options {}, fake_serve_screen) {
+        .Ok(th) => FakeDaemon { dir: move dir, env: env, thread: move th }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Fake { listener, answers: _ } = move arg
+            std.sys.Net.close_quiet(move listener)
+            dir.close_quiet()
+            fail error
+        }
+    }
+}
+
+/// Stops it; what it was asked, in order.
+pub fn FakeDaemon.asked(move d: FakeDaemon) -> Vec<gasho.json.Value> needs { std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Fs } {
+    let FakeDaemon { dir, env, thread } = move d
+    let out: Vec<gasho.json.Value> = []
+    match try std.sys.Unix.connect(env.socket) {
+        .Ok(c) => {
+            let _ = try std.sys.Net.send(c, std.bytes.of_str("__stop\n"))
+            for line in std.sys.Thread.join(move thread) {
+                out.push(gasho.json.parse(line) catch { _ => gasho.json.Value.Null })
+            }
+            std.sys.Net.close_quiet(move c)
+        }
+        .Err(_) => {
+            let _ = std.sys.Thread.join(move thread)
+        }
+    }
+    dir.close_quiet()
+    out
+}
+
+priv fn server_of(screen: bool) -> gasho.session_args.GashoMcp {
+    let tools = gasho.mcp.Tools { visuals: true, steps: true, screen: screen, table: true, g2rusl: true, orchestration: false }
+    let m = gasho.session_args.GashoMcp { program: "/g/gasho-daemon".clone(), tools: tools }
+    m.with_screen("key-1", "/s/control.sock")
+}
+
+priv fn screen_env() -> ScreenEnv {
+    ScreenEnv { key: "key-1".clone(), socket: "/s/control.sock".clone(), screen: true, orchestration: false }
+}
+
+priv fn same_env(a: Option<ScreenEnv>, b: Option<ScreenEnv>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x.key == y.key && x.socket == y.socket && x.screen == y.screen && x.orchestration == y.orchestration
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+priv fn object_of(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn acp_session(server: gasho.json.Value) -> gasho.json.Value {
+    let list: Vec<gasho.json.Value> = [server.clone()]
+    let v = object_of("{\"cwd\":\"/w\"}")
+    v.set("mcpServers", gasho.json.Value.Arr(move list))
+    v
+}
+
+// Rust: mock_agents::screen::tests::the_key_and_the_socket_are_read_where_gasho_daemon_gives_them_to_each_agent
+test "the key and the socket are read where gasho-daemon gives them to each agent" {
+    let with = server_of(true)
+    assert same_env(of_claude_args(with.claude_args()), .Some(screen_env()))
+    let split = with.claude_args()
+    let config: Option<str> = match try split[0].strip_prefix("--mcp-config=") { .Ok(c) => .Some(c.clone()), .Err(_) => .None }
+    let rest: Vec<str> = ["--mcp-config".clone()]
+    match config {
+        .Some(c) => rest.push(c.clone())
+        .None => assert false
+    }
+    for i in 1..split.len() { rest.push(split[i].clone()) }
+    assert same_env(of_claude_args(rest), .Some(screen_env()))
+    let thread = object_of("{\"cwd\":\"/w\"}")
+    with.add_to_codex(mut thread)
+    assert same_env(of_codex(thread), .Some(screen_env()))
+    assert same_env(of_acp(acp_session(with.acp())), .Some(screen_env()))
+
+    let without = server_of(false)
+    assert of_claude_args(without.claude_args()).is_none()
+    let thread = object_of("{\"cwd\":\"/w\"}")
+    without.add_to_codex(mut thread)
+    assert of_codex(thread).is_none()
+    assert of_acp(acp_session(without.acp())).is_none()
+    assert of_acp(object_of("{\"mcpServers\":[]}")).is_none()
+    let other: Vec<str> = ["--model".clone(), "opus".clone()]
+    assert of_claude_args(other).is_none()
+}
+
+// Rust: mock_agents::screen::tests::a_call_goes_over_the_control_socket_with_the_key_and_its_answer_is_kept_as_the_agents_keep_it
+test "a call goes over the control socket with the key and its answer is kept" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let answers: Vec<gasho.json.Value> = [shot_answer(), refused_answer("断りました")]
+        let d = fake_daemon(answers)?
+        let input = object_of("{\"device\":\"モックの Senju（つながっている）\"}")
+        let called = call_tool(.Some(d.env.clone()), "screen_screenshot", input)
+        match called {
+            .Some(c) => {
+                assert !c.error() && c.has_image()
+                assert c.shown().starts_with("[画像] モックの Senju")
+                let first: gasho.json.Value = match c.claude_content() {
+                    .Arr(a) => a[0].clone()
+                    _ => gasho.json.Value.Null
+                }
+                assert gasho.json.write(first) == gasho.json.write(object_of("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}}"))
+                assert gasho.json.write(c.mcp_content()) == gasho.json.write(shot_answer().get("content") ?? gasho.json.Value.Null)
+            }
+            .None => assert false
+        }
+        let point = object_of("{\"x\":1,\"y\":2}")
+        match call_tool(.Some(d.env.clone()), "screen_click", point) {
+            .Some(c) => assert c.error() && c.text() == "断りました" && !c.has_image()
+            .None => assert false
+        }
+        // Not given the tools: there is no call.
+        assert call_tool(.None, "screen_screenshot", input).is_none()
+        let asked = d.asked()
+        let want = gasho.json.object_new()
+        want.set_str("op", "screen.call")
+        want.set_str("key", "key-1")
+        want.set_str("tool", "screen_screenshot")
+        want.set("arguments", input.clone())
+        assert asked.len() == 2
+        for key in ["op".clone(), "key".clone(), "tool".clone(), "arguments".clone()] {
+            assert gasho.json.write(asked[0].get(key) ?? gasho.json.Value.Null) == gasho.json.write(want.get(key) ?? gasho.json.Value.Null)
+        }
+    }
+}
+
+// Rust: mock_agents::screen::tests::a_step_names_a_screen_tool_with_an_input_its_command_reads
+test "a step names a screen tool with an input its command reads" {
+    assert screen_check("screen_screenshot", object_of("{}")) is .Ok(_)
+    assert screen_check("screen_devices", object_of("{}")) is .Ok(_)
+    assert screen_check("screen_wait", object_of("{\"seconds\":1}")) is .Ok(_)
+    assert screen_check("screen_click", object_of("{\"device\":\"d\",\"x\":1,\"y\":2}")) is .Ok(_)
+    assert screen_check("screen_click", object_of("{\"x\":1}")) is .Err(_)
+    assert screen_check("screen_type_text", object_of("{\"text\":1}")) is .Err(_)
+    assert screen_check("screen_nope", object_of("{}")) is .Err(_)
+    assert screen_check("set_steps", object_of("{}")) is .Err(_)
+    assert screen_check("screen_screenshot", object_of("[]")) is .Err(_)
+}
+
+// Rust: mock_agents::screen::tests::a_session_without_the_tools_says_why_there_are_no_mock_senjus
+test "a session without the tools says why there are no mock Senjus" {
+    provide { std.sys.SystemFs } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        assert no_tools_text("screen_devices", .Some(dir.path().clone())).contains("チャネルを Beta")
+        assert no_tools_text("screen_devices", .None).contains("チャネルを Beta")
+        std.sys.Fs.write("${dir.path()}/$MISSING_FILE", std.bytes.of_str("gasho-hub が見つからない"))?
+        assert no_tools_text("screen_devices", .Some(dir.path().clone())).starts_with("仮の Senju がありません（gasho-hub が見つからない）。")
+    }
+}

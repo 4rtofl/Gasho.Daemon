@@ -44,11 +44,6 @@ pub fn codex_acp_version_of(output: str) -> Option<str> {
     gasho.antigravity.agy_version_of(output)
 }
 
-// unported: the sessions of codex-acp (AgySessions of antigravity.rs with this flavor: the next work).
-pub fn sessions_unported() -> Result<(), str> {
-    .Err("unported: codex-acp sessions (AgySessions)".clone())
-}
-
 priv fn str_at(v: gasho.json.Value, key: str) -> Option<str> {
     match v.str_at(key) {
         .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }

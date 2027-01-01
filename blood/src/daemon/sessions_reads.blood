@@ -81,8 +81,15 @@ priv fn answer_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .Some("session not found".clone()), .None)
         return
     }
-    // unported: the older page that a mock made fail (mock_agents.rs).
-    if before.is_some() && d.cfg.mock_home.is_some() { note_unported(mut d, "take_older_page_error of the mock agents") }
+    // With the mock agents on only: an older page that a mock made fail (mock_agents/mock.blood).
+    if before.is_some() {
+        if d.cfg.mock_home is .Some(home) {
+            if gasho.mock.take_older_page_error(home, session_id) is .Some(e) {
+                page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .Some(e.clone()), .None)
+                return
+            }
+        }
+    }
     let i = match conv_index(d, session_id) {
         .Some(i) => i
         .None => {
@@ -182,22 +189,25 @@ pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
     }
-    // Codex's are asked of its handle, which a flow waits on.
-    if d.codex.info is .Some(i) {
-        if i.status == .Available {
-            spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.History { request_id: request_id.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }))
-            return
-        }
+    // Codex's are asked of its handle, and those of the agents over ACP of theirs, which a flow waits on.
+    let codex = match d.codex.info { .Some(i) => i.status == .Available, .None => false }
+    if codex || gasho.daemon.antigravity.available(d.antigravity) {
+        spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.History { request_id: request_id.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }))
+        return
     }
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
 
+/// Claude Code's conversations are read: those of the other agents are added to them.
 pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
-    note_unported(mut d, "the past conversations of Antigravity (antigravity_history)")
     let none: Vec<gasho.proto.PastConversation> = []
+    history_listed(mut d, request_id, move conversations, move none)
+}
+
+pub fn history_listed(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>, move more: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
     let result = ok_result()
-    result.history = .Some(gasho.sessions.history.merged(move conversations, none, gasho.sessions.history.HISTORY_LIMIT))
+    result.history = .Some(gasho.sessions.history.merged(move conversations, more, gasho.sessions.history.HISTORY_LIMIT))
     command_result(mut d, request_id, move result)
 }
 
@@ -560,8 +570,6 @@ priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> 
 
 /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
 pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
-    // unported: the sessions of Antigravity, Qwen Code and codex-acp.
-    note_unported(mut d, "the other agents in session.list")
     let copy = d.sessions.tracked.clone()
     // What the files say now is what the sessions wait on now.
     for i in 0..copy.len() {
@@ -619,30 +627,45 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }
-    for k in 0..d.codex.infos.len() {
-        let s = d.codex.infos[k].clone()
+    list_acp(mut d, mut out)
+    out
+}
+
+priv fn folder_name(path: str) -> str {
+    let name = ""
+    let parts = path.clone()
+    for part in parts.split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    name
+}
+
+/// The sessions of Codex and the agents over ACP in `session.list`.
+priv fn list_acp(mut d: gasho.daemon.Daemon, mut out: Vec<gasho.json.Value>) needs { std.sys.Fs } {
+    let all: Vec<gasho.proto.SessionInfo> = d.codex.infos.clone()
+    for s in d.antigravity.agy { all.push(s.clone()) }
+    for s in d.antigravity.qwen { all.push(s.clone()) }
+    for s in d.antigravity.codex { all.push(s.clone()) }
+    for s in all {
         let id = s.session_id.clone()
+        let name: str = match s.name { .Some(n) => n.clone(), .None => folder_name(s.cwd) }
         let o = gasho.json.object_new()
         o.set("sessionId", gasho.json.text(id))
-        let name: str = match s.name {
-            .Some(n) => n.clone()
-            .None => {
-                let parts = s.cwd.split("/")
-                parts[parts.len() - 1].clone()
-            }
-        }
         o.set("name", gasho.json.text(name))
         o.set("cwd", gasho.json.text(s.cwd))
-        o.set("agent", gasho.json.text("codex"))
+        let agent = match s.agent { .Some(a) => match a { .Antigravity => "antigravity", .Qwen => "qwen", _ => "codex" }, .None => "codex" }
+        o.set("agent", gasho.json.text(agent))
         o.set("status", gasho.proto.SessionStatus.write(s.status))
         if s.pending_inputs is .Some(p) { o.set("pendingInputs", gasho.json.num(p)) }
         if !gasho.fsx.exists(s.cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
         if s.launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
         if s.profile is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
         if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
-        let requests = match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        let requests: Vec<gasho.proto.PermissionRequestInfo> = match d.antigravity.asked.lookup(id) {
+            .Some(r) => r.clone()
+            .None => match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        }
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }
-    out
 }

@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A command run with its input on its standard input, whose output comes a piece at a time (claude.rs, run_command),
+// and the lines appended to a file.
+namespace gasho.mock
+
+/// A command running: `pid`, the end it writes its output to, what it wrote, and by when (ms, gasho.time.now_ms) it is
+/// to have ended.
+pub struct Child {
+    pub pid: i32
+    pub out: i32
+    pub said: std.bytes.Bytes
+    pub deadline: i64
+}
+
+/// Starts `/bin/sh -c command` with `input` on its standard input; what it writes on standard error is dropped.
+pub fn start_command(command: str, input: str, timeout_ms: u64) -> Option<Child> needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let env = gasho.c.environment()
+    let args: Vec<str> = ["/bin/sh".clone(), "-c".clone(), command.clone()]
+    let spec = gasho.tn.Spec { cwd: gasho.util.current_dir(), failed: "".clone(), paths: ["/bin/sh".clone()], args: move args, env: move env }
+    let bytes = match try spec.encode() { .Ok(b) => b, .Err(_) => { return .None } }
+    let input_pipe = gasho.c.C.pipe()
+    if input_pipe < 0 { return .None }
+    let output_pipe = gasho.c.C.pipe()
+    let in_read = (input_pipe & 0xffffffff).to_i32()
+    let in_write = (input_pipe >> 32).to_i32()
+    if output_pipe < 0 {
+        gasho.c.C.fd_close(in_read)
+        gasho.c.C.fd_close(in_write)
+        return .None
+    }
+    let out_read = (output_pipe & 0xffffffff).to_i32()
+    let out_write = (output_pipe >> 32).to_i32()
+    let pid = gasho.c.C.spawn(bytes, in_read, out_write, -1i32, 0u8)
+    gasho.c.C.fd_close(in_read)
+    gasho.c.C.fd_close(out_write)
+    if pid < 0 {
+        gasho.c.C.fd_close(in_write)
+        gasho.c.C.fd_close(out_read)
+        return .None
+    }
+    write_all_fd(in_write, std.bytes.of_str(input))
+    gasho.c.C.fd_close(in_write)
+    .Some(Child { pid: pid.to_i32(), out: out_read, said: std.bytes.Bytes.new(), deadline: gasho.time.now_ms() + timeout_ms.to_i64() })
+}
+
+/// Writes all of `data` to the descriptor `fd` (what cannot be written is dropped).
+pub fn write_all_fd(fd: i32, data: [u8]) needs { gasho.c.C } {
+    let sent: u64 = 0
+    while sent < data.len() {
+        let n = gasho.c.C.write_fd(fd, data[sent..data.len()])
+        if n <= 0 { return }
+        sent += n.to_u64()
+    }
+}
+
+/// How a command ended: None while it runs; Some(None) when it failed or took too long, else what it printed.
+pub fn pump_command(mut c: Child, readable: bool) -> Option<Option<str>> needs { std.sys.Clock, gasho.c.C } {
+    if readable {
+        let buf: Vec<u8> = []
+        for _ in 0..4096u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read(c.out, mut buf)
+        if n > 0 {
+            for i in 0..n.to_u64() { c.said.push_byte(buf[i]) }
+        } else {
+            gasho.c.C.fd_close(c.out)
+            let status = gasho.c.C.waitpid(c.pid, 1u8)
+            if status != 0 { return .Some(.None) }
+            return .Some(.Some(std.text.from_utf8_lossy(c.said.view_of())))
+        }
+    }
+    if gasho.time.now_ms() >= c.deadline {
+        kill_command(c)
+        return .Some(.None)
+    }
+    .None
+}
+
+/// Stops a command that runs on.
+pub fn kill_command(c: Child) needs { gasho.c.C } {
+    let _ = gasho.c.C.kill(c.pid, 9)
+    gasho.c.C.fd_close(c.out)
+    let _ = gasho.c.C.waitpid(c.pid, 1u8)
+}
+
+/// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
+/// than `timeout_ms`.
+pub fn run_command(command: str, input: str, timeout_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let c: Child = match start_command(command, input, timeout_ms) { .Some(c) => move c, .None => { return .None } }
+    while true {
+        let fds: Vec<i32> = [c.out]
+        let events: Vec<i32> = [1]
+        let n = gasho.c.C.poll(fds, mut events, 100)
+        match pump_command(mut c, n > 0) {
+            .Some(r) => { return r.clone() }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Appends `line` and a newline to `file`, making the file.
+pub fn append_line(file: str, line: str) needs { gasho.c.C } {
+    let fd = gasho.c.C.open_write(std.bytes.of_str(file), 1u8, 0o644u32)
+    if fd < 0 { return }
+    let text = "$line\n"
+    write_all_fd(fd.to_i32(), std.bytes.of_str(text))
+    gasho.c.C.fd_close(fd.to_i32())
+}

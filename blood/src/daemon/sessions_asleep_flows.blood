@@ -15,12 +15,16 @@ pub enum AsleepFlow {
     Resume { id: str, account: Option<str>, open: bool, to: ReplyTo }
     /// session.history of a folder while Codex is available: Claude Code's conversations and Codex's.
     History { request_id: str, folder: str, subfolders: bool, open: Set<str> }
+    /// A thread of Codex opened again that the agents over ACP left to the app-server.
+    CodexResume { id: str, account: Option<str>, to: ReplyTo }
+    /// A session of Codex interrupted or removed as its work is handed on.
+    CodexHanded { id: str, remove: bool }
     Switch { id: str, had: Option<str>, account: str, to: ReplyTo }
     Interrupt { id: str, to: ReplyTo }
     StopTasks { id: str, task_id: Option<str>, to: ReplyTo }
 }
 
-pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move flow {
         .HibernateIdle { after_ms } => hibernate_idle(c, after_ms)
         .Wake { id, run } => { let _ = run_wake(c, id, run) }
@@ -46,9 +50,17 @@ pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys
             let claude = gasho.sessions.history.past_conversations(c.claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
             let told = codex_call(.History { folder: folder.clone(), subfolders: subfolders })
             let codex: Vec<gasho.proto.PastConversation> = match told.history { .Some(h) => h.clone(), .None => [] }
-            let result = ok_result()
-            result.history = .Some(gasho.sessions.history.merged(move claude, codex, gasho.sessions.history.HISTORY_LIMIT))
-            done(Ask.Reply { to: .Hub(request_id.clone()), result: move result })
+            let merged = gasho.sessions.history.merged(move claude, codex, gasho.sessions.history.HISTORY_LIMIT)
+            // The agents over ACP add theirs.
+            asleep_done(.HistoryMore { request_id: request_id.clone(), conversations: move merged, folder: folder.clone(), subfolders: subfolders })
+        }
+        .CodexResume { id, account, to } => {
+            let result = codex_call(.Resume { thread_id: id.clone(), account: move account })
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .CodexHanded { id, remove } => {
+            let result = if remove { codex_call(.Remove(id.clone())) } else { codex_call(.Interrupt(id.clone())) }
+            done(Ask.Reply { to: .HandedOn(id.clone()), result: move result })
         }
         .Switch { id, had, account, to } => {
             let result = switch_flow(c, id, move had, account)
@@ -147,7 +159,7 @@ pub fn hibernate_idle(c: Ctx, after_ms: i64) needs { Main, Tty, std.sys.Fs, std.
     for id in ids {
         if ready_to_hibernate(c, id, after_ms) is .Some(mode) { hibernate(c, id, mode, .Plain) }
     }
-    // unported: hibernate_idle of codex, antigravity, qwen and codex_acp (no session of theirs is kept yet).
+    // The other agents' sessions are let go by their parts (antigravity.intercept).
     asleep_done(.SweepDone)
 }
 
@@ -592,7 +604,7 @@ priv fn copy_opt(v: Option<str>) -> Option<str> { match v { .Some(x) => .Some(x.
 
 /// session.switchAccount once nothing refuses it (see switch_checked): hibernated, and brought back with `account`, or
 /// with the account it had if it cannot.
-pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match asleep_ask(.AccountRow(account.clone())) {
         .Asleep(.Row(o, row)) => if !gasho.accounts.logged_in(o, .Claude, row) { return failed(NOT_LOGGED_IN) }
         _ => {}

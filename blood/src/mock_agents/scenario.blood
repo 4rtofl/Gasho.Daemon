@@ -1,0 +1,1533 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The scenarios the mock agents follow (mock_agents.blood), the same for Claude Code, Codex and Antigravity: what they
+// answer a message with, and the sample conversation that is put back at each start of the daemon. No AI is asked
+// (scenario.rs).
+//
+// A scenario is a file of daemon/src/mock_agents/scenarios/ (docs/mock-agents.md), embedded by gen-mock.sh: its id,
+// name and description, the agents that offer it, the words that choose it, and its steps. "/" offers it as
+// /mock:<id>, and a message that names it there runs it; else the words of the message choose one, and the fallback
+// answers the rest. What is written here is only the kinds of the steps (Step) and what they read from a file; each
+// mock shows them as its agent does (claude.blood, codex.blood, agy.blood).
+namespace gasho.mock
+
+/// Why something is not as it is to be.
+pub struct Wrong {
+    pub message: str
+}
+
+/// What "/" lists a scenario as: this and its id.
+pub const PREFIX: str = "mock:"
+
+/// What the agent says when the command it asked for is refused.
+pub const DECLINED_TEXT: str = "わかりました。コマンドは実行しませんでした。"
+
+/// What the agent says when its question is not answered (refused, or answered with nothing), and when its plan is
+/// refused with a message: the turn ends there.
+pub const UNANSWERED_TEXT: str = "わかりました。答えをいただけなかったので、ここで止めます。"
+pub const PLAN_REFUSED_TEXT: str = "わかりました。計画は進めずに、ここで止めます。"
+
+/// What the agent says once work it left in the background has ended (Claude Code is told so, and answers).
+pub fn ended_text(title: str) -> str {
+    "バックグラウンドの「$title」が終わりました。"
+}
+
+// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the scenarios
+// of the agent, a line each. A text after a question also has ANSWER replaced, as the mock runs, with what was
+// answered, and one after a call of an orchestration tool SUBTASKS, with how the subtasks go.
+const QUOTED: str = "{quoted}"
+const WORDS: str = "{words}"
+pub const ANSWER: str = "{answer}"
+
+/// What a text has replaced, as the mock runs, with what is switched on in the session (Switches).
+pub const SWITCHES: str = "{switches}"
+
+/// What a text after a step "card" has replaced, as the file is read, with the line that places the card before it.
+const CARD: str = "{card}"
+
+/// One thing the agent does in a turn.
+pub enum Step {
+    /// A text, written a piece at a time.
+    Text(str)
+    /// A command, run (as the mock says) without asking, or once it is allowed.
+    Command { command: str, output: str, ask: bool }
+    /// A tool of Gasho's MCP server (tool_answer), called with `input`, which answers `output`. A step "card" is one of
+    /// g2_check, given a file of scenarios/ (`<name>.g2`).
+    Tool { name: str, input: gasho.json.Value, output: str }
+    /// `gasho-daemon session wait --for … --then …` (wait_command), run as the agent of a session Gasho started runs
+    /// it: the turn is to go on later by itself (daemon/awaiting.blood).
+    Wait { waits_for: str, then: str }
+    /// `gasho-daemon automation edit <id> …` with these arguments, FOLDER in them replaced with the sample folder, run
+    /// as Claude Code runs it in a Reaction's conversation (only Claude Code's scenarios).
+    Automation(Vec<str>)
+    /// A question with options, waited on: the texts after it have ANSWER replaced with the answer (answered). Not
+    /// answered, the turn ends (UNANSWERED_TEXT).
+    Question(Question)
+    /// A plan to approve (Claude Code's ExitPlanMode; only Claude Code's scenarios): approved, the turn goes on;
+    /// refused, it stops.
+    Plan(str)
+    /// IMAGE written at this path of the session's folder (write_image), before a text shows it. Not shown.
+    Image(str)
+    /// Sample files of samples/, sent to the person (Claude Code's SendUserFile; only Claude Code's scenarios). The mock
+    /// puts them in its folder first.
+    SendFile { files: Vec<str>, caption: Option<str> }
+    /// A command started in the background, which runs on after the turn and then ends with `output` (ended_text).
+    Background(Background)
+    /// A subagent (Claude Code's Agent; only Claude Code's scenarios), whose own conversation is written aside: it is
+    /// given `prompt` and answers `result`. In the background, it runs on after the turn, as a command does.
+    Subagent(Subagent)
+    /// A tool of Gasho's MCP server that gasho-daemon answers, called with `input` by what gasho-daemon gave the session
+    /// for it (screen.blood): a screen tool, or an orchestration tool. Its answer is shown as the tool's. A session not
+    /// given the tool says so, and the turn ends; so does a call refused, unless `may_refuse`, which goes on.
+    Call { tool: str, input: gasho.json.Value, may_refuse: bool }
+    /// The session's next read of an older page of its conversation (transcript.get with before) fails with this
+    /// message, once (only Claude Code's scenarios). Not shown.
+    OlderPageError(str)
+    /// The agent puts the session in Plan, or leaves it, by itself.
+    PlanMode(bool)
+    /// The usage limit of the model is marked as nearly used up, or the turn stops at it as the agent's do, unless
+    /// another's is used up already (limits.blood).
+    Limit(Limit)
+    /// The turn fails with this message.
+    Fail(str)
+}
+
+pub struct Background {
+    pub command: str
+    pub output: str
+    pub description: Option<str>
+}
+
+/// What the list of the work in the background calls it.
+pub fn Background.title(b: Background) -> str {
+    match b.description { .Some(d) => d.clone(), .None => b.command.clone() }
+}
+
+pub struct Subagent {
+    pub description: str
+    /// What kind of subagent it is (Agent's subagent_type).
+    pub kind: str
+    pub prompt: str
+    pub result: str
+    pub background: bool
+}
+
+/// The kind of a subagent a step does not name.
+pub const SUBAGENT_KIND: str = "general-purpose"
+
+/// A question that a step asks, with its options, one of which is picked (or something else written).
+pub struct Question {
+    /// A short heading: Claude Code's dialog and Gasho's card show it above the question.
+    pub header: str
+    pub question: str
+    pub options: Vec<Choice>
+}
+
+pub struct Choice {
+    pub label: str
+    pub description: str
+}
+
+// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
+priv fn kinds() -> Vec<str> {
+    ["text".clone(), "text_file".clone(), "command".clone(), "tool".clone(), "card".clone(), "screen".clone(), "orchestration".clone(), "wait".clone(), "automation".clone(), "question".clone(), "plan".clone(), "send_file".clone(), "background".clone(), "subagent".clone(), "image".clone(), "older_page_error".clone(), "plan_mode".clone(), "limit".clone(), "fail".clone()]
+}
+
+priv fn kind_keys(kind: str) -> Vec<str> {
+    match kind {
+        "command" => ["output".clone(), "ask".clone()]
+        "tool" => ["input".clone()]
+        "card" => ["refused".clone()]
+        "screen" => ["input".clone(), "may_refuse".clone()]
+        "orchestration" => ["input".clone()]
+        "wait" => ["then".clone()]
+        "question" => ["header".clone(), "options".clone()]
+        "send_file" => ["caption".clone()]
+        "background" => ["output".clone(), "description".clone()]
+        "subagent" => ["type".clone(), "prompt".clone(), "result".clone(), "in_background".clone()]
+        _ => []
+    }
+}
+
+/// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
+priv fn claude_only(kind: str) -> bool {
+    kind == "plan" || kind == "send_file" || kind == "subagent" || kind == "automation" || kind == "older_page_error"
+}
+
+/// How many options a question has: as Claude Code's AskUserQuestion takes them.
+const OPTIONS_MIN: u64 = 2
+const OPTIONS_MAX: u64 = 4
+
+/// What a step Automation's arguments have replaced with the sample folder.
+pub const FOLDER: str = "{folder}"
+
+/// What the mock says for a step Automation out of a Reaction's conversation, ending the turn.
+pub const NOT_A_REACTION: str = "この会話は Reaction の会話ではないので、Reaction を決められません。Reactions の画面の「新しい Reaction」から作った会話で頼んでください。"
+
+/// The arguments of `gasho-daemon automation` for a step Automation of the Reaction `id`.
+pub fn automation_args(id: str, args: Vec<str>, folder: str) -> Vec<str> {
+    let all: Vec<str> = ["edit".clone(), id.clone()]
+    for a in args { all.push(a.replace(FOLDER, folder)) }
+    all
+}
+
+// shlex::try_join of the words (a text of a file has no NUL).
+priv fn shell_join(words: Vec<str>) -> str {
+    let out = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push(" ") }
+        out.push(shlex_quote(words[i]))
+    }
+    out
+}
+
+/// The command of a step Automation, as Claude Code writes it: `gasho-daemon automation` with `args`
+/// (automation_args).
+pub fn automation_command_line(args: Vec<str>) -> str {
+    let words: Vec<str> = ["gasho-daemon".clone(), "automation".clone()]
+    for a in args { words.push(a.clone()) }
+    shell_join(words)
+}
+
+/// The command of a step Wait, as an agent writes it.
+pub fn wait_command(waits_for: str, then: str) -> str {
+    shell_join(["gasho-daemon".clone(), "session".clone(), "wait".clone(), "--for".clone(), waits_for.clone(), "--then".clone(), then.clone()])
+}
+
+/// What `gasho-daemon session wait` prints for the session `session_id` (control.rs).
+pub fn wait_output(session_id: str, waits_for: str, then: str) -> str {
+    let o = gasho.json.object_new()
+    o.set_str("sessionId", session_id)
+    o.set_str("for", waits_for)
+    o.set_str("then", then)
+    gasho.json.write_pretty(o)
+}
+
+/// A text after a question, with what was answered to it.
+pub fn answered(text: str, answer: Option<str>) -> str {
+    match answer {
+        .Some(a) => text.replace(ANSWER, a)
+        .None => text.clone()
+    }
+}
+
+/// What is switched on in a session of a mock, by the inputs or by itself.
+pub struct Switches {
+    pub plan: bool = false
+    /// None in an agent without Fast.
+    pub fast: Option<bool> = .None
+    /// The goal it was given last.
+    pub goal: Option<str> = .None
+    /// It was given the orchestration tools.
+    pub orchestration: bool = false
+}
+
+priv fn on_off(b: bool) -> str {
+    if b { "オン".clone() } else { "オフ".clone() }
+}
+
+/// A text of a scenario, with SWITCHES replaced with these, a line each.
+pub fn Switches.told(s: Switches, text: str) -> str {
+    let lines: Vec<str> = ["- Plan：${on_off(s.plan)}"]
+    if s.fast is .Some(f) { lines.push("- Fast：${on_off(f)}") }
+    let goal = match s.goal { .Some(g) => g.clone(), .None => "なし".clone() }
+    lines.push("- ゴール：$goal")
+    let tools = if s.orchestration { "あり" } else { "なし" }
+    lines.push("- オーケストレーションの道具：$tools")
+    text.replace(SWITCHES, std.text.join(lines, "\n"))
+}
+
+/// The goal that `prompt` gives by the command /goal, as Claude Code, Antigravity and Qwen Code take it.
+pub fn goal_of(prompt: str) -> Option<str> {
+    let rest: str = match try { prompt.strip_prefix("/goal ")? } { .Ok(r) => r.clone(), .Err(_) => { return .None } }
+    let goal = std.text.trim(rest)
+    if goal.is_empty() { .None } else { .Some(goal) }
+}
+
+/// The bytes of the PNG that a step Image writes: bars of four colours in a checked frame, 192 × 120.
+pub fn image_bytes() -> Vec<u8> {
+    decoded(image_encoded())
+}
+
+priv fn decoded(text: str) -> Vec<u8> {
+    let b: Vec<u8> = try { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? } catch { _ => Vec.new() }
+    b
+}
+
+/// The text of the file `name` of scenarios/.
+pub fn scenario_text(name: str) -> Option<str> {
+    let encoded: str = match scenario_encoded(name) { .Some(e) => e.clone(), .None => { return .None } }
+    .Some(std.text.from_utf8_lossy(decoded(encoded)))
+}
+
+/// The bytes of the sample file `name`.
+pub fn sample(name: str) -> Option<Vec<u8>> {
+    match sample_encoded(name) {
+        .Some(e) => .Some(decoded(e))
+        .None => .None
+    }
+}
+
+/// A file of scenarios/: its name and text.
+pub struct File {
+    pub name: str
+    pub text: str
+}
+
+/// The files of scenarios/, in the order of their names.
+pub fn files() -> Vec<File> {
+    let out: Vec<File> = []
+    for name in scenario_names() {
+        out.push(File { name: name.clone(), text: scenario_text(name) ?? "".clone() })
+    }
+    out
+}
+
+/// Writes the image at `rel` in the session's folder `cwd`, making the folders it needs. A mock writes it and goes on
+/// even if it cannot: the screen then shows the image as a link.
+pub fn write_image(cwd: str, rel: str) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !cwd.starts_with("/") { return .Err("the session's folder is not known: \"$cwd\"") }
+    let file = gasho.util.join(cwd, rel)
+    let dir = gasho.util.parent(file)
+    if try { gasho.fsx.make_dirs(dir, 0o777)? } is .Err(e) { return .Err("$dir: $e") }
+    if try { std.sys.Fs.write(file, image_bytes())? } is .Err(e) { return .Err("$file: $e") }
+    .Ok(())
+}
+
+/// The tools of Gasho's MCP server that a step can call, and what the server answers to their input, or why it
+/// refuses it.
+priv fn tool_answer(name: str, input: gasho.json.Value) -> Result<str, str> {
+    if name != gasho.mcp.SET_STEPS { return .Err("Gasho の MCP に $name という道具はありません") }
+    match try { gasho.sessions.steps.check(input)? } {
+        .Ok(_) => {
+            let (text, _) = gasho.sessions.steps.answer(input)
+            .Ok(text.clone())
+        }
+        .Err(e) => .Err(std.text.join(e.reasons.clone(), " "))
+    }
+}
+
+/// The agents a scenario is offered to.
+@derive(Copy, Eq)
+pub enum Agent {
+    Claude
+    Codex
+    Antigravity
+}
+
+pub fn agents() -> Vec<Agent> {
+    [Agent.Claude, Agent.Codex, Agent.Antigravity]
+}
+
+/// A turn of the sample conversation: in which place, and the message it answers.
+pub struct Sample {
+    pub order: i64
+    pub prompt: str
+}
+
+/// A scenario, read and checked.
+pub struct Scenario {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub agents: Vec<Agent>
+    /// Where it is in the lists and among the words: the smaller first.
+    pub order: i64
+    /// What answers a message that chooses no other.
+    pub fallback: bool
+    pub words: Vec<str>
+    pub sample: Option<Sample>
+    /// Their texts before QUOTED and WORDS are replaced.
+    pub steps: Vec<Step>
+}
+
+pub fn Scenario.offered_to(s: Scenario, agent: Agent) -> bool {
+    for a in s.agents {
+        if a == agent { return true }
+    }
+    false
+}
+
+/// What "/" lists it as.
+pub fn Scenario.command(s: Scenario) -> str {
+    "$PREFIX${s.id}"
+}
+
+/// Its description in the list of "/": its name, then what it does.
+pub fn Scenario.listed(s: Scenario) -> str {
+    "${s.name}：${s.description}"
+}
+
+/// The scenarios, in their order.
+pub struct Scenarios {
+    pub list: Vec<Scenario>
+}
+
+/// The scenarios of the files, read. They are checked by the tests, which fail on a file that is not one.
+pub fn all() -> Scenarios needs { std.sys.Clock, std.sys.Stdio } {
+    match load(files()) {
+        .Ok(s) => move s
+        .Err(e) => {
+            gasho.util.log("the mock agents' scenarios: $e")
+            assert false
+            Scenarios { list: [] }
+        }
+    }
+}
+
+// serde's words for a value of another type.
+priv fn unexpected(v: gasho.json.Value) -> str {
+    match v {
+        .Null => "null".clone()
+        .Bool(b) => "boolean `$b`"
+        .Int(i) => "integer `$i`"
+        .UInt(u) => "integer `$u`"
+        .Float(f) => "floating point `$f`"
+        .Str(s) => "string \"$s\""
+        .Arr(_) => "sequence".clone()
+        .Obj(_) => "map".clone()
+    }
+}
+
+priv fn wrong_type(v: gasho.json.Value, wanted: str) -> str {
+    "invalid type: ${unexpected(v)}, expected $wanted"
+}
+
+priv fn known_fields(m: Map<str, gasho.json.Value>, fields: Vec<str>) -> Result<(), str> {
+    for k in m.keys_view() {
+        if !fields.contains(k) {
+            let shown: Vec<str> = []
+            for f in fields { shown.push("`$f`") }
+            return .Err("unknown field `$k`, expected one of ${std.text.join(shown, ", ")}")
+        }
+    }
+    .Ok(())
+}
+
+priv fn field(v: gasho.json.Value, key: str) -> Result<gasho.json.Value, str> {
+    match v.get(key) {
+        .Some(x) => .Ok(x.clone())
+        .None => .Err("missing field `$key`")
+    }
+}
+
+priv fn string_field(v: gasho.json.Value, key: str) -> Result<str, str> {
+    match field(v, key) {
+        .Ok(x) => match x.as_str() { .Some(s) => .Ok(s.clone()), .None => .Err(wrong_type(x, "a string")) }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+priv fn strings_of(v: gasho.json.Value) -> Result<Vec<str>, str> {
+    match v {
+        .Arr(a) => {
+            let out: Vec<str> = []
+            for s in a {
+                match s.as_str() {
+                    .Some(t) => out.push(t.clone())
+                    .None => { return .Err(wrong_type(s, "a string")) }
+                }
+            }
+            .Ok(out)
+        }
+        _ => .Err(wrong_type(v, "a sequence"))
+    }
+}
+
+priv fn question_of(step: Map<str, gasho.json.Value>) -> Result<Question, str> {
+    let v = gasho.json.Value.Obj(step.clone())
+    let _ = match known_fields(step, ["header".clone(), "question".clone(), "options".clone()]) { .Ok(x) => x, .Err(e) => { return .Err(e.clone()) } }
+    read_question(v)
+}
+
+/// A question as a file or a kept conversation writes it.
+pub fn read_question(v: gasho.json.Value) -> Result<Question, str> {
+    let header = match string_field(v, "header") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let question = match string_field(v, "question") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let list = match field(v, "options") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let options: Vec<Choice> = []
+    match list {
+        .Arr(a) => {
+            for o in a {
+                match o {
+                    .Obj(m) => {
+                        if known_fields(m, ["label".clone(), "description".clone()]) is .Err(e) { return .Err(e.clone()) }
+                    }
+                    _ => { return .Err(wrong_type(o, "struct Choice")) }
+                }
+                let label = match string_field(o, "label") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+                let description = if o.get("description") is .None { "".clone() } else {
+                    match string_field(o, "description") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+                }
+                options.push(Choice { label: label, description: description })
+            }
+        }
+        _ => { return .Err(wrong_type(list, "a sequence")) }
+    }
+    .Ok(Question { header: header, question: question, options: options })
+}
+
+pub fn question_json(q: Question) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("header", q.header)
+    o.set_str("question", q.question)
+    let options: Vec<gasho.json.Value> = []
+    for c in q.options {
+        let one = gasho.json.object_new()
+        one.set_str("label", c.label)
+        one.set_str("description", c.description)
+        options.push(move one)
+    }
+    o.set("options", .Arr(move options))
+    o
+}
+
+priv fn string_key(step: Map<str, gasho.json.Value>, key: str) -> Result<Option<str>, str> {
+    match step.get_view(key) {
+        .None => .Ok(.None)
+        .Some(v) => match v {
+            .Str(s) => .Ok(.Some(s.clone()))
+            _ => .Err("$key は文字列です：${gasho.json.write(v)}")
+        }
+    }
+}
+
+priv fn text_key(step: Map<str, gasho.json.Value>, key: str) -> Result<str, str> {
+    match string_key(step, key) {
+        .Ok(s) => .Ok(match s { .Some(t) => t.clone(), .None => "".clone() })
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+priv fn flag_key(step: Map<str, gasho.json.Value>, key: str) -> Result<bool, str> {
+    match step.get_view(key) {
+        .None => .Ok(false)
+        .Some(v) => match v {
+            .Bool(b) => .Ok(b)
+            _ => .Err("$key は true か false です：${gasho.json.write(v)}")
+        }
+    }
+}
+
+priv fn needed_key(step: Map<str, gasho.json.Value>, kind: str, key: str) -> Result<str, str> {
+    let t = match text_key(step, key) { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    if std.text.trim(t).is_empty() { return .Err("$kind の歩みには、空でない $key が要ります") }
+    .Ok(t)
+}
+
+priv fn blank_none(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if std.text.trim(s).is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+priv fn file_of(files: Vec<File>, name: str) -> Option<str> {
+    for f in files {
+        if f.name == name { return .Some(f.text.clone()) }
+    }
+    .None
+}
+
+priv fn input_of(step: Map<str, gasho.json.Value>) -> gasho.json.Value {
+    match gasho.json.Value.Obj(step.clone()).get("input") {
+        .Some(v) => v.clone()
+        .None => gasho.json.object_new()
+    }
+}
+
+/// A step as a file writes it; `files` are those of scenarios/, for `text_file`.
+priv fn step_of(step: Map<str, gasho.json.Value>, files: Vec<File>) -> Result<Step, str> {
+    let named: Vec<str> = []
+    for k in kinds() {
+        if step.contains(k) { named.push(k.clone()) }
+    }
+    if named.len() != 1 {
+        return .Err("歩みには、種類（${std.text.join(kinds(), "・")}）の鍵がちょうど 1 つ要ります：${gasho.json.write(gasho.json.Value.Obj(step.clone()))}")
+    }
+    let kind = named[0].clone()
+    let more = kind_keys(kind)
+    for k in step.keys_view() {
+        if k != kind && !more.contains(k) { return .Err("$kind の歩みに、知らない鍵 $k があります") }
+    }
+    match kind {
+        "text" => match text_key(step, "text") { .Ok(t) => .Ok(.Text(t.clone())), .Err(e) => .Err(e.clone()) }
+        "text_file" => {
+            let name = match text_key(step, "text_file") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let found: Option<str> = if name.ends_with(".json") { .None } else { file_of(files, name) }
+            let body = match found {
+                .Some(b) => b.clone()
+                .None => { return .Err("text_file の $name が scenarios/ にありません") }
+            }
+            .Ok(.Text(std.text.trim_end(body)))
+        }
+        "command" => {
+            let command = match text_key(step, "command") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let output = match text_key(step, "output") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let ask = match flag_key(step, "ask") { .Ok(t) => t, .Err(e) => { return .Err(e.clone()) } }
+            .Ok(.Command { command: command, output: output, ask: ask })
+        }
+        "tool" => {
+            let name = match text_key(step, "tool") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let input = input_of(step)
+            match tool_answer(name, input) {
+                .Ok(output) => .Ok(.Tool { name: name, input: move input, output: output.clone() })
+                .Err(e) => .Err("$name の歩み：$e")
+            }
+        }
+        "card" => {
+            let name = match text_key(step, "card") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let found: Option<str> = if name.ends_with(".g2") { file_of(files, name) } else { .None }
+            let source = match found {
+                .Some(b) => b.clone()
+                .None => { return .Err("card の $name が scenarios/ にありません") }
+            }
+            let refused = match flag_key(step, "refused") { .Ok(t) => t, .Err(e) => { return .Err(e.clone()) } }
+            let (output, told) = gasho.g2.answer(source)
+            let ok: Option<bool> = match told.get("ok") { .Some(v) => v.as_bool(), .None => .None }
+            if ok is .Some(said) && said == refused {
+                return .Err(if refused {
+                    "card の $name は、g2_check を通ります（refused は、通らない文に付けます）"
+                } else {
+                    "card の $name は、g2_check を通りません：$output"
+                })
+            }
+            let input = gasho.json.object_new()
+            input.set_str("source", source)
+            .Ok(.Tool { name: gasho.g2.CHECK.clone(), input: move input, output: output.clone() })
+        }
+        "screen" => {
+            let tool = match text_key(step, "screen") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let input = input_of(step)
+            if screen_check(tool, input) is .Err(e) { return .Err("$tool の歩み：$e") }
+            let may = match flag_key(step, "may_refuse") { .Ok(t) => t, .Err(e) => { return .Err(e.clone()) } }
+            .Ok(.Call { tool: tool, input: move input, may_refuse: may })
+        }
+        "orchestration" => {
+            let tool = match text_key(step, "orchestration") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let input = input_of(step)
+            if orchestration_check(tool, input) is .Err(e) { return .Err(e.clone()) }
+            .Ok(.Call { tool: tool, input: move input, may_refuse: false })
+        }
+        "wait" => {
+            let waits_for = match text_key(step, "wait") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let then = match text_key(step, "then") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            if std.text.trim(waits_for).is_empty() || std.text.trim(then).is_empty() {
+                return .Err("wait の歩みには、待つもの（wait）と、終わったらすること（then）が要ります".clone())
+            }
+            .Ok(.Wait { waits_for: waits_for, then: then })
+        }
+        "automation" => {
+            let shape = "automation は、gasho-daemon automation edit <ID> の後ろの引数の並びです"
+            let args = match step.get_view("automation") {
+                .Some(v) => match strings_of(v) { .Ok(a) => a.clone(), .Err(_) => { return .Err(shape.clone()) } }
+                .None => { return .Err(shape.clone()) }
+            }
+            let bad = args.is_empty()
+            for a in args {
+                if a.is_empty() || a.contains("\0") { bad = true }
+            }
+            if bad { return .Err("automation には、空でない引数が要ります".clone()) }
+            .Ok(.Automation(args))
+        }
+        "question" => {
+            let q = match question_of(step) { .Ok(q) => q.clone(), .Err(e) => { return .Err("question の歩み：$e") } }
+            if std.text.trim(q.question).is_empty() || std.text.trim(q.header).is_empty() {
+                return .Err("question の歩みには、質問（question）と見出し（header）が要ります".clone())
+            }
+            let labels: Vec<str> = []
+            let bad = false
+            for o in q.options {
+                let l = std.text.trim(o.label)
+                if l.is_empty() || labels.contains(l) { bad = true }
+                labels.push(l)
+            }
+            if labels.len() < OPTIONS_MIN || labels.len() > OPTIONS_MAX || bad {
+                return .Err("question の options は $OPTIONS_MIN〜$OPTIONS_MAX 個で、label は空でなく、重ねずに書きます")
+            }
+            .Ok(.Question(move q))
+        }
+        "plan" => {
+            let plan = match text_key(step, "plan") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            if std.text.trim(plan).is_empty() { return .Err("plan の歩みには、計画の文が要ります".clone()) }
+            .Ok(.Plan(plan))
+        }
+        "send_file" => {
+            let shape = "send_file は、samples/ のファイルの名前の並びです"
+            let names = match step.get_view("send_file") {
+                .Some(v) => match strings_of(v) { .Ok(a) => a.clone(), .Err(_) => { return .Err(shape.clone()) } }
+                .None => { return .Err(shape.clone()) }
+            }
+            if names.is_empty() { return .Err("send_file には、送るファイルが要ります".clone()) }
+            for f in names {
+                if sample_encoded(f) is .None { return .Err("send_file の $f が samples/ にありません") }
+            }
+            let caption = match string_key(step, "caption") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            .Ok(.SendFile { files: names, caption: blank_none(caption) })
+        }
+        "background" => {
+            let command = match needed_key(step, kind, "background") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let output = match text_key(step, "output") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let description = match string_key(step, "description") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            .Ok(.Background(Background { command: command, output: output, description: blank_none(description) }))
+        }
+        "subagent" => {
+            let description = match needed_key(step, kind, "subagent") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let named_kind = match string_key(step, "type") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let prompt = match needed_key(step, kind, "prompt") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let result = match needed_key(step, kind, "result") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let background = match flag_key(step, "in_background") { .Ok(t) => t, .Err(e) => { return .Err(e.clone()) } }
+            let kind_of_agent = match blank_none(named_kind) { .Some(k) => k.clone(), .None => SUBAGENT_KIND.clone() }
+            .Ok(.Subagent(Subagent { description: description, kind: kind_of_agent, prompt: prompt, result: result, background: background }))
+        }
+        "image" => {
+            let rel = match text_key(step, "image") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let parts_ok = !rel.starts_with("/")
+            for p in rel.split("/") {
+                if p.is_empty() || p == "." || p == ".." { parts_ok = false }
+            }
+            if !parts_ok || !rel.ends_with(".png") {
+                return .Err("image の歩みには、セッションのフォルダーの中の .png の相対パスを書きます：\"$rel\"")
+            }
+            .Ok(.Image(rel))
+        }
+        "older_page_error" => match needed_key(step, kind, "older_page_error") { .Ok(t) => .Ok(.OlderPageError(t.clone())), .Err(e) => .Err(e.clone()) }
+        "plan_mode" => match flag_key(step, "plan_mode") { .Ok(t) => .Ok(.PlanMode(t)), .Err(e) => .Err(e.clone()) }
+        "limit" => {
+            let which = match text_key(step, "limit") { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+            match which {
+                "near" => .Ok(.Limit(Limit.Near))
+                "reached" => .Ok(.Limit(Limit.Reached))
+                other => .Err("limit は near か reached です：\"$other\"")
+            }
+        }
+        _ => match text_key(step, "fail") { .Ok(t) => .Ok(.Fail(t.clone())), .Err(e) => .Err(e.clone()) }
+    }
+}
+
+/// The kind of a step, as its file names it; None for a text.
+priv fn kind_of(step: Step) -> Option<str> {
+    match step {
+        .Text(_) => .None
+        .Command { .. } => .Some("command".clone())
+        .Tool { .. } => .Some("tool".clone())
+        .Call { tool, .. } => .Some(if gives(tool) { "orchestration".clone() } else { "screen".clone() })
+        .Wait { .. } => .Some("wait".clone())
+        .Automation(_) => .Some("automation".clone())
+        .Question(_) => .Some("question".clone())
+        .Plan(_) => .Some("plan".clone())
+        .SendFile { .. } => .Some("send_file".clone())
+        .Background(_) => .Some("background".clone())
+        .Subagent(_) => .Some("subagent".clone())
+        .Image(_) => .Some("image".clone())
+        .OlderPageError(_) => .Some("older_page_error".clone())
+        .PlanMode(_) => .Some("plan_mode".clone())
+        .Limit(_) => .Some("limit".clone())
+        .Fail(_) => .Some("fail".clone())
+    }
+}
+
+/// Whether `tool` is one of the orchestration tools.
+pub fn gives(tool: str) -> bool {
+    gasho.orchestration.names().contains(tool)
+}
+
+// What a step is to the checks of the whole.
+priv fn is_live(s: Step) -> bool {
+    match s {
+        .Text(t) => t.contains(SWITCHES)
+        .Command { .. } => false
+        .Tool { .. } => false
+        .Fail(_) => false
+        _ => true
+    }
+}
+
+// The texts of serde's: the fields of a file of a scenario.
+priv fn scenario_of(name: str, text: str, files: Vec<File>) -> Result<Scenario, str> {
+    let v: gasho.json.Value = match try { gasho.json.parse(text)? } {
+        .Ok(v) => v.clone()
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    match v {
+        .Obj(m) => {
+            if known_fields(m, ["id".clone(), "name".clone(), "description".clone(), "agents".clone(), "order".clone(), "fallback".clone(), "words".clone(), "sample".clone(), "steps".clone()]) is .Err(e) { return .Err(e.clone()) }
+        }
+        _ => { return .Err(wrong_type(v, "struct ScenarioFile")) }
+    }
+    let id = match string_field(v, "id") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let shown_name = match string_field(v, "name") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let description = match string_field(v, "description") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let agent_value = match field(v, "agents") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let agent_names = match strings_of(agent_value) { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let offered: Vec<Agent> = []
+    for a in agent_names {
+        let one = match a {
+            "claude" => Agent.Claude
+            "codex" => Agent.Codex
+            "antigravity" => Agent.Antigravity
+            other => { return .Err("unknown variant `$other`, expected one of `claude`, `codex`, `antigravity`") }
+        }
+        offered.push(one)
+    }
+    let order_value = match field(v, "order") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let order = match order_value.as_i64() { .Some(n) => n, .None => { return .Err(wrong_type(order_value, "i64")) } }
+    let fallback = match v.get("fallback") {
+        .Some(x) => match x.as_bool() { .Some(b) => b, .None => { return .Err(wrong_type(x, "a boolean")) } }
+        .None => false
+    }
+    let words: Vec<str> = match v.get("words") {
+        .Some(x) => match strings_of(x) { .Ok(w) => w.clone(), .Err(e) => { return .Err(e.clone()) } }
+        .None => []
+    }
+    let sample_turn_of: Option<Sample> = match v.get("sample") {
+        .Some(x) => match x {
+            .Null => .None
+            .Obj(m) => {
+                if known_fields(m, ["order".clone(), "prompt".clone()]) is .Err(e) { return .Err(e.clone()) }
+                let o = match field(x, "order") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+                let n = match o.as_i64() { .Some(n) => n, .None => { return .Err(wrong_type(o, "i64")) } }
+                let prompt = match string_field(x, "prompt") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+                .Some(Sample { order: n, prompt: prompt })
+            }
+            _ => { return .Err(wrong_type(x, "struct Sample")) }
+        }
+        .None => .None
+    }
+    let raw: Vec<gasho.json.Value> = match field(v, "steps") {
+        .Ok(x) => match x {
+            .Arr(a) => a.clone()
+            _ => { return .Err(wrong_type(x, "a sequence")) }
+        }
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    for s in raw {
+        if !(s is .Obj(_)) { return .Err(wrong_type(s, "a map")) }
+    }
+    let valid = !id.is_empty()
+    for c in std.bytes.of_str(id) {
+        if !(std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) || c == 45u8) { valid = false }
+    }
+    if !valid { return .Err("id は英小文字・数字・- です：$id") }
+    if name != "$id.json" { return .Err("ファイルの名前は、id の $id.json です") }
+    if std.text.trim(shown_name).is_empty() || std.text.trim(description).is_empty() {
+        return .Err("name と description が要ります".clone())
+    }
+    let repeated = false
+    for i in 0..offered.len() {
+        for j in 0..i {
+            if offered[i] == offered[j] { repeated = true }
+        }
+    }
+    if offered.is_empty() || repeated { return .Err("agents には、出すエージェントを 1 つ以上、重ねずに書きます".clone()) }
+    for w in words {
+        if w.is_empty() || std.text.lower(w) != w { return .Err("words は、空でない小文字の言葉です：\"$w\"") }
+    }
+    if fallback && !words.is_empty() {
+        return .Err("fallback のシナリオは、言葉では選ばないので、words を持ちません".clone())
+    }
+    let steps: Vec<Step> = []
+    for i in 0..raw.len() {
+        match raw[i] {
+            .Obj(m) => match step_of(m, files) {
+                .Ok(s) => steps.push(s.clone())
+                .Err(e) => { return .Err("steps[$i]：$e") }
+            }
+            _ => {}
+        }
+    }
+    if steps.is_empty() { return .Err("steps が要ります".clone()) }
+    let placed: Option<str> = .None
+    let filled: Vec<Step> = []
+    for i in 0..steps.len() {
+        match steps[i] {
+            .Tool { name: tool, input, .. } => {
+                if tool == gasho.g2.CHECK {
+                    placed = match input.get("source") {
+                        .Some(s) => match s.as_str() { .Some(t) => .Some(gasho.g2.line_of(t)), .None => .None }
+                        .None => .None
+                    }
+                }
+                filled.push(steps[i].clone())
+            }
+            .Text(t) => {
+                if t.contains(CARD) {
+                    match placed {
+                        .Some(line) => filled.push(.Text(t.replace(CARD, line)))
+                        .None => { return .Err("$CARD は、card の歩みより後の文にだけ書けます（steps[$i]）") }
+                    }
+                } else {
+                    filled.push(steps[i].clone())
+                }
+            }
+            _ => filled.push(steps[i].clone())
+        }
+    }
+    let asked: Option<u64> = .None
+    let answer_at: Option<u64> = .None
+    let called: Option<u64> = .None
+    let told: Option<u64> = .None
+    for i in 0..filled.len() {
+        match filled[i] {
+            .Fail(_) => {
+                if i + 1 < filled.len() { return .Err("fail の歩みは、最後にだけ置けます".clone()) }
+            }
+            .Question(_) => { if asked is .None { asked = .Some(i) } }
+            .Call { tool, .. } => { if called is .None && gives(tool) { called = .Some(i) } }
+            .Text(t) => {
+                if answer_at is .None && t.contains(ANSWER) { answer_at = .Some(i) }
+                if told is .None && t.contains(SUBTASKS) { told = .Some(i) }
+            }
+            _ => {}
+        }
+    }
+    if answer_at is .Some(i) {
+        let before = match asked { .Some(q) => q <= i, .None => false }
+        if !before { return .Err("$ANSWER は、question の歩みより後の文にだけ書けます（steps[$i]）") }
+    }
+    if told is .Some(i) {
+        let before = match called { .Some(c) => c <= i, .None => false }
+        if !before { return .Err("$SUBTASKS は、orchestration の歩みより後の文にだけ書けます（steps[$i]）") }
+    }
+    let only_claude = offered.len() == 1 && offered[0] == Agent.Claude
+    if !only_claude {
+        for s in filled {
+            if kind_of(s) is .Some(k) && claude_only(k) {
+                return .Err("$k の歩みは Claude Code だけが見せるので、agents は [\"claude\"] にします")
+            }
+        }
+    }
+    let has_background = false
+    let has_live = false
+    for s in filled {
+        if s is .Background(_) { has_background = true }
+        if is_live(s) { has_live = true }
+    }
+    if has_background && offered.contains(Agent.Antigravity) {
+        return .Err("background の歩みは、Antigravity が見せないので、agents に antigravity を入れません".clone())
+    }
+    if sample_turn_of is .Some(_) && has_live {
+        return .Err("wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・plan_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません".clone())
+    }
+    .Ok(Scenario { id: id, name: shown_name, description: description, agents: offered, order: order, fallback: fallback, words: words, sample: move sample_turn_of, steps: filled })
+}
+
+/// The scenarios of `files` (each `<id>.json`; the others are the texts a step names), or why one is not.
+pub fn load(files: Vec<File>) -> Result<Scenarios, str> {
+    let out: Vec<Scenario> = []
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        match scenario_of(f.name, f.text, files) {
+            .Ok(s) => out.push(s.clone())
+            .Err(e) => { return .Err("${f.name}: $e") }
+        }
+    }
+    out.sort_by({ a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } })
+    let fallbacks: Vec<u64> = []
+    for i in 0..out.len() {
+        if out[i].fallback { fallbacks.push(i) }
+    }
+    if fallbacks.len() != 1 { return .Err("fallback のシナリオが、ちょうど 1 つ要ります".clone()) }
+    let f = fallbacks[0]
+    for a in agents() {
+        if !out[f].offered_to(a) { return .Err("${out[f].id}.json: fallback のシナリオは、どのエージェントにも出します") }
+    }
+    .Ok(Scenarios { list: out })
+}
+
+/// The scenarios `agent` offers, in their order.
+pub fn Scenarios.offered(s: Scenarios, agent: Agent) -> Vec<Scenario> {
+    let out: Vec<Scenario> = []
+    for one in s.list {
+        if one.offered_to(agent) { out.push(one.clone()) }
+    }
+    out
+}
+
+pub fn Scenarios.get(s: Scenarios, id: str) -> Option<Scenario> {
+    for one in s.list {
+        if one.id == id { return .Some(one.clone()) }
+    }
+    .None
+}
+
+priv fn Scenarios.fallback(s: Scenarios) -> Scenario {
+    for one in s.list {
+        if one.fallback { return one.clone() }
+    }
+    // load gives exactly one fallback.
+    assert false
+    s.list[0].clone()
+}
+
+// What a `/mock:…` names.
+priv enum Named {
+    One(Scenario)
+    /// No scenario, or several with that head.
+    Unknown { name: str, several: bool }
+}
+
+/// What `text` (or `skill`, the skill Codex was given with it) names after "/" as a scenario of `agent`
+/// (`/mock:<id>`); None when it names none.
+priv fn Scenarios.named(s: Scenarios, text: str, skill: Option<str>, agent: Agent) -> Option<Named> {
+    let slash: Option<str> = {
+        let t = std.text.trim_start(text)
+        if t.starts_with("/") {
+            let words = t[1..t.len()].clone().split_whitespace()
+            if words.is_empty() { .None } else { .Some(words[0].clone()) }
+        } else {
+            .None
+        }
+    }
+    let name: str = match skill {
+        .Some(k) => k.clone()
+        .None => match slash { .Some(k) => k.clone(), .None => { return .None } }
+    }
+    if !name.starts_with(PREFIX) { return .None }
+    let id = name[PREFIX.len()..name.len()].clone()
+    let offered = s.offered(agent)
+    for one in offered {
+        if one.id == id { return .Some(Named.One(one.clone())) }
+    }
+    // The head of an id, typed and sent before "/" put the whole in the box, when it is that of one only.
+    let starting: Vec<Scenario> = []
+    for one in offered {
+        if !id.is_empty() && one.id.starts_with(id) { starting.push(one.clone()) }
+    }
+    if starting.len() == 1 { return .Some(Named.One(starting[0].clone())) }
+    .Some(Named.Unknown { name: name, several: starting.len() > 1 })
+}
+
+/// The scenario that answers `text` in `agent`: the one it names after "/" (or `skill`, the skill Codex was given
+/// with it; the head of its id will do), else the first whose words it has, else the fallback.
+pub fn Scenarios.choose(s: Scenarios, text: str, skill: Option<str>, agent: Agent) -> Scenario {
+    if s.named(text, skill, agent) is .Some(n) {
+        if n is .One(one) { return one.clone() }
+    }
+    let lower = std.text.lower(text)
+    for one in s.offered(agent) {
+        for w in one.words {
+            if lower.contains(w) { return one.clone() }
+        }
+    }
+    s.fallback()
+}
+
+/// What the agent says to a `/mock:…` that names no scenario of `agent` (`name`): that there is none (or more than one
+/// with that head), and the scenarios it offers, as "/" lists them.
+priv fn Scenarios.unknown(s: Scenarios, name: str, several: bool, agent: Agent) -> str {
+    let first = if several {
+        "「/$name」で始まるシナリオが、いくつかあります。"
+    } else {
+        "「/$name」というシナリオはありません。"
+    }
+    let list: Vec<str> = []
+    for one in s.offered(agent) {
+        list.push("- `/${one.command()}`（${one.name}）：${one.description}")
+    }
+    "${first}選べるシナリオは次のとおりです。入力欄で「/」を打つと並ぶので、そこから選んでください。\n\n${std.text.join(list, "\n")}"
+}
+
+/// The words that choose the scenarios of `agent`, as the fallback lists them: the first of each, and what it does.
+priv fn Scenarios.words(s: Scenarios, agent: Agent) -> str {
+    let lines: Vec<str> = []
+    for one in s.offered(agent) {
+        if !one.words.is_empty() { lines.push("- 「${one.words[0]}」：${one.description}") }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The tokens a turn counts.
+@derive(Copy, Eq)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_creation: u64 = 0
+}
+
+pub fn Usage.total(u: Usage) -> u64 {
+    u.input + u.output + u.cache_read + u.cache_creation
+}
+
+/// A turn's answer: its steps and the tokens it counts.
+pub struct Answer {
+    pub steps: Vec<Step>
+    pub usage: Usage
+}
+
+/// The steps of `s` for the message `text`, and the tokens the turn counts. `n` is how many turns came before, so the
+/// context grows from turn to turn.
+pub fn Scenarios.answer(s: Scenarios, one: Scenario, text: str, n: u64, agent: Agent) -> Answer {
+    let quoted = clip(std.text.trim(text), 40)
+    let steps: Vec<Step> = []
+    for step in one.steps {
+        match step {
+            .Text(t) => {
+                let t = t.replace(QUOTED, quoted)
+                let t = if t.contains(WORDS) { t.replace(WORDS, s.words(agent)) } else { t.clone() }
+                steps.push(.Text(t))
+            }
+            _ => steps.push(step.clone())
+        }
+    }
+    let usage = usage_of(text, steps, n)
+    Answer { steps: steps, usage: usage }
+}
+
+/// The tokens a turn counts that answers `text` with `steps`, after `n` turns.
+priv fn usage_of(text: str, steps: Vec<Step>, n: u64) -> Usage {
+    let said: u64 = 0
+    for s in steps {
+        match s {
+            .Text(t) => { said += std.text.char_count(t) }
+            _ => { said += 20 }
+        }
+    }
+    Usage { input: 12 + std.text.char_count(text), output: 40 + said, cache_read: 12000 + 3000 * n, cache_creation: 1500 }
+}
+
+/// The size of the context window the mocks report.
+pub const CONTEXT_WINDOW: u64 = 200000
+
+/// The answer of `agent` to a message (with `skill`, the skill Codex was given with it): the turn's steps and the
+/// tokens it counts. `n` is how many turns came before.
+pub fn reply_to(text: str, skill: Option<str>, n: u64, agent: Agent) -> Answer needs { std.sys.Clock, std.sys.Stdio } {
+    let all = all()
+    if all.named(text, skill, agent) is .Some(named) {
+        if named is .Unknown { name, several } {
+            let steps: Vec<Step> = [Step.Text(all.unknown(name, several, agent))]
+            let usage = usage_of(text, steps, n)
+            return Answer { steps: steps, usage: usage }
+        }
+    }
+    all.answer(all.choose(text, skill, agent), text, n, agent)
+}
+
+/// The sample conversation's title.
+pub const SAMPLE_TITLE: str = "モックの見本の会話"
+
+/// `text` cut to `max` characters, with "…" when it was cut.
+pub fn clip(text: str, max: u64) -> str {
+    let one_line = std.text.join(text.split_whitespace(), " ")
+    if std.text.char_count(one_line) <= max { return one_line }
+    let s = ""
+    let n: u64 = 0
+    for c in one_line.chars() {
+        if n == max { break }
+        s.push_char(c)
+        n += 1
+    }
+    s.push("…")
+    s
+}
+
+// The characters of a piece, and the most pieces a text is cut into.
+const PIECE_CHARS: u64 = 24
+const MAX_PIECES: u64 = 240
+
+/// A text in the pieces that are written one after another (streaming): about 3 lines or 24 characters each. A text
+/// too long for MAX_PIECES of them (the figures) is cut into larger ones, whatever their lines.
+pub fn pieces(text: str) -> Vec<str> {
+    let count = std.text.char_count(text)
+    let large = count > PIECE_CHARS * MAX_PIECES
+    let size = if large { (count + MAX_PIECES - 1) / MAX_PIECES } else { PIECE_CHARS }
+    let out: Vec<str> = []
+    let cur = ""
+    let chars: u64 = 0
+    let lines: u64 = 0
+    for c in text.chars() {
+        cur.push_char(c)
+        chars += 1
+        let u: u32 = c
+        if u == 10u32 { lines += 1 }
+        if chars >= size || (!large && u == 10u32 && lines >= 3) {
+            out.push(cur.clone())
+            cur = ""
+            chars = 0
+            lines = 0
+        }
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+/// How long the mocks wait between two steps or pieces, in ms: GASHO_MOCK_AGENTS_DELAY_MS, else 150. The tests give
+/// it 0 (GASHO_MOCK_AGENTS_DELAY_MS) where the Rust tests have no wait.
+pub fn pace() -> u64 needs { gasho.c.C, std.mem.Arena } {
+    let v: str = match gasho.c.env(DELAY_ENV) { .Some(v) => v.clone(), .None => { return 150 } }
+    let n: Option<u64> = try std.num.parse_u64(std.text.trim(v))
+    n ?? 150
+}
+
+/// How long work left in the background runs on after the turn (each after the one before): 20 times pace(), 3 seconds
+/// with the default, and at least `floor` ms.
+pub fn background_time(floor: u64) -> u64 needs { gasho.c.C, std.mem.Arena } {
+    let ms = pace() * 20
+    if ms < floor { floor } else { ms }
+}
+
+/// What happened in a turn, as the mocks of Codex and Antigravity keep it to give it back (their conversations opened
+/// again).
+pub enum Event {
+    Text { id: str, text: str }
+    /// completed, failed or declined.
+    Command { id: str, command: str, output: str, status: str }
+    /// A tool of Gasho's MCP server (Step::Tool, Step::Call), and its answer's text. `error`: it answered an error (a
+    /// screen tool refused).
+    Tool { id: str, name: str, input: gasho.json.Value, output: str, error: bool }
+    /// A question (Step::Question), and what was answered to it; None when it was not.
+    Question { id: str, question: Question, answer: Option<str> }
+}
+
+/// How a turn ended.
+@derive(Copy, Eq)
+pub enum Outcome {
+    InProgress
+    Completed
+    Failed
+    Interrupted
+}
+
+pub struct Turn {
+    pub id: str
+    pub prompt: str
+    pub events: Vec<Event>
+    pub outcome: Outcome
+    pub error: Option<str> = .None
+    pub usage: Usage
+    pub started_ms: i64
+    pub completed_ms: Option<i64> = .None
+}
+
+/// A conversation of the mocks of Codex and Antigravity, one file each.
+pub struct Conversation {
+    pub id: str
+    pub cwd: str
+    pub name: Option<str> = .None
+    pub created_ms: i64
+    pub updated_ms: i64
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub turns: Vec<Turn>
+}
+
+pub fn conversation_new(id: str, cwd: str, now: i64) -> Conversation {
+    Conversation { id: id.clone(), cwd: cwd.clone(), created_ms: now, updated_ms: now, turns: [] }
+}
+
+/// The first message, as a preview.
+pub fn Conversation.preview(c: Conversation) -> str {
+    if c.turns.is_empty() { "".clone() } else { clip(c.turns[0].prompt, 80) }
+}
+
+pub fn Conversation.tokens(c: Conversation) -> Usage {
+    let a = Usage {}
+    for t in c.turns {
+        a = Usage { input: a.input + t.usage.input, output: a.output + t.usage.output, cache_read: a.cache_read + t.usage.cache_read, cache_creation: a.cache_creation + t.usage.cache_creation }
+    }
+    a
+}
+
+/// The context the last turn used.
+pub fn Conversation.context(c: Conversation) -> u64 {
+    if c.turns.is_empty() { 0 } else { c.turns[c.turns.len() - 1].usage.total() }
+}
+
+priv fn opt_json(v: Option<str>) -> gasho.json.Value {
+    match v { .Some(s) => gasho.json.text(s), .None => .Null }
+}
+
+pub fn event_json(e: Event) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    match e {
+        .Text { id, text } => {
+            o.set_str("kind", "text")
+            o.set_str("id", id)
+            o.set_str("text", text)
+        }
+        .Command { id, command, output, status } => {
+            o.set_str("kind", "command")
+            o.set_str("id", id)
+            o.set_str("command", command)
+            o.set_str("output", output)
+            o.set_str("status", status)
+        }
+        .Tool { id, name, input, output, error } => {
+            o.set_str("kind", "tool")
+            o.set_str("id", id)
+            o.set_str("name", name)
+            o.set("input", input.clone())
+            o.set_str("output", output)
+            if error { o.set("error", .Bool(true)) }
+        }
+        .Question { id, question, answer } => {
+            o.set_str("kind", "question")
+            o.set_str("id", id)
+            o.set("question", question_json(question))
+            o.set("answer", opt_json(answer.clone()))
+        }
+    }
+    o
+}
+
+priv fn opt_str(v: gasho.json.Value, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(x) => match x.as_str() { .Some(s) => .Some(s.clone()), .None => .None }
+        .None => .None
+    }
+}
+
+priv fn event_of(v: gasho.json.Value) -> Option<Event> {
+    let kind: str = match opt_str(v, "kind") { .Some(s) => s.clone(), .None => { return .None } }
+    let id: str = match opt_str(v, "id") { .Some(s) => s.clone(), .None => { return .None } }
+    match kind {
+        "text" => match opt_str(v, "text") { .Some(t) => .Some(Event.Text { id: id, text: t.clone() }), .None => .None }
+        "command" => {
+            let command: str = match opt_str(v, "command") { .Some(s) => s.clone(), .None => { return .None } }
+            let output: str = match opt_str(v, "output") { .Some(s) => s.clone(), .None => { return .None } }
+            let status: str = match opt_str(v, "status") { .Some(s) => s.clone(), .None => { return .None } }
+            .Some(Event.Command { id: id, command: command, output: output, status: status })
+        }
+        "tool" => {
+            let name: str = match opt_str(v, "name") { .Some(s) => s.clone(), .None => { return .None } }
+            let input: gasho.json.Value = match v.get("input") { .Some(x) => x.clone(), .None => { return .None } }
+            let output: str = match opt_str(v, "output") { .Some(s) => s.clone(), .None => { return .None } }
+            let error = match v.get("error") { .Some(x) => x.as_bool() ?? false, .None => false }
+            .Some(Event.Tool { id: id, name: name, input: move input, output: output, error: error })
+        }
+        "question" => {
+            let q: gasho.json.Value = match v.get("question") { .Some(x) => x.clone(), .None => { return .None } }
+            match read_question(q) {
+                .Ok(question) => .Some(Event.Question { id: id, question: question.clone(), answer: opt_str(v, "answer") })
+                .Err(_) => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn outcome_name(o: Outcome) -> str {
+    match o {
+        .InProgress => "inProgress".clone()
+        .Completed => "completed".clone()
+        .Failed => "failed".clone()
+        .Interrupted => "interrupted".clone()
+    }
+}
+
+pub fn usage_value(u: Usage) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("input", .UInt(u.input))
+    o.set("output", .UInt(u.output))
+    o.set("cacheRead", .UInt(u.cache_read))
+    o.set("cacheCreation", .UInt(u.cache_creation))
+    o
+}
+
+pub fn turn_json(t: Turn) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", t.id)
+    o.set_str("prompt", t.prompt)
+    let events: Vec<gasho.json.Value> = []
+    for e in t.events { events.push(event_json(e)) }
+    o.set("events", .Arr(move events))
+    o.set_str("outcome", outcome_name(t.outcome))
+    o.set("error", opt_json(t.error.clone()))
+    o.set("usage", usage_value(t.usage))
+    o.set("startedMs", gasho.json.num(t.started_ms))
+    o.set("completedMs", match t.completed_ms { .Some(m) => gasho.json.num(m), .None => .Null })
+    o
+}
+
+pub fn conversation_json(c: Conversation) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", c.id)
+    o.set_str("cwd", c.cwd)
+    o.set("name", opt_json(c.name.clone()))
+    o.set("createdMs", gasho.json.num(c.created_ms))
+    o.set("updatedMs", gasho.json.num(c.updated_ms))
+    o.set("model", opt_json(c.model.clone()))
+    o.set("effort", opt_json(c.effort.clone()))
+    let turns: Vec<gasho.json.Value> = []
+    for t in c.turns { turns.push(turn_json(t)) }
+    o.set("turns", .Arr(move turns))
+    o
+}
+
+priv fn int_at(v: gasho.json.Value, key: str) -> Option<i64> {
+    match v.get(key) { .Some(x) => x.as_i64(), .None => .None }
+}
+
+priv fn count_at(v: gasho.json.Value, key: str) -> Option<u64> {
+    match v.get(key) { .Some(x) => x.as_u64(), .None => .None }
+}
+
+priv fn turn_value(v: gasho.json.Value) -> Option<Turn> {
+    let id: str = match opt_str(v, "id") { .Some(s) => s.clone(), .None => { return .None } }
+    let prompt: str = match opt_str(v, "prompt") { .Some(s) => s.clone(), .None => { return .None } }
+    let events: Vec<Event> = []
+    match v.get("events") {
+        .Some(x) => match x {
+            .Arr(a) => {
+                for e in a {
+                    match event_of(e) {
+                        .Some(one) => events.push(one.clone())
+                        .None => { return .None }
+                    }
+                }
+            }
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    let said: str = match opt_str(v, "outcome") { .Some(s) => s.clone(), .None => { return .None } }
+    let outcome = match said {
+        "inProgress" => Outcome.InProgress
+        "completed" => Outcome.Completed
+        "failed" => Outcome.Failed
+        "interrupted" => Outcome.Interrupted
+        _ => { return .None }
+    }
+    let usage: Usage = match v.get("usage") {
+        .Some(u) => {
+            let input = match count_at(u, "input") { .Some(n) => n, .None => { return .None } }
+            let output = match count_at(u, "output") { .Some(n) => n, .None => { return .None } }
+            let cache_read = match count_at(u, "cacheRead") { .Some(n) => n, .None => { return .None } }
+            let cache_creation = match count_at(u, "cacheCreation") { .Some(n) => n, .None => { return .None } }
+            Usage { input: input, output: output, cache_read: cache_read, cache_creation: cache_creation }
+        }
+        .None => { return .None }
+    }
+    let started_ms = match int_at(v, "startedMs") { .Some(n) => n, .None => { return .None } }
+    .Some(Turn { id: id, prompt: prompt, events: events, outcome: outcome, error: opt_str(v, "error"), usage: usage, started_ms: started_ms, completed_ms: int_at(v, "completedMs") })
+}
+
+/// A conversation as a store keeps it; None when it is not one.
+pub fn conversation_of(v: gasho.json.Value) -> Option<Conversation> {
+    let id: str = match opt_str(v, "id") { .Some(s) => s.clone(), .None => { return .None } }
+    let cwd: str = match opt_str(v, "cwd") { .Some(s) => s.clone(), .None => { return .None } }
+    let created_ms = match int_at(v, "createdMs") { .Some(n) => n, .None => { return .None } }
+    let updated_ms = match int_at(v, "updatedMs") { .Some(n) => n, .None => { return .None } }
+    let turns: Vec<Turn> = []
+    match v.get("turns") {
+        .Some(x) => match x {
+            .Arr(a) => {
+                for t in a {
+                    match turn_value(t) {
+                        .Some(one) => turns.push(one.clone())
+                        .None => { return .None }
+                    }
+                }
+            }
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    .Some(Conversation { id: id, cwd: cwd, name: opt_str(v, "name"), created_ms: created_ms, updated_ms: updated_ms, model: opt_str(v, "model"), effort: opt_str(v, "effort"), turns: turns })
+}
+
+/// A turn as it went with these steps: every command allowed, every question answered with its first option, every
+/// plan approved.
+priv fn turn_of(prompt: str, said: Answer, id: str, at: i64) -> Turn {
+    let events: Vec<Event> = []
+    let outcome = Outcome.Completed
+    let error: Option<str> = .None
+    let answer: Option<str> = .None
+    for i in 0..said.steps.len() {
+        let eid = "$id-$i"
+        match said.steps[i] {
+            .Text(text) => events.push(Event.Text { id: eid, text: answered(text, answer.clone()) })
+            .Wait { waits_for, then } => events.push(Event.Command { id: eid.clone(), command: wait_command(waits_for, then), output: wait_output(eid, waits_for, then), status: "completed".clone() })
+            .Question(question) => {
+                answer = if question.options.is_empty() { .None } else { .Some(question.options[0].label.clone()) }
+                events.push(Event.Question { id: eid, question: question.clone(), answer: answer.clone() })
+            }
+            .Command { command, output, .. } => events.push(Event.Command { id: eid, command: command.clone(), output: output.clone(), status: "completed".clone() })
+            .Tool { name, input, output } => events.push(Event.Tool { id: eid, name: name.clone(), input: input.clone(), output: output.clone(), error: false })
+            .Fail(m) => {
+                outcome = Outcome.Failed
+                error = .Some(m.clone())
+            }
+            // Not in a sample (scenario_of).
+            _ => {}
+        }
+    }
+    Turn { id: id.clone(), prompt: prompt.clone(), events: events, outcome: outcome, error: error, usage: said.usage, started_ms: at, completed_ms: .Some(at + 4000) }
+}
+
+/// The turn of `agent` that answers `prompt`, as it went: every command allowed.
+pub fn sample_turn(prompt: str, n: u64, id: str, at: i64, agent: Agent) -> Turn needs { std.sys.Clock, std.sys.Stdio } {
+    turn_of(prompt, reply_to(prompt, .None, n, agent), id, at)
+}
+
+/// The sample conversation for a mock of `agent`: `id`, in `cwd`, as if it ended an hour before `now`. Its turns are
+/// the samples of the scenarios `agent` offers, in their order.
+pub fn sample_conversation(id: str, cwd: str, now: i64, agent: Agent) -> Conversation needs { std.sys.Clock, std.sys.Stdio } {
+    let start = now - 3600000
+    let all = all()
+    let samples: Vec<Scenario> = []
+    for s in all.offered(agent) {
+        if s.sample is .Some(_) { samples.push(s.clone()) }
+    }
+    samples.sort_by({ a, b => sample_order(a).cmp(sample_order(b)) })
+    let turns: Vec<Turn> = []
+    for n in 0..samples.len() {
+        let prompt = match samples[n].sample { .Some(x) => x.prompt.clone(), .None => "".clone() }
+        let answer = all.answer(samples[n], prompt, n, agent)
+        turns.push(turn_of(prompt, answer, "sample-turn-${n + 1}", start + n.to_i64() * 60000))
+    }
+    let updated = start + turns.len().to_i64() * 60000
+    Conversation { id: id.clone(), cwd: cwd.clone(), name: .Some(SAMPLE_TITLE.clone()), created_ms: start, updated_ms: updated, turns: turns }
+}
+
+priv fn sample_order(s: Scenario) -> i64 {
+    match s.sample { .Some(x) => x.order, .None => 0 }
+}
+
+/// A store of conversations: a folder with a file `<id>.json` for each.
+pub struct Store {
+    pub dir: str
+}
+
+// An id is a name of a file here, never a path.
+priv fn Store.file(s: Store, id: str) -> Option<str> {
+    if id.is_empty() { return .None }
+    for c in std.bytes.of_str(id) {
+        if !(std.text.is_ascii_alnum(c) || c == 45u8 || c == 95u8) { return .None }
+    }
+    .Some(gasho.util.join(s.dir, "$id.json"))
+}
+
+pub fn Store.load(s: Store, id: str) -> Option<Conversation> needs { std.sys.Fs } {
+    let file: str = match s.file(id) { .Some(f) => f.clone(), .None => { return .None } }
+    let text: str = match gasho.fsx.read_text(file) { .Some(t) => t.clone(), .None => { return .None } }
+    match try { gasho.json.parse(text)? } {
+        .Ok(v) => conversation_of(v)
+        .Err(_) => .None
+    }
+}
+
+pub fn Store.save(s: Store, c: Conversation) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file: str = match s.file(c.id) { .Some(f) => f.clone(), .None => { return .Err("not an id: ${c.id}") } }
+    if try { gasho.fsx.make_dirs(s.dir, 0o777)? } is .Err(e) { return .Err("${s.dir}: $e") }
+    let tmp = gasho.util.join(s.dir, ".${c.id}.tmp")
+    let text = gasho.json.write(conversation_json(c))
+    if try { std.sys.Fs.write(tmp, std.bytes.of_str(text))? } is .Err(e) { return .Err("$tmp: $e") }
+    if try { std.sys.Fs.rename(tmp, file)? } is .Err(e) { return .Err("$file: $e") }
+    .Ok(())
+}
+
+/// Every conversation, the latest first.
+pub fn Store.all(s: Store) -> Vec<Conversation> needs { std.sys.Fs } {
+    let out: Vec<Conversation> = []
+    let entries = match try { std.sys.Fs.list(s.dir)? } { .Ok(e) => move e, .Err(_) => { return out } }
+    for e in entries {
+        if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
+        if s.load(e.name[0..e.name.len() - 5].clone()) is .Some(c) { out.push(c.clone()) }
+    }
+    out.sort_by({ a, b => b.updated_ms.cmp(a.updated_ms) })
+    out
+}

@@ -21,6 +21,7 @@ target=${CARGO_TARGET_DIR:-native/target}
 jobs=${CARGO_BUILD_JOBS:-3}
 # The glue over the crates that the Rust version relies on (TLS, regular expressions, character sets).
 CARGO_TARGET_DIR="$target" "$CARGO" build --release --offline --locked -j "$jobs" --manifest-path native/Cargo.toml
+sh gen-mock.sh
 mkdir -p vendor/lib "out/$profile"
 cp "$target/release/libgasho_blood_native.a" vendor/lib/
 export BLOOD_CPU=${BLOOD_CPU:-x86-64-v3}

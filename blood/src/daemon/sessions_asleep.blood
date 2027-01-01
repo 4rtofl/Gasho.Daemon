@@ -377,8 +377,15 @@ pub fn on_hub_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
 
 /// session.fork: of the sessions of the other agents, the others' parts answer.
 pub fn fork_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, move name: Option<str>, chrome: Option<bool>, move account: Option<str>, move to: ReplyTo) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    // One of Codex over codex-acp is forked there (session/fork), with its account or the one asked for.
+    if gasho.daemon.antigravity.over_codex_acp(d.antigravity, session_id) {
+        gasho.daemon.antigravity.fork_codex(mut d, session_id, move name, chrome == .Some(true), move account, move to)
+        return
+    }
     if acp_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of the agents over ACP cannot be forked"))
+        let name = if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) { if i.agent == .Some(.Qwen) { "Qwen Code" } else { "Antigravity" } } else { "Antigravity" }
+        answer_request(mut d, mut l, move to, failed("$name のセッションは、フォークできません。"))
+        return
         return
     }
     spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Fork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to }))
@@ -406,7 +413,8 @@ pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         }
     }
     if acp_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of the agents over ACP cannot be resumed"))
+        gasho.daemon.antigravity.resume(mut d, session_id, move account, move to)
+        return
         return
     }
     let open = tracked_index(d, session_id).is_some()

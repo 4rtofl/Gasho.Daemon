@@ -1,0 +1,525 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the sessions read of what the agent says (antigravity.rs): tool calls, permissions and questions, the answers to
+// them, and the times.
+namespace gasho.antigravity
+
+// ---- times ------------------------------------------------------------------------------------------------------
+
+priv fn digits(s: str) -> Option<i64> {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0 { return .None }
+    let n: i64 = 0
+    let neg = false
+    let i: u64 = 0
+    if b[0] == '-' || b[0] == '+' {
+        neg = b[0] == '-'
+        i = 1
+    }
+    if i >= b.len() { return .None }
+    while i < b.len() {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        n = n * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    .Some(if neg { 0 - n } else { n })
+}
+
+/// Seconds with a fraction, as ms.
+priv fn seconds_ms(s: str) -> Option<i64> {
+    let parts: Vec<str> = s.split(".")
+    let whole = digits(parts[0])?
+    let ms: i64 = 0
+    if parts.len() > 1 {
+        let b = std.bytes.of_str(parts[1])
+        let scale: i64 = 100
+        for k in 0..b.len() {
+            if b[k] < '0' || b[k] > '9' { return .None }
+            if k < 3 {
+                ms += (b[k] - '0').to_i64() * scale
+                scale = scale / 10
+            } else if k == 3 && b[k] >= '5' {
+                ms += 1
+            }
+        }
+    }
+    .Some(whole * 1000 + ms)
+}
+
+/// "2026-12-08T02:32:55Z" (or with a fraction, or an offset) as ms since the epoch.
+pub fn ms_of_iso(s: str) -> Option<i64> {
+    let at = match try s.find("T") {
+        .Ok(x) => x
+        .Err(_) => { return .None }
+    }
+    let head = s[0..at].clone()
+    let date = head.split("-")
+    if date.len() < 3 { return .None }
+    let y = digits(date[0])?
+    let m = digits(date[1])?
+    let day = digits(date[2])?
+    let time = s[(at + 1)..s.len()].clone()
+    let b = std.bytes.of_str(time)
+    let cut = b.len()
+    for k in 0..b.len() {
+        if b[k] == 'Z' || b[k] == '+' || b[k] == '-' {
+            cut = k
+            break
+        }
+    }
+    let front = time[0..cut].clone()
+    let clock = front.split(":")
+    if clock.len() < 2 { return .None }
+    let h = digits(clock[0])?
+    let min = digits(clock[1])?
+    let sec = if clock.len() > 2 { seconds_ms(clock[2])? } else { 0i64 }
+    let offset = time[cut..time.len()].clone()
+    let off: i64 = 0
+    if offset != "" && offset != "Z" {
+        let sign: i64 = if offset.starts_with("-") { -1 } else { 1 }
+        let rest = offset[1..offset.len()].clone()
+        let p = rest.split(":")
+        off = sign * (digits(p[0])? * 60 + (if p.len() > 1 { digits(p[1])? } else { 0i64 }))
+    }
+    let days = gasho.js.days_from_civil(y, m, day)
+    .Some((days * 86400 + h * 3600 + min * 60 - off * 60) * 1000 + sec)
+}
+
+// ---- tools ----------------------------------------------------------------------------------------------------------
+
+/// What a tool did, as its result shows: the text the agent gave, the files it wrote, or its raw output, `most` of it.
+pub fn result_text(update: gasho.json.Value, most: u64) -> str {
+    let parts: Vec<str> = Vec.new()
+    if update.get("content") is .Some(.Arr(content)) {
+        for c in content {
+            let kind = c.str_at("type") ?? "".clone()
+            if kind == "content" {
+                if c.get("content") is .Some(inner) {
+                    if inner.str_at("text") is .Some(t) { parts.push(t.clone()) }
+                }
+            } else if kind == "diff" {
+                parts.push("${c.str_at("path") ?? "".clone()} に書き込みました。")
+            }
+        }
+    }
+    if parts.is_empty() {
+        if update.get("rawOutput") is .Some(raw) {
+            if raw is .Obj(o) {
+                if !o.is_empty() { parts.push(gasho.js.stringify_pretty(raw)) }
+            }
+        }
+    }
+    gasho.util.clip(std.text.join(parts, "\n"), most)
+}
+
+/// The name Qwen Code gives a tool in its call's _meta (agy gives none).
+pub fn meta_tool(update: gasho.json.Value) -> Option<str> {
+    update.get("_meta")?.str_at("toolName")
+}
+
+/// rawInput, or args.
+pub fn raw_input_of(update: gasho.json.Value) -> Option<gasho.json.Value> {
+    match update.get("rawInput") {
+        .Some(v) => .Some(v.clone())
+        .None => update.get("args")
+    }
+}
+
+/// The command a tool's call runs: agy's run_command's CommandLine, or Qwen Code's run_shell_command's command.
+pub fn command_line(update: gasho.json.Value) -> Option<str> {
+    let input = raw_input_of(update)?
+    if input.str_at("CommandLine") is .Some(c) { return .Some(c.clone()) }
+    if meta_tool(update) == .Some("run_shell_command".clone()) { return input.str_at("command") }
+    .None
+}
+
+/// Whether the call is still being prepared, its input not yet given.
+pub fn preparing(update: gasho.json.Value) -> bool {
+    match update.get("_meta") {
+        .Some(m) => m.str_at("phase") == .Some("preparing".clone())
+        .None => false
+    }
+}
+
+/// The tool of Gasho's MCP server that agy calls.
+pub fn gasho_tool_in(input: gasho.json.Value) -> Option<str> {
+    if input.str_at("ServerName") != .Some(gasho.mcp.SERVER_NAME.clone()) { return .None }
+    input.str_at("ToolName")
+}
+
+/// What a call of Gasho's g2_check is given, as far as the update tells.
+pub fn checked_card(codex: bool, update: gasho.json.Value) -> Option<gasho.json.Value> {
+    if codex {
+        if gasho.codex.acp.tool_call(update) is .Some(call) {
+            if gasho.g2.is_check(call.name) { return .Some(call.input.clone()) }
+        }
+        return .None
+    }
+    let input = raw_input_of(update)
+    if meta_tool(update) is .Some(t) {
+        if gasho.g2.is_check(t) { return .Some(input ?? gasho.json.Value.Null) }
+    }
+    let i = input?
+    if gasho_tool_in(i) != .Some(gasho.g2.CHECK.clone()) { return .None }
+    .Some(i.get("Arguments") ?? gasho.json.Value.Null)
+}
+
+pub fn tool_use_block(id: str, input: str, name: str, summary: Option<str>) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.ToolUse(gasho.proto.TranscriptBlockToolUse { id: .Some(id.clone()), input: input.clone(), name: name.clone(), summary: summary.clone() })
+}
+
+/// A tool's call as the conversation shows it.
+pub fn tool_use(update: gasho.json.Value) -> Option<gasho.proto.TranscriptBlock> {
+    let id = update.str_at("toolCallId")?
+    let title = update.str_at("title") ?? "".clone()
+    let name: str = match update.str_at("name") {
+        .Some(n) => if n.is_empty() { meta_tool(update) ?? title.clone() } else { n.clone() }
+        .None => meta_tool(update) ?? title.clone()
+    }
+    let input = raw_input_of(update) ?? gasho.json.object_new()
+    .Some(tool_use_block(id, gasho.util.clip(gasho.js.stringify_pretty(input), MAX_TOOL), gasho.util.clip(name, MAX_SUMMARY), if title.is_empty() { .None } else { .Some(gasho.util.clip(title, MAX_SUMMARY)) }))
+}
+
+pub fn hook_event(id: str, cwd: str, event: str, summary: Option<str>, tool: Option<str>) -> gasho.proto.HookEvent needs { std.sys.Clock } {
+    gasho.proto.HookEvent {
+        at: gasho.time.now_ms(),
+        cwd: .Some(cwd.clone()),
+        event: event.clone(),
+        notification_type: if tool.is_some() { .Some("permission_prompt".clone()) } else { .None },
+        session_id: id.clone(),
+        summary: summary.clone(),
+        tool_name: tool.clone(),
+    }
+}
+
+/// A tool's start or end, told as Claude Code's hooks are.
+pub fn tool_event(id: str, cwd: str, event: str, tool: str, summary: str) -> gasho.proto.HookEvent needs { std.sys.Clock } {
+    let e = hook_event(id, cwd, event, .Some(gasho.util.clip(summary, MAX_SUMMARY)), .None)
+    e.tool_name = .Some(tool.clone())
+    e
+}
+
+// ---- permissions and questions --------------------------------------------------------------------------------------
+
+/// The option that allows a call of a tool of Gasho's MCP server once, when the agent asks for one.
+pub fn gasho_tool_allowed(server_in: str, params: gasho.json.Value) -> Option<str> {
+    let input = params.get("toolCall")?.get("rawInput")?
+    if input.str_at(server_in) != .Some(gasho.mcp.SERVER_NAME.clone()) { return .None }
+    match params.get("options") {
+        .Some(.Arr(options)) => {
+            for o in options {
+                if o.str_at("kind") == .Some("allow_once".clone()) { return o.str_at("optionId") }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv struct Always {
+    option: str
+    said: str
+}
+
+priv fn option_of(options: Vec<gasho.json.Value>, kind: str) -> Option<str> {
+    for o in options {
+        if o.str_at("kind") == .Some(kind.clone()) { return o.str_at("optionId") }
+    }
+    .None
+}
+
+priv fn allow_always(options: Vec<gasho.json.Value>, id: str) -> Option<gasho.json.Value> {
+    for o in options {
+        if o.str_at("kind") == .Some("allow_always".clone()) && o.str_at("optionId") == .Some(id.clone()) { return .Some(o.clone()) }
+    }
+    .None
+}
+
+/// The option that answers "allow from now on", and how the card names it.
+priv fn always_of(tool: gasho.json.Value, options: Vec<gasho.json.Value>) -> Option<Always> {
+    if allow_always(options, "accept_execpolicy_amendment") is .Some(rule) {
+        // Its name quotes how the commands start.
+        let name = rule.str_at("name") ?? "".clone()
+        let b = std.bytes.of_str(name)
+        let first: Option<u64> = .None
+        let last: u64 = 0
+        for k in 0..b.len() {
+            if b[k] == '`' {
+                if first.is_none() { first = .Some(k) }
+                last = k
+            }
+        }
+        let said = "ずっと・すべての Codex で、同じ形のコマンド"
+        if first is .Some(a) {
+            if a < last {
+                let prefix = name[(a + 1)..last].clone()
+                said = "ずっと・すべての Codex で、「$prefix」で始まるコマンド"
+            }
+        }
+        return .Some(Always { option: "accept_execpolicy_amendment".clone(), said: said })
+    }
+    for id in ["allow_for_session", "allow_session", "allow_permissions_session"] {
+        if allow_always(options, id).is_some() {
+            let said = if tool.str_at("kind") == .Some("execute".clone()) { "このセッションの間、同じコマンド" } else { "このセッションの間、同じ操作" }
+            return .Some(Always { option: id.clone(), said: said.clone() })
+        }
+    }
+    if allow_always(options, "allow_always").is_some() {
+        return .Some(Always { option: "allow_always".clone(), said: "ずっと・すべての Codex で、このツール".clone() })
+    }
+    .None
+}
+
+/// codex-acp offers two to reject once a command, and "decline" goes on without running it.
+priv fn deny_of(flavor: Flavor, options: Vec<gasho.json.Value>) -> Option<str> {
+    if !flavor.as_codex { return .None }
+    for o in options {
+        if o.str_at("kind") == .Some("reject_once".clone()) && o.str_at("optionId") == .Some("decline".clone()) { return o.str_at("optionId") }
+    }
+    .None
+}
+
+pub struct Asked {
+    pub info: gasho.proto.PermissionRequestInfo
+    pub ask: Ask
+}
+
+priv fn card(now: i64, id: str, input: str, summary: Option<str>, tool_name: str) -> gasho.proto.PermissionRequestInfo {
+    gasho.proto.PermissionRequestInfo { at: now, id: id.clone(), input: input.clone(), summary: summary.clone(), tool_name: tool_name.clone() }
+}
+
+/// A permission the agent asks for, as Gasho's cards show it.
+pub fn permission_of(flavor: Flavor, params: gasho.json.Value) -> Option<Asked> needs { std.sys.Clock, std.sys.Random } {
+    let tool = params.get("toolCall")?
+    let options = match params.get("options") { .Some(.Arr(o)) => o.clone(), _ => { return .None } }
+    let title = tool.str_at("title") ?? "".clone()
+    let call: Option<gasho.codex.acp.Call> = if flavor.as_codex { gasho.codex.acp.tool_call(tool) } else { .None }
+    let name = ""
+    let input = gasho.json.object_new()
+    let shown = ""
+    match call {
+        .Some(c) => {
+            name = c.name.clone()
+            input = c.input.clone()
+            shown = if c.summary.is_empty() { title.clone() } else { c.summary.clone() }
+        }
+        .None => {
+            name = match tool.str_at("name") {
+                .Some(n) => if n.is_empty() { if title.is_empty() { flavor.name.clone() } else { title.clone() } } else { n.clone() }
+                .None => if title.is_empty() { flavor.name.clone() } else { title.clone() }
+            }
+            input = raw_input_of(tool) ?? gasho.json.object_new()
+            shown = title.clone()
+        }
+    }
+    let always: Option<Always> = if flavor.always { always_of(tool, options) } else { .None }
+    let info = card(gasho.time.now_ms(), "agy-${gasho.managed.random_uuid()}", gasho.util.clip(gasho.js.stringify_pretty(input), MAX_TOOL), if shown.is_empty() { .None } else { .Some(gasho.util.clip(shown, MAX_SUMMARY)) }, gasho.util.clip(name, MAX_SUMMARY))
+    let always_option: Option<str> = .None
+    if always is .Some(a) {
+        info.always = .Some(a.said.clone())
+        always_option = .Some(a.option.clone())
+    }
+    let deny: Option<str> = match deny_of(flavor, options) { .Some(d) => .Some(d.clone()), .None => option_of(options, "reject_once") }
+    .Some(Asked { info: info, ask: .Permission { allow: option_of(options, "allow_once"), deny: deny, always: always_option } })
+}
+
+/// The questions of Qwen Code's ask_user_question.
+pub fn questions_in(params: gasho.json.Value) -> Option<Vec<gasho.proto.AskedQuestion>> {
+    let tool = params.get("toolCall")?
+    if tool.get("_meta")?.str_at("toolName") != .Some("ask_user_question".clone()) { return .None }
+    let raw = tool.get("rawInput")?
+    if !gasho.json.is_object(raw) { return .None }
+    gasho.sessions.permissions.asked_questions(raw)
+}
+
+priv struct Choice {
+    value: str
+    title: str
+}
+
+priv fn choices_of(p: gasho.json.Value) -> Vec<Choice> {
+    let out: Vec<Choice> = Vec.new()
+    let list: Option<gasho.json.Value> = match p.get("oneOf") { .Some(v) => .Some(v.clone()), .None => p.get("anyOf") }
+    if list is .Some(.Arr(a)) {
+        for o in a {
+            if o.get("const") is .Some(c) {
+                let value = match c.as_str() { .Some(s) => s.clone(), .None => gasho.json.write(c) }
+                out.push(Choice { value: value.clone(), title: o.str_at("title") ?? value.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// A question the agent asks (elicitation/create, a form): each property with options is a question; "<key>_other" is
+/// the free answer to "<key>".
+pub fn question_of(params: gasho.json.Value) -> Option<Asked> needs { std.sys.Clock, std.sys.Random } {
+    if params.str_at("mode") is .Some(m) {
+        if m != "form" { return .None }
+    }
+    let props = params.get("requestedSchema")?.get("properties")?
+    let all = match props { .Obj(o) => o.clone(), _ => { return .None } }
+    let questions: Vec<gasho.proto.AskedQuestion> = Vec.new()
+    let keys: Vec<QKey> = Vec.new()
+    let shown: Vec<gasho.json.Value> = Vec.new()
+    for key in gasho.js.keys(all) {
+        if key.ends_with("_other") && props.get(key[0..(key.len() - 6)]).is_some() { continue }
+        let p = props.get(key) ?? gasho.json.Value.Null
+        let choices = choices_of(p)
+        let other = "${key}_other"
+        let options: Vec<gasho.proto.AskedOption> = Vec.new()
+        let labels: Vec<gasho.json.Value> = Vec.new()
+        let values: Vec<str> = Vec.new()
+        for c in choices {
+            options.push(gasho.proto.AskedOption { label: c.title.clone() })
+            labels.push(gasho.json.text(c.title))
+            values.push(c.value.clone())
+        }
+        let question: str = match p.str_at("title") {
+            .Some(t) => t.clone()
+            .None => p.str_at("description") ?? key.clone()
+        }
+        let s = gasho.json.object_new()
+        s.set_str("question", question)
+        s.set("options", gasho.json.Value.Arr(labels))
+        shown.push(s)
+        questions.push(gasho.proto.AskedQuestion { question: question, options: options })
+        keys.push(QKey { key: key.clone(), options: values, other: if props.get(other).is_some() { .Some(other.clone()) } else { .None } })
+    }
+    if questions.is_empty() { return .None }
+    let message = params.str_at("message") ?? "".clone()
+    let wrap = gasho.json.object_new()
+    wrap.set("questions", gasho.json.Value.Arr(shown))
+    let info = card(gasho.time.now_ms(), "agy-${gasho.managed.random_uuid()}", gasho.util.clip(gasho.js.stringify_pretty(wrap), MAX_TOOL), if message.is_empty() { .None } else { .Some(gasho.util.clip(message, MAX_SUMMARY)) }, "AskUserQuestion")
+    info.questions = .Some(questions)
+    .Some(Asked { info: info, ask: .Question(keys) })
+}
+
+priv fn selected(option: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("outcome", "selected")
+    o.set_str("optionId", option)
+    let out = gasho.json.object_new()
+    out.set("outcome", o)
+    out
+}
+
+/// What the agent is answered, or why it cannot be (NO_ALWAYS: "allow from now on" is not offered).
+pub fn reply_of(ask: Ask, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> Result<gasho.json.Value, str> {
+    match ask {
+        .Permission { allow, deny, always } => {
+            match decision {
+                .Allow => match allow { .Some(o) => .Ok(selected(o)), .None => .Err("この確認は、許可できません。".clone()) }
+                .Deny => match deny { .Some(o) => .Ok(selected(o)), .None => .Err("この確認は、拒否できません。".clone()) }
+                .Always => match always { .Some(o) => .Ok(selected(o)), .None => .Err(NO_ALWAYS.clone()) }
+                _ => .Err(NO_ALWAYS.clone())
+            }
+        }
+        .Question(keys) => {
+            match decision {
+                .Deny => .Ok(object1("action", "decline"))
+                .Allow => {
+                    let content = gasho.json.object_new()
+                    for i in 0..keys.len() {
+                        let k = keys[i].clone()
+                        if answers is .Some(a) {
+                            if i >= a.len() { continue }
+                            let x = a[i].clone()
+                            if !x.picked.is_empty() {
+                                let p = x.picked[0]
+                                if p >= 0 && p.to_u64() < k.options.len() { content.set_str(k.key, k.options[p.to_u64()]) }
+                            }
+                            if x.text is .Some(t) {
+                                let trimmed = gasho.js.trim(t)
+                                if !trimmed.is_empty() {
+                                    match k.other {
+                                        .Some(o) => content.set_str(o, trimmed)
+                                        .None => content.set_str(k.key, trimmed)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let out = gasho.json.object_new()
+                    out.set_str("action", "accept")
+                    out.set("content", content)
+                    .Ok(out)
+                }
+                _ => .Err(NO_ALWAYS.clone())
+            }
+        }
+    }
+}
+
+/// What the result of ask_question says: each question and its answer.
+pub fn answer_text(info: gasho.proto.PermissionRequestInfo, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> str {
+    if decision != .Allow { return NOT_ANSWERED.clone() }
+    let questions: Vec<gasho.proto.AskedQuestion> = match info.questions { .Some(q) => q.clone(), .None => Vec.new() }
+    let lines: Vec<str> = Vec.new()
+    for i in 0..questions.len() {
+        let q = questions[i].clone()
+        let said: Vec<str> = Vec.new()
+        if answers is .Some(a) {
+            if i < a.len() {
+                let x = a[i].clone()
+                for k in x.picked {
+                    if k >= 0 && k.to_u64() < q.options.len() { said.push(q.options[k.to_u64()].label.clone()) }
+                }
+                if x.text is .Some(t) {
+                    let trimmed = gasho.js.trim(t)
+                    if !trimmed.is_empty() { said.push(trimmed) }
+                }
+            }
+        }
+        let text = if said.is_empty() { NOT_ANSWERED.clone() } else { std.text.join(said, "、") }
+        lines.push("「${q.question}」→「$text」")
+    }
+    if lines.is_empty() { NOT_ANSWERED.clone() } else { std.text.join(lines, "\n") }
+}
+
+pub fn cancelled(ask: Ask) -> gasho.json.Value {
+    match ask {
+        .Permission { allow: _, deny: _, always: _ } => {
+            let o = gasho.json.object_new()
+            o.set("outcome", object1("outcome", "cancelled"))
+            o
+        }
+        .Question(_) => object1("action", "cancel")
+    }
+}
+
+/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded.
+pub fn file_uri(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str("file://"))
+    let hex = std.bytes.of_str("0123456789ABCDEF")
+    for b in std.bytes.of_str(path) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' || b == '/' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex[(b >> 4).to_u64()])
+            out.push_byte(hex[(b & 15).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What "/" offers, from an available_commands_update.
+pub fn commands_of(update: gasho.json.Value) -> Vec<gasho.proto.SkillInfo> {
+    let out: Vec<gasho.proto.SkillInfo> = Vec.new()
+    if update.get("availableCommands") is .Some(.Arr(a)) {
+        for c in a {
+            if c.str_at("name") is .Some(n) {
+                let description: Option<str> = match c.str_at("description") {
+                    .Some(d) => .Some(gasho.util.clip(d, MAX_SUMMARY))
+                    .None => .None
+                }
+                out.push(gasho.proto.SkillInfo { name: n.clone(), description: description })
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,680 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Mock Senjus (4rtofl/Gasho.Daemon#246; senju.rs): with the mock agents on, gasho-daemon runs three of them in its own
+// process, to try the screens of the Beta feature senju on a stage without a desktop (4rtofl/Gasho.Epic#782). Each is
+// a device of the Gasho server as a real gasho-senju is: it is registered with a code (POST /api/pair, kind "senju"),
+// connects to /ws/senju, says hello and its status, and answers the screen.request the Gasho server passes on.
+//
+// - mocks(): one that can be used, one whose stop switch is on, one that waits for the person. Their states do not
+//   change; their policies are the person's, set in Gasho
+// - The one that can be used draws a desktop of its own (a window with a field and a button, and the pointer) and
+//   answers every command, after the operations with a new screenshot. Nothing reaches a real screen
+// - The codes: `gasho-hub pair`, run by the mock (registration_code), only for a Gasho server on this machine. Their
+//   ids and tokens are kept in senju.json in the mocks' folder; a Senju taken away (4001) is registered again
+namespace gasho.mock
+
+/// What a mock Senju is like: its name (its device's, which the scenarios name), its desktop, and its state.
+pub struct Mock {
+    pub name: str
+    pub platform: gasho.proto.SenjuPlatform
+    pub stopped: bool
+    pub needs_human: Option<str>
+}
+
+/// The name of the mock Senju that can be used.
+pub const READY: str = "モックの Senju（つながっている）"
+/// The name of the one whose stop switch is on.
+pub const STOPPED_SENJU: str = "モックの Senju（止まっている）"
+/// The name of the one that waits for the person.
+pub const NEEDS_HUMAN: str = "モックの Senju（人の操作が要る）"
+
+/// What the one that waits for the person says it waits for.
+pub const NEEDS_HUMAN_TEXT: str = "ロック画面が出ています。その機械でロックを解いてください（モック）。"
+
+pub fn mocks() -> Vec<Mock> {
+    [
+        Mock { name: READY.clone(), platform: gasho.proto.SenjuPlatform.X11, stopped: false, needs_human: .None },
+        Mock { name: STOPPED_SENJU.clone(), platform: gasho.proto.SenjuPlatform.Macos, stopped: true, needs_human: .None },
+        Mock { name: NEEDS_HUMAN.clone(), platform: gasho.proto.SenjuPlatform.Windows, stopped: false, needs_human: .Some(NEEDS_HUMAN_TEXT.clone()) },
+    ]
+}
+
+/// The version the mocks say in hello.
+pub const SENJU_VERSION: str = "0.1.0"
+
+/// The size of the mocks' one screen, and its id.
+pub const WIDTH: i64 = 1280
+pub const HEIGHT: i64 = 800
+pub const SCREEN: str = "main"
+
+/// The file of the mocks' registrations, in the mocks' folder.
+const SENJU_FILE: str = "senju.json"
+
+/// Where `gasho-hub` is found, besides its place next to gasho-daemon's.
+pub const HUB_ENV: str = "GASHO_MOCK_SENJU_HUB"
+
+// How long to wait before connecting again: at first, at most, and after a 4003 (the Beta feature senju is off). After
+// a 4003 it is tried again every few seconds, not at a real gasho-senju's longer waits: on a stage, the person turns
+// the Beta channel on in the settings, and the mocks are to be listed at once.
+pub const FIRST_WAIT_MS: u64 = 1000
+pub const MOST_WAIT_MS: u64 = 30000
+const OFF_WAIT_MS: u64 = 3000
+
+/// The file in the mocks' folder that says why there are no mock Senjus: the mock agents say so when their session has
+/// no screen tools (screen.blood's no_tools_text).
+pub const MISSING_FILE: str = "senju-missing.txt"
+
+pub fn missing(home: str, why: Option<str>) needs { std.sys.Fs } {
+    let file = gasho.util.join(home, MISSING_FILE)
+    match why {
+        .Some(w) => { try { std.sys.Fs.write(file, std.bytes.of_str(w))? } catch { _ => {} } }
+        .None => { try { std.sys.Fs.remove(file)? } catch { _ => {} } }
+    }
+}
+
+/// Why there are no mock Senjus, as the mocks' folder `home` says.
+pub fn missing_reason(home: str) -> Option<str> needs { std.sys.Fs } {
+    let t: str = match gasho.fsx.read_text(gasho.util.join(home, MISSING_FILE)) { .Some(t) => t.clone(), .None => { return .None } }
+    let t = std.text.trim(t)
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+// The close codes of /ws/senju (Gasho.Hub's docs/senju.md).
+pub const TAKEN_AWAY: u16 = 4001
+pub const REPLACED: u16 = 4002
+pub const SENJU_OFF: u16 = 4003
+
+/// A mock's registration, as senju.json keeps it.
+pub struct Registered {
+    pub name: str
+    pub device_id: str
+    pub token: str
+}
+
+pub fn load_registered(home: str) -> Vec<Registered> needs { std.sys.Fs } {
+    let out: Vec<Registered> = []
+    let text: str = match gasho.fsx.read_text(gasho.util.join(home, SENJU_FILE)) { .Some(t) => t.clone(), .None => { return out } }
+    let v: gasho.json.Value = match try { gasho.json.parse(text)? } { .Ok(v) => v.clone(), .Err(_) => { return out } }
+    match v {
+        .Arr(a) => {
+            for x in a {
+                let name: Option<str> = x.str_at("name")
+                let device_id: Option<str> = x.str_at("deviceId")
+                let token: Option<str> = x.str_at("token")
+                if name is .Some(n) && device_id is .Some(d) && token is .Some(t) {
+                    out.push(Registered { name: n.clone(), device_id: d.clone(), token: t.clone() })
+                } else {
+                    return []
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn save_registered(home: str, all: Vec<Registered>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let list: Vec<gasho.json.Value> = []
+    for r in all {
+        let o = gasho.json.object_new()
+        o.set_str("name", r.name)
+        o.set_str("deviceId", r.device_id)
+        o.set_str("token", r.token)
+        list.push(move o)
+    }
+    let file = gasho.util.join(home, SENJU_FILE)
+    if try { std.sys.Fs.write(file, std.bytes.of_str(gasho.json.write_pretty(gasho.json.Value.Arr(move list))))? } is .Err(e) {
+        gasho.util.log("mock senju: could not write $file: ${e.kind.message()}")
+    }
+}
+
+// The registrations are read and written by the three at once, under `lock` (gn_lock).
+pub fn registered(home: str, name: str, lock: u64) -> Option<Registered> needs { std.sys.Fs, gasho.c.C } {
+    gasho.c.C.lock(lock)
+    let all = load_registered(home)
+    gasho.c.C.unlock(lock)
+    for r in all {
+        if r.name == name { return .Some(r.clone()) }
+    }
+    .None
+}
+
+pub fn keep(home: str, r: Option<Registered>, name: str, lock: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    gasho.c.C.lock(lock)
+    let all: Vec<Registered> = []
+    for x in load_registered(home) {
+        if x.name != name { all.push(x.clone()) }
+    }
+    if r is .Some(x) { all.push(x.clone()) }
+    save_registered(home, all)
+    gasho.c.C.unlock(lock)
+}
+
+/// Whether `server` is on this machine: only such a Gasho server's `gasho-hub pair` can be run here.
+pub fn on_this_machine(server: str) -> bool {
+    let origin: str = match try { gasho.config.origin(server)? } { .Ok(o) => o.clone(), .Err(_) => { return false } }
+    let parts = origin.split("://")
+    let host = if parts.len() > 1 { parts[1].clone() } else { origin.clone() }
+    let pieces = host.split(":")
+    if pieces.len() > 1 {
+        let port = pieces[pieces.len() - 1].clone()
+        let digits = true
+        for c in std.bytes.of_str(port) {
+            if !std.text.is_ascii_digit(c) { digits = false }
+        }
+        if digits { host = host[0..host.len() - port.len() - 1].clone() }
+    }
+    host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+}
+
+/// The program `gasho-hub`: HUB_ENV, else hub/gasho-hub next to the folder of this gasho-daemon (as the stage puts
+/// them: /opt/gasho/daemon/gasho-daemon and /opt/gasho/hub/gasho-hub).
+pub fn hub_program(env: Option<str>, exe: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if env is .Some(p) {
+        if !p.is_empty() { return .Some(p.clone()) }
+    }
+    let exe: str = match exe { .Some(e) => e.clone(), .None => { return .None } }
+    let beside = gasho.util.join(gasho.util.join(gasho.util.parent(gasho.util.parent(exe)), "hub"), "gasho-hub")
+    if gasho.fsx.is_file(beside) { .Some(beside) } else { .None }
+}
+
+/// The code of `gasho-hub pair`'s output ("registration code: …").
+pub fn code_of(output: str) -> Option<str> {
+    for l in std.text.lines(output) {
+        let l = std.text.trim(l)
+        if l.starts_with("registration code:") {
+            let c = std.text.trim(l["registration code:".len()..l.len()].clone())
+            return if c.is_empty() { .None } else { .Some(c) }
+        }
+    }
+    .None
+}
+
+/// A registration code of the Gasho server, from `gasho-hub pair` (which reads the Gasho server's GASHO_DB, given to
+/// gasho-daemon by the stage).
+priv fn registration_code(hub: str) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ran: Result<(str, str), str> = match try { gasho.proc.run(hub, ["pair".clone()], gasho.proc.Run {})? } {
+        .Ok(r) => .Ok((r.stdout.clone(), r.stderr.clone()))
+        .Err(e) => if e.code is .Some(_) { .Ok((e.stdout.clone(), e.stderr.clone())) } else { .Err("could not run $hub: ${e.message}") }
+    }
+    match ran {
+        .Ok(said) => {
+            let (stdout, stderr) = said
+            match code_of(stdout) {
+                .Some(c) => .Ok(c.clone())
+                .None => .Err("$hub pair gave no code: ${std.text.trim(stderr)}")
+            }
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+/// Registers the mock `name` with the Gasho server at `server` (POST /api/pair, kind senju).
+priv fn register_senju(server: str, hub: str, name: str) -> Result<Registered, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let code = match registration_code(hub) { .Ok(c) => c.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let base: str = match try { gasho.config.origin(server)? } { .Ok(b) => b.clone(), .Err(e) => { return .Err(e.message.clone()) } }
+    let body = gasho.proto.PairRequest { code: code, kind: gasho.proto.DeviceKind.Senju, name: name.clone() }
+    let headers: Vec<gasho.http.Header> = [gasho.http.Header { name: "content-type".clone(), value: "application/json".clone() }]
+    let bytes = std.bytes.of_str(gasho.json.write(gasho.proto.PairRequest.write(body)))
+    let request = gasho.http.Request { method: "POST".clone(), url: "$base/api/pair", headers: move headers, body: move bytes, timeout_ms: 10000 }
+    let res = match try gasho.http.request(request) {
+        .Ok(r) => move r
+        .Err(e) => { return .Err("fetch failed: ${e.message}") }
+    }
+    let text = res.text()
+    if res.ok() {
+        if try { gasho.json.parse(text)? } is .Ok(v) {
+            if try { gasho.proto.PairResponse.read(v.clone())? } is .Ok(p) {
+                if p.token is .Some(t) {
+                    return .Ok(Registered { name: name.clone(), device_id: p.device_id.clone(), token: t.clone() })
+                }
+            }
+        }
+    }
+    .Err("registration failed (${res.status}): $text")
+}
+
+/// /ws/senju of the Gasho server at `server`.
+pub fn senju_url(server: str) -> Result<str, str> {
+    let ws: str = match try { gasho.config.daemon_url(server)? } { .Ok(w) => w.clone(), .Err(e) => { return .Err(e.message.clone()) } }
+    if ws.ends_with("/ws/daemon") { ws = ws[0..ws.len() - "/ws/daemon".len()].clone() }
+    .Ok("$ws/ws/senju")
+}
+
+// What a thread of one mock has.
+pub struct SenjuJob {
+    mock: Mock
+    home: str
+    server: str
+    hub: str
+    lock: u64
+    /// Read end of a pipe: something in it (or its end) stops the thread.
+    stop: i32
+}
+
+/// The running mock Senjus: their threads, and the write ends of their stop pipes.
+pub linear struct Senjus {
+    threads: Vec<std.sys.Thread<()>>
+    stops: Vec<i32>
+}
+
+/// None running.
+pub fn senju_none() -> Senjus {
+    Senjus { threads: Vec.new(), stops: [] }
+}
+
+/// Starts the mock Senjus for the Gasho server at `server`, keeping their registrations in the mocks' folder `home`.
+/// None is started for a Gasho server that is not on this machine, nor without `gasho-hub`: why, in the log.
+pub fn senju_start(home: str, server: str) -> Senjus needs { std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    missing(home, .None)
+    if !on_this_machine(server) {
+        gasho.util.log("mock senju: none, as the Gasho server ($server) is not on this machine")
+        missing(home, .Some("Gasho サーバーがこの機械に無いので、仮の Senju を登録できません".clone()))
+        return senju_none()
+    }
+    let exe = gasho.tn.result_text(gasho.c.C.current_exe())
+    let exe_at: Option<str> = if exe.is_empty() { .None } else { .Some(exe) }
+    let hub: str = match hub_program(gasho.c.env(HUB_ENV), exe_at) {
+        .Some(h) => h.clone()
+        .None => {
+            gasho.util.log("mock senju: none, as gasho-hub was not found (give it in $HUB_ENV)")
+            missing(home, .Some("gasho-hub が見つからないので、仮の Senju を登録できません（GASHO_MOCK_SENJU_HUB で場所を渡せます）".clone()))
+            return senju_none()
+        }
+    }
+    let lock = gasho.c.C.lock_new()
+    let senjus = senju_none()
+    for mock in mocks() {
+        let pipe = gasho.c.C.pipe()
+        let read_end = (pipe & 0xffffffff).to_i32()
+        let write_end = (pipe >> 32).to_i32()
+        let job = SenjuJob { mock: mock.clone(), home: home.clone(), server: server.clone(), hub: hub.clone(), lock: lock, stop: read_end }
+        match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_senju) {
+            .Ok(t) => {
+                senjus.threads.push(move t)
+                senjus.stops.push(write_end)
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                gasho.c.C.fd_close(arg.stop)
+                gasho.c.C.fd_close(write_end)
+            }
+        }
+    }
+    senjus
+}
+
+/// Stops the mock Senjus and waits for them.
+pub fn senju_stop(move s: Senjus) needs { gasho.c.C } {
+    let Senjus { threads, stops } = move s
+    for fd in stops {
+        let byte: Vec<u8> = [1]
+        let _ = gasho.c.C.write_fd(fd, byte)
+    }
+    match threads.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+    for fd in stops { gasho.c.C.fd_close(fd) }
+}
+
+// Waits `ms`; true when the thread is to stop.
+priv fn stopped_in(stop: i32, ms: u64) -> bool needs { gasho.c.C } {
+    let fds: Vec<i32> = [stop]
+    let events: Vec<i32> = [1]
+    gasho.c.C.poll(fds, mut events, ms.to_i64()) > 0
+}
+
+pub enum Ended {
+    Closed(u16)
+    Lost
+    Stop
+}
+
+/// One mock, connected for as long as gasho-daemon runs.
+priv fn run_senju(move job: SenjuJob) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, gasho.native.Native, gasho.c.C } {
+    run_connections(job)
+    gasho.c.C.fd_close(job.stop)
+}
+
+priv fn run_connections(job: SenjuJob) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, gasho.native.Native, gasho.c.C } {
+    let url: str = match senju_url(job.server) { .Ok(u) => u.clone(), .Err(_) => { return } }
+    let wait = FIRST_WAIT_MS
+    let desk = desk_new()
+    let off_said = false
+    while true {
+        let r: Registered = match registered(job.home, job.mock.name, job.lock) {
+            .Some(r) => r.clone()
+            .None => match register_senju(job.server, job.hub, job.mock.name) {
+                .Ok(r) => {
+                    gasho.util.log("mock senju: ${job.mock.name} is registered as ${r.device_id}")
+                    keep(job.home, .Some(r.clone()), job.mock.name, job.lock)
+                    r.clone()
+                }
+                .Err(e) => {
+                    gasho.util.log("mock senju: could not register ${job.mock.name}: $e")
+                    missing(job.home, .Some("${job.mock.name}を Gasho サーバーに登録できませんでした：$e"))
+                    if stopped_in(job.stop, MOST_WAIT_MS) { return }
+                    continue
+                }
+            }
+        }
+        match connect_senju(job, r, url, mut desk, mut wait) {
+            .Closed(code) => {
+                if code == TAKEN_AWAY {
+                    gasho.util.log("mock senju: ${job.mock.name} was taken away; registering it again")
+                    keep(job.home, .None, job.mock.name, job.lock)
+                } else if code == REPLACED {
+                    return
+                } else if code == SENJU_OFF {
+                    if !off_said {
+                        gasho.util.log("mock senju: the Gasho server does not take Senjus now (4003: the Beta feature senju is off)")
+                        off_said = true
+                    }
+                    if stopped_in(job.stop, OFF_WAIT_MS) { return }
+                    continue
+                }
+            }
+            .Lost => {}
+            .Stop => { return }
+        }
+        if stopped_in(job.stop, wait) { return }
+        wait = if wait * 2 > MOST_WAIT_MS { MOST_WAIT_MS } else { wait * 2 }
+    }
+}
+
+priv fn send_senju(mut ws: gasho.ws.Socket, m: gasho.proto.SenjuToHub) -> bool needs { std.sys.Net, std.sys.Random, gasho.native.Native } {
+    try { ws.send_text(gasho.json.write(gasho.proto.SenjuToHub.write(m)))? } is .Ok(_)
+}
+
+/// One connection: hello, then the status after welcome, then the answers to the commands.
+pub fn connect_senju(job: SenjuJob, r: Registered, url: str, mut desk: Desk, mut wait: u64) -> Ended needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc, gasho.native.Native, gasho.c.C } {
+    let deadline = std.sys.Clock.now() + 30000000000u64
+    let ws = match try gasho.ws.open(url, deadline) {
+        .Ok(w) => move w
+        .Err(_) => { return .Lost }
+    }
+    // A copy of the stop pipe that the connection may watch.
+    let wake = std.os.from_raw(job.stop)
+    let end = talk_senju(mut ws, wake.borrow(), job, r, mut desk, mut wait)
+    let _ = std.os.into_raw(move wake)
+    ws.close()
+    end
+}
+
+priv fn talk_senju(mut ws: gasho.ws.Socket, wake: std.os.BorrowedFd, job: SenjuJob, r: Registered, mut desk: Desk, mut wait: u64) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+    if try { ws.watch(wake)? } is .Err(_) { return .Lost }
+    let hello = gasho.proto.SenjuToHub.Hello(gasho.proto.SenjuToHubHello { device_id: r.device_id.clone(), platform: job.mock.platform, senju_version: SENJU_VERSION.clone(), token: r.token.clone() })
+    if !send_senju(mut ws, hello) { return .Lost }
+    while true {
+        let event = match try ws.next() { .Ok(e) => move e, .Err(_) => { return .Lost } }
+        match event {
+            .Text(t) => {
+                let v: gasho.json.Value = match try { gasho.json.parse(t)? } { .Ok(v) => v.clone(), .Err(_) => { continue } }
+                let m = match try { gasho.proto.HubToSenju.read(v.clone())? } { .Ok(m) => m.clone(), .Err(_) => { continue } }
+                match m {
+                    .Welcome => {
+                        wait = FIRST_WAIT_MS
+                        gasho.util.log("mock senju: ${job.mock.name} is connected")
+                        missing(job.home, .None)
+                        if !send_senju(mut ws, senju_status(job.mock)) { return .Lost }
+                    }
+                    .ScreenRequest(q) => {
+                        let result = senju_answer(job.mock, mut desk, q.command)
+                        if !send_senju(mut ws, .ScreenResult(gasho.proto.SenjuToHubScreenResult { request_id: q.request_id.clone(), result: move result })) { return .Lost }
+                    }
+                    _ => {}
+                }
+            }
+            .Close { code, .. } => { return .Closed(code) }
+            .Nothing => {
+                let until = std.sys.Clock.now() + 3600000000000u64
+                match try ws.wait(until) {
+                    .Ok(w) => match w {
+                        .Socket => {
+                            match try ws.fill() {
+                                .Ok(open) => { if !open { return .Lost } }
+                                .Err(_) => { return .Lost }
+                            }
+                        }
+                        .Wake => { return .Stop }
+                        .Timeout => {}
+                    }
+                    .Err(_) => { return .Lost }
+                }
+            }
+            _ => {}
+        }
+    }
+    .Lost
+}
+
+pub fn senju_status(mock: Mock) -> gasho.proto.SenjuToHub {
+    let screens: Vec<gasho.proto.SenjuScreen> = [gasho.proto.SenjuScreen { height: HEIGHT, id: SCREEN.clone(), name: .Some("モックの画面".clone()), primary: .Some(true), width: WIDTH }]
+    .Status(gasho.proto.SenjuToHubStatus { needs_human: mock.needs_human.clone(), screens: move screens, stopped: mock.stopped })
+}
+
+priv fn refused(kind: gasho.proto.ScreenRefusalKind, reason: str) -> gasho.proto.ScreenResult {
+    gasho.proto.ScreenResult { refused: .Some(gasho.proto.ScreenRefusal { kind: kind, reason: reason.clone() }) }
+}
+
+/// What the mock's desktop shows: where the pointer is, whether the button was pressed, and how much was typed.
+pub struct Desk {
+    pub pointer_x: i64
+    pub pointer_y: i64
+    pub pressed: bool
+    pub typed: u64
+}
+
+pub fn desk_new() -> Desk {
+    Desk { pointer_x: WIDTH / 2, pointer_y: HEIGHT / 2, pressed: false, typed: 0 }
+}
+
+/// A rectangle, as (left, top, right, bottom).
+@derive(Copy, Eq)
+pub struct Rect {
+    pub left: i64
+    pub top: i64
+    pub right: i64
+    pub bottom: i64
+}
+
+/// The window, its field and its button, as the screenshots draw them.
+pub const WINDOW: Rect = Rect { left: 200, top: 120, right: 1080, bottom: 620 }
+const TITLE: i64 = 36
+pub const FIELD: Rect = Rect { left: 260, top: 240, right: 1020, bottom: 290 }
+pub const BUTTON: Rect = Rect { left: 860, top: 520, right: 1020, bottom: 570 }
+
+priv fn inside(r: Rect, x: i64, y: i64) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+priv fn on_screen(x: i64, y: i64) -> bool {
+    x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT
+}
+
+priv fn outside() -> gasho.proto.ScreenResult {
+    refused(.Failed, "座標が画面の外です。画面は ${WIDTH}x$HEIGHT 画素です（モック）。")
+}
+
+priv fn no_screen() -> gasho.proto.ScreenResult {
+    refused(.Failed, "その画面はありません。画面は $SCREEN だけです（モック）。")
+}
+
+priv fn screen_of(s: Option<str>) -> bool {
+    match s { .Some(s) => s == SCREEN, .None => true }
+}
+
+priv fn times_of(count: Option<i64>) -> i64 {
+    match count { .Some(c) => if c < 1 { 1i64 } else { c }, .None => 1 }
+}
+
+priv fn done_with(d: Desk, text: str, shoot: bool) -> gasho.proto.ScreenResult {
+    let image: Option<gasho.proto.ScreenImage> = if shoot { .Some(shot(d)) } else { .None }
+    gasho.proto.ScreenResult { image: move image, text: .Some(text.clone()) }
+}
+
+/// The answer of the mock to a command (as a gasho-senju would answer it): a state that refuses everything refuses it
+/// as the Gasho server would have.
+pub fn senju_answer(mock: Mock, mut d: Desk, c: gasho.proto.ScreenCommand) -> gasho.proto.ScreenResult {
+    if mock.stopped { return refused(.Stopped, "止めるスイッチが入っています（モック）。") }
+    if mock.needs_human is .Some(h) { return refused(.NeedsHuman, h) }
+    match c {
+        .Screenshot(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            gasho.proto.ScreenResult { image: .Some(shot(d)) }
+        }
+        .Zoom(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            if a.width < 1 || a.height < 1 || !on_screen(a.x, a.y) || a.x + a.width > WIDTH || a.y + a.height > HEIGHT { return outside() }
+            gasho.proto.ScreenResult { image: .Some(zoom(d, a.x, a.y, a.width, a.height)) }
+        }
+        .Click(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            if !on_screen(a.x, a.y) { return outside() }
+            d.pointer_x = a.x
+            d.pointer_y = a.y
+            let said = "(${a.x}, ${a.y}) を ${times_of(a.count)} 回押しました（モック）。"
+            if inside(BUTTON, a.x, a.y) {
+                d.pressed = true
+                said.push("「送る」のボタンが押されました。")
+            }
+            done_with(d, said, a.screenshot ?? true)
+        }
+        .TypeText(a) => {
+            d.typed += std.text.char_count(a.text)
+            done_with(d, "「${a.text}」を打ちました（モック）。", a.screenshot ?? true)
+        }
+        .Key(a) => done_with(d, "${a.keys} を ${times_of(a.count)} 回押しました（モック）。", a.screenshot ?? true)
+        .Scroll(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            if !on_screen(a.x, a.y) { return outside() }
+            d.pointer_x = a.x
+            d.pointer_y = a.y
+            done_with(d, "(${a.x}, ${a.y}) で ${a.dx}, ${a.dy} スクロールしました（モック）。", a.screenshot ?? true)
+        }
+        .Move(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            if !on_screen(a.x, a.y) { return outside() }
+            d.pointer_x = a.x
+            d.pointer_y = a.y
+            done_with(d, "ポインターを (${a.x}, ${a.y}) に動かしました（モック）。", a.screenshot ?? true)
+        }
+        .Drag(a) => {
+            if !screen_of(a.screen.clone()) { return no_screen() }
+            if !on_screen(a.x, a.y) || !on_screen(a.to_x, a.to_y) { return outside() }
+            d.pointer_x = a.to_x
+            d.pointer_y = a.to_y
+            done_with(d, "(${a.x}, ${a.y}) から (${a.to_x}, ${a.to_y}) へドラッグしました（モック）。", a.screenshot ?? true)
+        }
+        .Unrecognized => refused(.Unsupported, "この命令は分かりません（モック）。")
+    }
+}
+
+/// A colour of 8-bit RGB.
+@derive(Copy, Eq)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+const DESKTOP: Rgb = Rgb { r: 0x2f, g: 0x4f, b: 0x5f }
+const BAR: Rgb = Rgb { r: 0x1e, g: 0x1e, b: 0x24 }
+const PAPER: Rgb = Rgb { r: 0xf4, g: 0xf4, b: 0xf2 }
+const TITLE_BAR: Rgb = Rgb { r: 0x3b, g: 0x6e, b: 0xa5 }
+const EDGE: Rgb = Rgb { r: 0x9a, g: 0x9a, b: 0x9a }
+const WHITE: Rgb = Rgb { r: 0xff, g: 0xff, b: 0xff }
+const INK: Rgb = Rgb { r: 0x33, g: 0x33, b: 0x33 }
+const BLUE: Rgb = Rgb { r: 0x2a, g: 0x7d, b: 0xe1 }
+const GREEN: Rgb = Rgb { r: 0x2e, g: 0x9e, b: 0x5b }
+const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
+
+/// The colour of the mock's desktop at (x, y).
+pub fn pixel(d: Desk, x: i64, y: i64) -> Rgb {
+    let px = d.pointer_x
+    let py = d.pointer_y
+    // The pointer: a black square in a white frame.
+    if x >= px - 6 && x < px + 7 && y >= py - 6 && y < py + 7 {
+        return if x >= px - 4 && x < px + 5 && y >= py - 4 && y < py + 5 { BLACK } else { WHITE }
+    }
+    if y >= HEIGHT - 40 { return BAR }
+    if !inside(WINDOW, x, y) { return DESKTOP }
+    if y < WINDOW.top + TITLE { return TITLE_BAR }
+    if inside(FIELD, x, y) {
+        if x == FIELD.left || x == FIELD.right - 1 || y == FIELD.top || y == FIELD.bottom - 1 { return EDGE }
+        // What was typed: a bar as long as it is.
+        let long = d.typed.to_i64() * 14
+        let most = FIELD.right - FIELD.left - 24
+        let written = if long < most { long } else { most }
+        if x >= FIELD.left + 12 && x < FIELD.left + 12 + written && y >= FIELD.top + 16 && y < FIELD.bottom - 16 { return INK }
+        return WHITE
+    }
+    if inside(BUTTON, x, y) {
+        return if d.pressed { GREEN } else { BLUE }
+    }
+    PAPER
+}
+
+// A screenshot of the part (left, top) shown `times` larger, `width` x `height`.
+priv fn image_of(d: Desk, width: i64, height: i64, left: i64, top: i64, times: i64) -> gasho.proto.ScreenImage {
+    let raw: Vec<u8> = []
+    for y in 0..height {
+        raw.push(0)
+        for x in 0..width {
+            let c = pixel(d, left + x / times, top + y / times)
+            raw.push(c.r)
+            raw.push(c.g)
+            raw.push(c.b)
+        }
+    }
+    let data = std.enc.base64_str(png(width.to_u32(), height.to_u32(), raw), .Standard)
+    gasho.proto.ScreenImage { data: data, height: height, mime: "image/png".clone(), screen: .Some(SCREEN.clone()), width: width }
+}
+
+/// A screenshot of the mock's desktop.
+pub fn shot(d: Desk) -> gasho.proto.ScreenImage {
+    image_of(d, WIDTH, HEIGHT, 0, 0, 1)
+}
+
+/// Part of it (left, top, width, height), larger: as many times as fits in the screen's size, 4 at most.
+pub fn zoom(d: Desk, l: i64, t: i64, w: i64, h: i64) -> gasho.proto.ScreenImage {
+    let across = WIDTH / w
+    let down = HEIGHT / h
+    let times = if across < down { across } else { down }
+    if times < 1 { times = 1 }
+    if times > 4 { times = 4 }
+    image_of(d, w * times, h * times, l, t, times)
+}
+
+priv fn push_be32(mut out: Vec<u8>, x: u32) {
+    out.push(((x >> 24) & 0xffu32).to_u8())
+    out.push(((x >> 16) & 0xffu32).to_u8())
+    out.push(((x >> 8) & 0xffu32).to_u8())
+    out.push((x & 0xffu32).to_u8())
+}
+
+priv fn chunk(mut out: Vec<u8>, kind: str, body: [u8]) {
+    push_be32(mut out, body.len().to_u32())
+    let crc = std.hash.crc32_from(std.hash.crc32(std.bytes.of_str(kind)), body)
+    for b in std.bytes.of_str(kind) { out.push(b) }
+    for b in body { out.push(b) }
+    push_be32(mut out, crc)
+}
+
+/// A PNG of 8-bit RGB, of rows that each begin with their filter byte.
+pub fn png(width: u32, height: u32, raw: Vec<u8>) -> Vec<u8> {
+    let data = std.compress.deflate.deflate_zlib(raw)
+    let out: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let head: Vec<u8> = []
+    push_be32(mut head, width)
+    push_be32(mut head, height)
+    for b in [8u8, 2u8, 0u8, 0u8, 0u8] { head.push(b) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "IDAT", data)
+    let nothing: Vec<u8> = []
+    chunk(mut out, "IEND", nothing)
+    out
+}

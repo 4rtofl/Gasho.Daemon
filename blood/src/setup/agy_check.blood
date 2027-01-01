@@ -26,7 +26,7 @@ priv fn agy_shown(file: str, home: str) -> str {
 }
 
 /// Gasho's entry of the hooks file.
-priv fn agy_hook_entry(program: str) -> gasho.json.Value {
+pub fn agy_hook_entry(program: str) -> gasho.json.Value {
     let words: Vec<str> = [program.clone(), "antigravity-hook".clone()]
     let h = gasho.json.object_new()
     h.set_str("type", "command")

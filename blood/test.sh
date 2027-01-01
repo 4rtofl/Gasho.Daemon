@@ -10,6 +10,7 @@ BLOOD=${BLOOD:-$HOME/.local/opt/blood-0.0.28/blood}
 CARGO=${CARGO:-$HOME/.cargo/bin/cargo}
 target=${CARGO_TARGET_DIR:-native/target}
 CARGO_TARGET_DIR="$target" "$CARGO" build --release --offline --locked -j "${CARGO_BUILD_JOBS:-3}" --manifest-path native/Cargo.toml
+sh gen-mock.sh
 mkdir -p vendor/lib
 cp "$target/release/libgasho_blood_native.a" vendor/lib/
 # The terminals' tests run real hosts.

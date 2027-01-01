@@ -1,0 +1,919 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `agy acp` and `qwen --acp` of the mocks (agy.rs, Agent). It is one thread: a prompt's turn is a state that goes on at
+// its time, when a request it made is answered, or when a tool it called answers; so prompts of many sessions go on
+// together. Only a call of a tool, which waits for the person, has a thread of its own (codex_server.blood).
+namespace gasho.mock
+
+/// What a prompt that runs is told: go on, stop (session/cancel), or stop because another prompt came.
+pub const ACP_RUN: u8 = 0
+pub const ACP_CANCELLED: u8 = 1
+pub const ACP_OVERTAKEN: u8 = 2
+
+/// agy's modes (configOptions' "mode"), as agy 1.5.32 offers them.
+priv fn agy_modes() -> Vec<(str, str)> {
+    [("default".clone(), "Default".clone()), ("accept-edits".clone(), "Accept Edits".clone()), ("auto".clone(), "Auto".clone()), ("plan".clone(), "Plan".clone())]
+}
+
+/// Qwen Code's modes, as 0.30.0 offers them.
+priv fn qwen_modes() -> Vec<(str, str)> {
+    [("plan".clone(), "Plan".clone()), ("default".clone(), "Default".clone()), ("auto-edit".clone(), "Auto Edit".clone()), ("auto".clone(), "Auto".clone()), ("yolo".clone(), "YOLO".clone())]
+}
+
+priv struct AgSession {
+    model: str
+    level: str
+    /// Its mode: "default" each time the conversation opens, as agy's (not kept with it).
+    mode: str
+    /// The goal /goal gave it last, while the agent runs.
+    goal: Option<str> = .None
+    /// What gasho-daemon gave it for the screen tools (mcpServers of session/new, load, resume), when it did.
+    screen: Option<ScreenEnv> = .None
+}
+
+priv enum AgPhase {
+    /// The time of the next step.
+    Pace
+    /// The time of the next piece of the text.
+    Pieces { id: str, text: str, pieces: Vec<str>, next: u64 }
+    /// The answer to the request `req` (to run a command).
+    Command { req: str, id: str, command: str, output: str }
+    /// The answer to the request `req` (a question).
+    Asked { req: str, id: str, question: Question }
+    /// The answer to the request `req` (to call a tool).
+    Allow { req: str, id: str, tool: str, input: gasho.json.Value, may_refuse: bool, env: Option<ScreenEnv> }
+    /// A tool's answer on the descriptor `fd`.
+    Calling { fd: i32, id: str, tool: str, input: gasho.json.Value, may_refuse: bool }
+}
+
+priv struct AgRun {
+    /// The request's id, which the answer echoes.
+    request: gasho.json.Value
+    session: str
+    turn: Turn
+    usage: Usage
+    n: u64
+    state: u8 = 0
+    steps: Vec<Step> = []
+    i: u64 = 0
+    wake: i64
+    phase: AgPhase
+    failure: Option<str> = .None
+    answer: Option<str> = .None
+    giving: Giving
+    reply: Option<gasho.json.Value> = .None
+    got: std.bytes.Bytes
+    called: bool = false
+}
+
+priv struct AgCommands {
+    at: i64
+    session: str
+}
+
+pub struct AcpServer {
+    /// The lines to write, each ended by "\n".
+    pub out: Vec<str> = []
+    next: u64 = 1
+    sessions: Map<str, AgSession>
+    runs: Vec<AgRun> = []
+    commands: Vec<AgCommands> = []
+    pub store: Store
+    /// It stands for Qwen Code.
+    qwen: bool
+    pace_ms: u64
+}
+
+pub linear struct AcpApp {
+    pub server: AcpServer
+    threads: Vec<std.sys.Thread<()>>
+}
+
+pub fn acp_app_new(store: Store, qwen: bool) -> AcpApp needs { gasho.c.C, std.mem.Arena } {
+    AcpApp {
+        server: AcpServer { sessions: Map.new(), store: store.clone(), qwen: qwen, pace_ms: pace() },
+        threads: Vec.new(),
+    }
+}
+
+priv fn ag_model(s: AcpServer) -> str {
+    if s.qwen { QWEN_MODEL.clone() } else { AGY_MODEL.clone() }
+}
+
+priv fn ag_modes(s: AcpServer) -> Vec<(str, str)> {
+    if s.qwen { qwen_modes() } else { agy_modes() }
+}
+
+priv fn ag_default_level(s: AcpServer) -> str {
+    if s.qwen { "high".clone() } else { "medium".clone() }
+}
+
+priv fn ag_send(mut s: AcpServer, v: gasho.json.Value) {
+    let line = "${gasho.json.write(v)}\n"
+    s.out.push(line)
+}
+
+/// Qwen Code 0.30.0 says why a turn failed in `details` only, but for a quota used up.
+priv fn ag_error(s: AcpServer, code: i64, message: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set("code", gasho.json.num(code))
+    if !s.qwen || code != -32603 {
+        v.set_str("message", message)
+        return v
+    }
+    let told = if message == QWEN_LIMIT_TEXT { message.clone() } else { "Internal error".clone() }
+    v.set_str("message", told)
+    let data = gasho.json.object_new()
+    data.set_str("details", message)
+    v.set("data", move data)
+    v
+}
+
+priv fn ag_reply(mut s: AcpServer, id: gasho.json.Value, answer: Result<gasho.json.Value, (i64, str)>) {
+    let v = gasho.json.object_new()
+    v.set_str("jsonrpc", "2.0")
+    v.set("id", id.clone())
+    match answer {
+        .Ok(r) => v.set("result", r.clone())
+        .Err((code, message)) => v.set("error", ag_error(s, code, message))
+    }
+    ag_send(mut s, v)
+}
+
+priv fn ag_update(mut s: AcpServer, session: str, update: gasho.json.Value) {
+    let p = gasho.json.object_new()
+    p.set_str("sessionId", session)
+    p.set("update", update.clone())
+    let v = gasho.json.object_new()
+    v.set_str("jsonrpc", "2.0")
+    v.set_str("method", "session/update")
+    v.set("params", move p)
+    ag_send(mut s, v)
+}
+
+/// Asks the client; the answer comes with the id returned.
+priv fn ag_ask(mut s: AcpServer, method: str, params: gasho.json.Value) -> str {
+    let id = "${s.next}"
+    s.next += 1
+    let v = gasho.json.object_new()
+    v.set_str("jsonrpc", "2.0")
+    v.set_str("id", id)
+    v.set_str("method", method)
+    v.set("params", params.clone())
+    ag_send(mut s, v)
+    id
+}
+
+priv fn ag_permission(session: str, call: gasho.json.Value) -> gasho.json.Value {
+    let allow = gasho.json.object_new()
+    allow.set_str("optionId", "allow")
+    allow.set_str("name", "Allow")
+    allow.set_str("kind", "allow_once")
+    let deny = gasho.json.object_new()
+    deny.set_str("optionId", "deny")
+    deny.set_str("name", "Deny")
+    deny.set_str("kind", "reject_once")
+    let options: Vec<gasho.json.Value> = [move allow, move deny]
+    let v = gasho.json.object_new()
+    v.set_str("sessionId", session)
+    v.set("toolCall", call.clone())
+    v.set("options", gasho.json.Value.Arr(move options))
+    v
+}
+
+priv fn ag_option(value: str, name: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("value", value)
+    v.set_str("name", name)
+    v
+}
+
+priv fn ag_select(id: str, name: str, category: str, current: str, move options: Vec<gasho.json.Value>) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("id", id)
+    v.set_str("name", name)
+    v.set_str("category", category)
+    v.set_str("type", "select")
+    v.set_str("currentValue", current)
+    v.set("options", gasho.json.Value.Arr(move options))
+    v
+}
+
+priv fn ag_config_options(s: AcpServer, session: str) -> gasho.json.Value {
+    let model = ag_model(s)
+    let level = ag_default_level(s)
+    let mode = "default".clone()
+    if s.sessions.get_view(session) is .Some(found) {
+        model = found.model.clone()
+        level = found.level.clone()
+        mode = found.mode.clone()
+    }
+    let modes: Vec<gasho.json.Value> = []
+    for (v, n) in ag_modes(s) { modes.push(ag_option(v, n)) }
+    let list: Vec<gasho.json.Value> = []
+    if s.qwen {
+        let levels: Vec<gasho.json.Value> = []
+        // Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
+        for l in ["none".clone(), "low".clone(), "high".clone(), "xhigh".clone()] {
+            let name: str = if l == "none" { "Thinking off".clone() } else { l.clone() }
+            levels.push(ag_option(l, name))
+        }
+        let models: Vec<gasho.json.Value> = [ag_option(QWEN_MODEL, "Qwen4 (mock)")]
+        list.push(ag_select("mode", "Mode", "mode", mode, move modes))
+        list.push(ag_select("model", "Model", "model", model, move models))
+        list.push(ag_select("reasoning_effort", "Reasoning effort", "thought_level", level, move levels))
+    } else {
+        let levels: Vec<gasho.json.Value> = [ag_option("low", "Low"), ag_option("medium", "Medium"), ag_option("high", "High")]
+        let models: Vec<gasho.json.Value> = [ag_option(AGY_MODEL, "Gemini 4 (mock)")]
+        list.push(ag_select("model", "Model", "model", model, move models))
+        list.push(ag_select("mode", "Mode", "mode", mode, move modes))
+        list.push(ag_select("thought_level", "Thinking Level", "thought_level", level, move levels))
+    }
+    gasho.json.Value.Arr(move list)
+}
+
+priv fn ag_options_answer(s: AcpServer, session: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set("configOptions", ag_config_options(s, session))
+    v
+}
+
+/// Opens the conversation `c` with the params of session/new, load or resume (`p`).
+priv fn ag_open(mut s: AcpServer, c: Conversation, p: gasho.json.Value) {
+    let model: str = match c.model { .Some(m) => m.clone(), .None => ag_model(s) }
+    let level: str = match c.effort { .Some(e) => e.clone(), .None => ag_default_level(s) }
+    let _ = s.sessions.insert(c.id.clone(), AgSession { model: model, level: level, mode: "default".clone(), screen: of_acp(p) })
+}
+
+/// What is switched on in the session.
+priv fn ag_switches(s: AcpServer, session: str) -> Switches {
+    match s.sessions.get_view(session) {
+        .Some(found) => Switches {
+            plan: found.mode == "plan",
+            fast: .None,
+            goal: found.goal.clone(),
+            orchestration: match found.screen { .Some(e) => e.orchestration, .None => false },
+        }
+        .None => Switches {}
+    }
+}
+
+priv fn ag_screen(s: AcpServer, session: str) -> Option<ScreenEnv> {
+    match s.sessions.get_view(session) {
+        .Some(found) => found.screen.clone()
+        .None => .None
+    }
+}
+
+priv fn ag_save_turn(s: AcpServer, session: str, turn: Turn) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let c: Conversation = match s.store.load(session) { .Some(c) => c.clone(), .None => { return } }
+    let found = false
+    for i in 0..c.turns.len() {
+        if c.turns[i].id == turn.id {
+            c.turns[i] = turn.clone()
+            found = true
+        }
+    }
+    if !found { c.turns.push(turn.clone()) }
+    c.updated_ms = gasho.time.now_ms()
+    if c.name.is_none() { c.name = .Some(clip(turn.prompt, 40)) }
+    let _ = s.store.save(c)
+}
+
+/// The conversation played back by session/load.
+priv fn ag_replay(mut s: AcpServer, c: Conversation) {
+    for t in c.turns {
+        ag_update(mut s, c.id, message_chunk("user_message_chunk", t.prompt))
+        for e in t.events {
+            match e {
+                .Text { text, .. } => ag_update(mut s, c.id, message_chunk("agent_message_chunk", text))
+                .Command { id, command, output, status } => {
+                    ag_update(mut s, c.id, tool_call(id, command, "pending"))
+                    ag_update(mut s, c.id, tool_done(id, command, output, status == "completed"))
+                }
+                .Tool { id, name, input, output, error } => {
+                    ag_update(mut s, c.id, mcp_call(id, name, input, .None))
+                    let done = mcp_call(id, name, input, .Some(output.clone()))
+                    if error { done.set_str("status", "failed") }
+                    ag_update(mut s, c.id, done)
+                }
+                .Question { id, question, answer } => {
+                    let call = question_call(id, question)
+                    ag_update(mut s, c.id, call)
+                    let given: str = answer ?? "答えませんでした".clone()
+                    let said = "「${question.question}」→「$given」"
+                    ag_update(mut s, c.id, question_done(call, .Some(said)))
+                }
+            }
+        }
+        if t.error is .Some(e) {
+            ag_update(mut s, c.id, message_chunk("agent_message_chunk", "（エラーで止まりました：$e）"))
+        }
+    }
+}
+
+priv fn ag_str(p: gasho.json.Value, key: str) -> Option<str> {
+    p.str_at(key)
+}
+
+priv fn ag_session_id(p: gasho.json.Value) -> Result<str, (i64, str)> {
+    match p.str_at("sessionId") {
+        .Some(s) => .Ok(s.clone())
+        .None => .Err((-32602, "no sessionId".clone()))
+    }
+}
+
+/// The answer to a request of `method`; None for session/prompt, whose answer comes when its turn ends.
+priv fn ag_answer(mut s: AcpServer, request: gasho.json.Value, method: str, p: gasho.json.Value) -> Result<Option<gasho.json.Value>, (i64, str)> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    if method == "initialize" {
+        let resume = gasho.json.object_new()
+        let list = gasho.json.object_new()
+        let sessions = gasho.json.object_new()
+        sessions.set("resume", move resume)
+        sessions.set("list", move list)
+        let prompts = gasho.json.object_new()
+        prompts.set("image", .Bool(true))
+        prompts.set("embeddedContext", .Bool(false))
+        let caps = gasho.json.object_new()
+        caps.set("loadSession", .Bool(true))
+        caps.set("sessionCapabilities", move sessions)
+        caps.set("promptCapabilities", move prompts)
+        let info = gasho.json.object_new()
+        if s.qwen {
+            info.set_str("name", "qwen-code-mock")
+            info.set_str("title", "Qwen Code (mock)")
+            info.set_str("version", QWEN_VERSION)
+        } else {
+            info.set_str("name", "agy-mock")
+            info.set_str("title", "Antigravity (mock)")
+            info.set_str("version", AGY_VERSION)
+        }
+        let methods: Vec<gasho.json.Value> = []
+        let v = gasho.json.object_new()
+        v.set("protocolVersion", gasho.json.num(1))
+        v.set("agentCapabilities", move caps)
+        v.set("authMethods", gasho.json.Value.Arr(move methods))
+        v.set("agentInfo", move info)
+        return .Ok(.Some(v))
+    }
+    if method == "session/new" {
+        let cwd: str = ag_str(p, "cwd") ?? "/".clone()
+        let c = conversation_new(gasho.managed.random_uuid(), cwd, gasho.time.now_ms())
+        if s.store.save(c) is .Err(e) { return .Err((-32603, e)) }
+        ag_open(mut s, c, p)
+        // After the answer, as agy says it.
+        s.commands.push(AgCommands { at: gasho.time.now_ms() + 20, session: c.id.clone() })
+        let v = gasho.json.object_new()
+        v.set_str("sessionId", c.id)
+        v.set("configOptions", ag_config_options(s, c.id))
+        return .Ok(.Some(v))
+    }
+    if method == "session/resume" {
+        let id = ag_session_id(p)?
+        let c: Conversation = match s.store.load(id) {
+            .Some(c) => c.clone()
+            // gasho-daemon has the conversation, the mock lost it: it goes on with an empty one.
+            .None => {
+                let c = conversation_new(id, ag_str(p, "cwd") ?? "/".clone(), gasho.time.now_ms())
+                if s.store.save(c) is .Err(e) { return .Err((-32603, e)) }
+                c
+            }
+        }
+        ag_open(mut s, c, p)
+        return .Ok(.Some(ag_options_answer(s, id)))
+    }
+    if method == "session/load" {
+        let id = ag_session_id(p)?
+        let c: Conversation = match s.store.load(id) {
+            .Some(c) => c.clone()
+            .None => { return .Err((-32002, "Session not found: $id")) }
+        }
+        ag_open(mut s, c, p)
+        ag_replay(mut s, c)
+        return .Ok(.Some(ag_options_answer(s, id)))
+    }
+    if method == "session/set_config_option" {
+        let id = ag_session_id(p)?
+        let value: str = ag_str(p, "value") ?? "".clone()
+        let found: AgSession = match s.sessions.lookup(id) {
+            .Some(x) => move x
+            .None => { return .Err((-32002, "no such session".clone())) }
+        }
+        let config: str = ag_str(p, "configId") ?? "".clone()
+        let known_mode = false
+        for (m, _) in ag_modes(s) {
+            if m == value { known_mode = true }
+        }
+        if config == "model" {
+            found.model = value.clone()
+        } else if config == "thought_level" || config == "reasoning_effort" {
+            found.level = value.clone()
+        } else if config == "mode" && known_mode {
+            found.mode = value.clone()
+        } else {
+            return .Err((-32602, "no such option".clone()))
+        }
+        let model = found.model.clone()
+        let level = found.level.clone()
+        let _ = s.sessions.insert(id.clone(), move found)
+        if s.store.load(id) is .Some(loaded) {
+            let c = loaded.clone()
+            c.model = .Some(model)
+            c.effort = .Some(level)
+            let _ = s.store.save(c)
+        }
+        return .Ok(.Some(ag_options_answer(s, id)))
+    }
+    if method == "session/list" {
+        let cwd = ag_str(p, "cwd")
+        let list: Vec<gasho.json.Value> = []
+        for c in s.store.all() {
+            if cwd is .Some(w) {
+                if c.cwd != w { continue }
+            }
+            let v = gasho.json.object_new()
+            v.set_str("sessionId", c.id)
+            v.set_str("cwd", c.cwd)
+            v.set_str("title", c.name ?? c.preview())
+            v.set_str("updatedAt", gasho.time.iso(c.updated_ms))
+            list.push(move v)
+        }
+        let v = gasho.json.object_new()
+        v.set("sessions", gasho.json.Value.Arr(move list))
+        return .Ok(.Some(v))
+    }
+    if method == "session/close" {
+        if ag_str(p, "sessionId") is .Some(id) {
+            let _ = s.sessions.remove(id)
+        }
+        return .Ok(.Some(gasho.json.object_new()))
+    }
+    if method == "session/prompt" {
+        let id = ag_session_id(p)?
+        let texts: Vec<str> = []
+        if p.get("prompt") is .Some(blocks) {
+            if blocks is .Arr(parts) {
+                for b in parts {
+                    if b.str_at("text") is .Some(t) { texts.push(t.clone()) }
+                }
+            }
+        }
+        let prompt = std.text.join(texts, "\n")
+        let found: AgSession = match s.sessions.lookup(id) {
+            .Some(x) => move x
+            .None => { return .Err((-32002, "no such session".clone())) }
+        }
+        // The first block is what the person wrote: what gasho-daemon tells with it comes after.
+        if !texts.is_empty() {
+            if goal_of(texts[0]) is .Some(goal) {
+                found.goal = .Some(goal.clone())
+                let _ = s.sessions.insert(id.clone(), move found)
+            }
+        }
+        for i in 0..s.runs.len() {
+            if s.runs[i].session == id && s.runs[i].state == ACP_RUN { s.runs[i].state = ACP_OVERTAKEN }
+        }
+        let n: u64 = match s.store.load(id) { .Some(c) => c.turns.len(), .None => 0 }
+        let reply = reply_to(prompt, .None, n, Agent.Antigravity)
+        let part = gasho.managed.random_uuid()
+        let turn = Turn { id: "turn-${part[0..8]}", prompt: prompt.clone(), events: [], outcome: .InProgress, usage: reply.usage, started_ms: gasho.time.now_ms() }
+        ag_save_turn(s, id, turn)
+        if n == 0 {
+            let info = gasho.json.object_new()
+            info.set_str("sessionUpdate", "session_info_update")
+            info.set_str("title", clip(prompt, 40))
+            ag_update(mut s, id, info)
+        }
+        s.runs.push(AgRun { request: request.clone(), session: id.clone(), turn: move turn, usage: reply.usage, n: n, steps: reply.steps.clone(), wake: gasho.time.now_ms() + s.pace_ms.to_i64(), phase: .Pace, giving: giving_new(), got: std.bytes.Bytes.new() })
+        return .Ok(.None)
+    }
+    .Err((-32601, "Method not found".clone()))
+}
+
+/// Takes a line of the client.
+pub fn AcpServer.line(mut s: AcpServer, line: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let v: gasho.json.Value = match try { gasho.json.parse(line)? } { .Ok(v) => v.clone(), .Err(_) => { return } }
+    let method = v.str_at("method")
+    let params: gasho.json.Value = v.get("params") ?? gasho.json.Value.Null
+    match v.get("id") {
+        .Some(id) => match method {
+            .Some(m) => match ag_answer(mut s, id, m, params) {
+                .Ok(found) => {
+                    if found is .Some(result) { ag_reply(mut s, id, .Ok(result.clone())) }
+                }
+                .Err(e) => ag_reply(mut s, id, .Err(e.clone()))
+            }
+            .None => {
+                let key: str = match id.as_str() { .Some(x) => x.clone(), .None => gasho.json.write(id) }
+                let result: gasho.json.Value = v.get("result") ?? gasho.json.Value.Null
+                for i in 0..s.runs.len() {
+                    let waits = match s.runs[i].phase {
+                        .Command { req, .. } => req == key
+                        .Asked { req, .. } => req == key
+                        .Allow { req, .. } => req == key
+                        _ => false
+                    }
+                    if waits { s.runs[i].reply = .Some(result.clone()) }
+                }
+            }
+        }
+        .None => {
+            if method == .Some("session/cancel".clone()) {
+                if params.str_at("sessionId") is .Some(id) {
+                    for i in 0..s.runs.len() {
+                        if s.runs[i].session == id && s.runs[i].state != ACP_OVERTAKEN { s.runs[i].state = ACP_CANCELLED }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ag_item_id(turn: Turn) -> str {
+    "${turn.id}-${turn.events.len()}"
+}
+
+/// The text is said and added to the turn: what ends a turn early.
+priv fn ag_declined(mut s: AcpServer, mut r: AgRun, text: str) {
+    let id = ag_item_id(r.turn)
+    ag_update(mut s, r.session, message_chunk("agent_message_chunk", text))
+    r.turn.events.push(.Text { id: id, text: text.clone() })
+}
+
+priv fn ag_finish(mut s: AcpServer, mut r: AgRun) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let context: u64 = match s.store.load(r.session) { .Some(c) => c.context(), .None => 0 }
+    let total = if context > r.usage.total() { context } else { r.usage.total() }
+    let usage = gasho.json.object_new()
+    usage.set_str("sessionUpdate", "usage_update")
+    usage.set("used", gasho.json.num(total.to_i64()))
+    usage.set("size", gasho.json.num(CONTEXT_WINDOW.to_i64()))
+    ag_update(mut s, r.session, usage)
+    r.turn.completed_ms = .Some(gasho.time.now_ms())
+    r.turn.outcome = if r.failure.is_some() {
+        .Failed
+    } else if r.state == ACP_CANCELLED {
+        .Interrupted
+    } else {
+        .Completed
+    }
+    r.turn.error = r.failure.clone()
+    ag_save_turn(s, r.session, r.turn)
+    if r.failure is .Some(m) {
+        ag_reply(mut s, r.request, .Err((-32603, m.clone())))
+        return
+    }
+    let counted = gasho.json.object_new()
+    counted.set("inputTokens", gasho.json.num(r.usage.input.to_i64()))
+    counted.set("outputTokens", gasho.json.num(r.usage.output.to_i64()))
+    counted.set("cachedReadTokens", gasho.json.num(r.usage.cache_read.to_i64()))
+    counted.set("totalTokens", gasho.json.num(r.usage.total().to_i64()))
+    let v = gasho.json.object_new()
+    v.set_str("stopReason", if r.state == ACP_CANCELLED { "cancelled" } else { "end_turn" })
+    v.set("usage", move counted)
+    ag_reply(mut s, r.request, .Ok(v))
+}
+
+priv fn ag_step_done(s: AcpServer, mut r: AgRun) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    ag_save_turn(s, r.session, r.turn)
+    r.phase = .Pace
+    r.i += 1
+    r.wake = gasho.time.now_ms() + s.pace_ms.to_i64()
+}
+
+/// A command ended: `allowed` or declined. True when the turn ended.
+priv fn ag_command_done(mut s: AcpServer, mut r: AgRun, id: str, command: str, output: str, allowed: bool) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let shown: str = if allowed { output.clone() } else { "".clone() }
+    ag_update(mut s, r.session, tool_done(id, command, shown, allowed))
+    r.turn.events.push(.Command { id: id.clone(), command: command.clone(), output: shown, status: if allowed { "completed".clone() } else { "failed".clone() } })
+    if !allowed {
+        ag_declined(mut s, mut r, DECLINED_TEXT)
+        ag_finish(mut s, mut r)
+        return true
+    }
+    ag_step_done(s, mut r)
+    false
+}
+
+/// Starts the step `r.i`. True when the turn ended.
+priv fn ag_step(mut s: AcpServer, mut r: AgRun) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if r.i >= r.steps.len() || r.state != ACP_RUN {
+        ag_finish(mut s, mut r)
+        return true
+    }
+    let session = r.session.clone()
+    let id = ag_item_id(r.turn)
+    match r.steps[r.i].clone() {
+        .Text(text) => {
+            let said = r.giving.told(answered(text, r.answer.clone()))
+            let said = ag_switches(s, session).told(said)
+            let list: Vec<str> = []
+            for p in pieces(said) { list.push(p.clone()) }
+            r.phase = .Pieces { id: id, text: said, pieces: move list, next: 0 }
+            r.wake = 0
+        }
+        .Command { command, output, ask } => {
+            ag_update(mut s, session, tool_call(id, command, "pending"))
+            if ask {
+                let asked = ag_permission(session, tool_call(id, command, "pending"))
+                let req = ag_ask(mut s, "session/request_permission", asked)
+                r.reply = .None
+                r.phase = .Command { req: req, id: id, command: command.clone(), output: output.clone() }
+            } else {
+                return ag_command_done(mut s, mut r, id, command, output, true)
+            }
+        }
+        .Wait { waits_for, then } => {
+            // Run as any command: gasho-daemon reads what the session waits for from the command itself
+            // (daemon/awaiting.blood), as agy gives its commands no id of the conversation.
+            let command = wait_command(waits_for, then)
+            let output = wait_output(session, waits_for, then)
+            ag_update(mut s, session, tool_call(id, command, "pending"))
+            ag_update(mut s, session, tool_done(id, command, output, true))
+            r.turn.events.push(.Command { id: id, command: command, output: output, status: "completed".clone() })
+            ag_step_done(s, mut r)
+        }
+        .Question(question) => {
+            ag_update(mut s, session, question_call(id, question))
+            let req = ag_ask(mut s, "elicitation/create", question_form(session, id, question))
+            r.reply = .None
+            r.phase = .Asked { req: req, id: id, question: question.clone() }
+        }
+        // Only Claude Code's and Codex's scenarios (scenario.blood): Antigravity's agy shows none of these.
+        .Plan(_) => ag_step_done(s, mut r)
+        .SendFile { .. } => ag_step_done(s, mut r)
+        .Background(_) => ag_step_done(s, mut r)
+        .Subagent(_) => ag_step_done(s, mut r)
+        .Automation(_) => ag_step_done(s, mut r)
+        .OlderPageError(_) => ag_step_done(s, mut r)
+        .Image(rel) => {
+            let cwd: str = match s.store.load(session) { .Some(c) => c.cwd.clone(), .None => "".clone() }
+            let _ = write_image(cwd, rel)
+            ag_step_done(s, mut r)
+        }
+        .Tool { name, input, output } => {
+            ag_update(mut s, session, mcp_call(id, name, input, .None))
+            ag_update(mut s, session, mcp_call(id, name, input, .Some(output.clone())))
+            r.turn.events.push(.Tool { id: id, name: name.clone(), input: input.clone(), output: output.clone(), error: false })
+            ag_step_done(s, mut r)
+        }
+        .Call { tool, input, may_refuse } => {
+            let input = r.giving.input(tool, input.clone())
+            let env = ag_screen(s, session)
+            let has = match env { .Some(e) => e.has(tool), .None => false }
+            if !has {
+                // agy has no such tool: the session was not given it.
+                ag_declined(mut s, mut r, no_tools_text(tool, mock_home()))
+                ag_finish(mut s, mut r)
+                return true
+            }
+            let call = screen_call(id, tool, input, .None)
+            ag_update(mut s, session, call)
+            // agy asks for every call of a tool of an MCP server: gasho-daemon allows those of Gasho's, and the person
+            // is asked by gasho-daemon's own question.
+            let req = ag_ask(mut s, "session/request_permission", ag_permission(session, call))
+            r.reply = .None
+            r.phase = .Allow { req: req, id: id, tool: tool.clone(), input: move input, may_refuse: may_refuse, env: env }
+        }
+        .PlanMode(on) => {
+            let mode = if on { "plan".clone() } else { "default".clone() }
+            match s.sessions.lookup(session) {
+                .Some(found) => {
+                    let w = move found
+                    w.mode = mode.clone()
+                    let _ = s.sessions.insert(session.clone(), move w)
+                }
+                .None => {}
+            }
+            let v = gasho.json.object_new()
+            v.set_str("sessionUpdate", "current_mode_update")
+            v.set_str("currentModeId", mode)
+            ag_update(mut s, session, v)
+            ag_step_done(s, mut r)
+        }
+        .Limit(l) => {
+            // The mocks' folder: the store is <home>/agy/sessions (agy_store_in).
+            let home = gasho.util.parent(gasho.util.parent(s.store.dir))
+            let who: str = if s.qwen { LIMIT_QWEN.clone() } else { LIMIT_AGY.clone() }
+            let limited = limit_step(home, who, l, gasho.time.now_ms()).is_some()
+            if limited {
+                if s.qwen {
+                    r.failure = .Some(QWEN_LIMIT_TEXT.clone())
+                } else {
+                    ag_declined(mut s, mut r, agy_limit_text(RESETS_MS))
+                }
+                ag_finish(mut s, mut r)
+                return true
+            }
+            ag_step_done(s, mut r)
+        }
+        .Fail(m) => {
+            r.failure = .Some(m.clone())
+            ag_finish(mut s, mut r)
+            return true
+        }
+    }
+    false
+}
+
+priv fn ag_allowed(reply: Option<gasho.json.Value>) -> bool {
+    match reply {
+        .Some(a) => match json_at(a, "/outcome/optionId") {
+            .Some(o) => o.as_str() == .Some("allow".clone())
+            .None => false
+        }
+        .None => false
+    }
+}
+
+/// Goes on with a turn whose time or answer has come. True when it ended.
+priv fn ag_advance(mut s: AcpServer, mut r: AgRun, mut threads: Vec<std.sys.Thread<()>>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    match r.phase.clone() {
+        .Pace => {
+            if r.wake > now { return false }
+            return ag_step(mut s, mut r)
+        }
+        .Pieces { id, text, pieces, next } => {
+            if r.wake > now { return false }
+            if next < pieces.len() {
+                ag_update(mut s, r.session, message_chunk("agent_message_chunk", pieces[next]))
+                r.phase = .Pieces { id: id.clone(), text: text.clone(), pieces: pieces.clone(), next: next + 1 }
+                r.wake = now + (s.pace_ms / 3).to_i64()
+                return false
+            }
+            r.turn.events.push(.Text { id: id.clone(), text: text.clone() })
+            ag_step_done(s, mut r)
+        }
+        .Command { req: _, id, command, output } => {
+            if r.reply.is_none() { return false }
+            let allowed = ag_allowed(r.reply.clone())
+            return ag_command_done(mut s, mut r, id, command, output, allowed)
+        }
+        .Asked { req: _, id, question } => {
+            let reply: gasho.json.Value = match r.reply { .Some(v) => v.clone(), .None => { return false } }
+            // agy ends ask_question with nothing in its result (gasho-daemon records the answer in it).
+            ag_update(mut s, r.session, question_done(question_call(id, question), .None))
+            let given = agy_answer_of(reply, question)
+            r.turn.events.push(.Question { id: id.clone(), question: question.clone(), answer: given.clone() })
+            match given {
+                .Some(a) => {
+                    r.answer = .Some(a.clone())
+                    ag_step_done(s, mut r)
+                }
+                .None => {
+                    ag_declined(mut s, mut r, UNANSWERED_TEXT)
+                    ag_finish(mut s, mut r)
+                    return true
+                }
+            }
+        }
+        .Allow { req: _, id, tool, input, may_refuse, env } => {
+            if r.reply.is_none() { return false }
+            if !ag_allowed(r.reply.clone()) {
+                let said = "The user denied this tool call."
+                let done = screen_call(id, tool, input, .Some(said.clone()))
+                done.set_str("status", "failed")
+                ag_update(mut s, r.session, done)
+                r.turn.events.push(.Tool { id: id.clone(), name: tool.clone(), input: input.clone(), output: said.clone(), error: true })
+                ag_declined(mut s, mut r, refused_text(tool))
+                ag_finish(mut s, mut r)
+                return true
+            }
+            let fd = start_tool_call(env.clone(), tool, input, mut threads)
+            if fd < 0 {
+                ag_finish(mut s, mut r)
+                return true
+            }
+            r.got = std.bytes.Bytes.new()
+            r.called = false
+            r.phase = .Calling { fd: fd, id: id.clone(), tool: tool.clone(), input: input.clone(), may_refuse: may_refuse }
+        }
+        .Calling { fd, id, tool, input, may_refuse } => {
+            if !r.called { return false }
+            gasho.c.C.fd_close(fd)
+            let called: Called = match tool_called(r.got) {
+                .Some(c) => c.clone()
+                .None => {
+                    ag_finish(mut s, mut r)
+                    return true
+                }
+            }
+            r.giving.heard(tool, called)
+            let done = screen_call(id, tool, input, .Some(called.text()))
+            if called.error() { done.set_str("status", "failed") }
+            ag_update(mut s, r.session, done)
+            r.turn.events.push(.Tool { id: id.clone(), name: tool.clone(), input: input.clone(), output: called.text(), error: called.error() })
+            if called.error() && !may_refuse {
+                ag_declined(mut s, mut r, refused_text(tool))
+                ag_finish(mut s, mut r)
+                return true
+            }
+            ag_step_done(s, mut r)
+        }
+    }
+    false
+}
+
+/// The milliseconds until something is due, at most `most`.
+pub fn AcpServer.due_in(s: AcpServer, most: u64) -> u64 needs { std.sys.Clock, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    let until = now + most.to_i64()
+    for r in s.runs {
+        if r.phase is .Pace {
+            if r.wake < until { until = r.wake }
+        } else if r.phase is .Pieces { .. } {
+            if r.wake < until { until = r.wake }
+        } else if r.reply.is_some() || r.called {
+            until = now
+        }
+    }
+    for c in s.commands {
+        if c.at < until { until = c.at }
+    }
+    if until > now { (until - now).to_u64() } else { 0 }
+}
+
+/// Goes on with what is due: the commands told after session/new, and the turns.
+pub fn AcpApp.advance(mut a: AcpApp) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let waiting = a.server.commands.clone()
+    a.server.commands = []
+    for c in waiting {
+        if c.at <= now {
+            ag_update(mut a.server, c.session, commands_update(all()))
+        } else {
+            a.server.commands.push(c.clone())
+        }
+    }
+    let runs = a.server.runs.clone()
+    a.server.runs = []
+    for r in runs {
+        let run = r.clone()
+        if !ag_advance(mut a.server, mut run, mut a.threads) { a.server.runs.push(move run) }
+    }
+}
+
+/// Waits `timeout_ms` at most for the input and what is due. False once the input has closed.
+pub fn AcpApp.poll(mut a: AcpApp, input: i32, mut held: std.bytes.Bytes, timeout_ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let fds: Vec<i32> = [input]
+    let events: Vec<i32> = [1]
+    let callers: Vec<u64> = []
+    for i in 0..a.server.runs.len() {
+        if a.server.runs[i].phase is .Calling { fd, .. } {
+            fds.push(fd)
+            events.push(1)
+            callers.push(i)
+        }
+    }
+    let wait = a.server.due_in(timeout_ms)
+    let _ = gasho.c.C.poll(fds, mut events, wait.to_i64())
+    for k in 0..callers.len() {
+        if events[1 + k] == 0 { continue }
+        let i = callers[k]
+        if a.server.runs[i].phase is .Calling { fd, .. } {
+            if read_tool_call(fd, mut a.server.runs[i].got) { a.server.runs[i].called = true }
+        }
+    }
+    if events[0] != 0 {
+        let buf: Vec<u8> = []
+        for _ in 0..65536u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read(input, mut buf)
+        if n <= 0 { return false }
+        for i in 0..n.to_u64() { held.push_byte(buf[i]) }
+        while true {
+            let line: str = match take_line(mut held) { .Some(l) => l.clone(), .None => { break } }
+            a.server.line(line)
+        }
+    }
+    a.advance()
+    true
+}
+
+priv fn acp_flush(mut s: AcpServer, out: i32) needs { gasho.c.C } {
+    for line in s.out { write_all_fd(out, std.bytes.of_str(line)) }
+    s.out = []
+}
+
+pub fn AcpApp.close(move a: AcpApp) {
+    let AcpApp { server: _, threads } = move a
+    match threads.into_empty() {
+        .Ok(_) => {}
+        // The process ends now (agy ends once its input closed, also with a prompt still running).
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+/// Speaks ACP on the standard input and output until the input closes.
+pub fn acp_run_stdio(store: Store, qwen: bool) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let app = acp_app_new(store, qwen)
+    let held = std.bytes.Bytes.new()
+    while true {
+        let open = app.poll(0, mut held, 1000)
+        acp_flush(mut app.server, 1)
+        if !open { break }
+    }
+    app.close()
+    0
+}

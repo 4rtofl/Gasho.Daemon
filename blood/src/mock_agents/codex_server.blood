@@ -1,0 +1,1226 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The app-server of the mock of Codex (codex.rs, Server). It is one thread that polls its connections: a turn is a
+// state that goes on at its time, when a request it made is answered, or when a tool it called answers; so turns of
+// many threads go on together, as in Codex. Only a call of a tool, which waits for the person, has a thread of its own.
+namespace gasho.mock
+
+priv struct CxConn {
+    id: u64
+    fd: i32
+    input: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64 = 0
+    /// The handshake is done.
+    open: bool = false
+    frag: std.bytes.Bytes
+    next: u64 = 1
+    gone: bool = false
+}
+
+/// What a turn waits for.
+priv enum CxPhase {
+    /// To begin.
+    Start
+    /// The time of the next step.
+    Pace
+    /// The time of the next piece of the text of the item `id`.
+    Pieces { id: str, text: str, pieces: Vec<str>, next: u64 }
+    /// The answer to the request `req` (to run a command).
+    Approval { req: u64, item: str, command: str, output: str }
+    /// The answer to the request `req` (a question).
+    Asked { req: u64, item: str, question: Question }
+    /// A tool's answer on the descriptor `fd`.
+    Calling { fd: i32, item: str, tool: str, input: gasho.json.Value, may_refuse: bool }
+}
+
+priv struct CxRun {
+    thread: str
+    conn: u64
+    turn: Turn
+    cwd: str
+    prompt: str
+    skill: Option<str> = .None
+    n: u64
+    steps: Vec<Step> = []
+    i: u64 = 0
+    wake: i64
+    phase: CxPhase
+    outcome: Outcome
+    cancel: bool = false
+    answer: Option<str> = .None
+    giving: Giving
+    /// The commands left running in the background, by their item's id.
+    left: Vec<CxLeft> = []
+    reply: Option<gasho.json.Value> = .None
+    got: std.bytes.Bytes
+    called: bool = false
+}
+
+priv struct CxLeft {
+    id: str
+    background: Background
+}
+
+priv struct CxEnding {
+    at: i64
+    thread: str
+    turn: str
+    cwd: str
+    left: Vec<CxLeft>
+}
+
+pub struct CxError {
+    pub code: i64
+    pub message: str
+}
+
+priv fn cx_failed(message: str) -> CxError {
+    CxError { code: -32600, message: message.clone() }
+}
+
+pub struct CxServer {
+    pub store: Store
+    listener: i32
+    conns: Vec<CxConn> = []
+    next_conn: u64 = 1
+    runs: Vec<CxRun> = []
+    ending: Vec<CxEnding> = []
+    /// What gasho-daemon gave each thread for the screen tools (mcp_servers.gasho of thread/start and thread/resume),
+    /// while the app-server runs.
+    screens: Map<str, ScreenEnv>
+    /// What thread/settings/update and thread/goal/set switched each thread to, while the app-server runs.
+    switched: Map<str, Switches>
+    pace_ms: u64
+    /// For the tests: how long work left in the background runs on at least.
+    pub background_floor: u64 = 0
+}
+
+pub linear struct CxApp {
+    pub server: CxServer
+    threads: Vec<std.sys.Thread<()>>
+}
+
+/// The app-server on the listening socket `listener` (-1: none, as in the tests), with its threads in `store`.
+pub fn cx_app_new(store: Store, listener: i32) -> CxApp needs { gasho.c.C, std.mem.Arena } {
+    CxApp {
+        server: CxServer {
+            store: store.clone(),
+            listener: listener,
+            screens: Map.new(),
+            switched: Map.new(),
+            pace_ms: pace(),
+        },
+        threads: Vec.new(),
+    }
+}
+
+// ---- What the server holds of a thread ----
+
+/// The thread `id` was given these for the screen tools (or none) when it was opened.
+priv fn cx_screen_for(mut s: CxServer, id: str, p: gasho.json.Value) {
+    match of_codex(p) {
+        .Some(env) => { let _ = s.screens.insert(id.clone(), env.clone()) }
+        .None => { let _ = s.screens.remove(id) }
+    }
+}
+
+/// What is switched on in the thread.
+priv fn cx_switches(s: CxServer, id: str) -> Switches {
+    let orchestration = match s.screens.get_view(id) { .Some(e) => e.orchestration, .None => false }
+    let plan = false
+    let fast = false
+    let goal: Option<str> = .None
+    if s.switched.get_view(id) is .Some(w) {
+        plan = w.plan
+        fast = w.fast == .Some(true)
+        goal = w.goal.clone()
+    }
+    Switches { plan: plan, fast: .Some(fast), goal: goal, orchestration: orchestration }
+}
+
+priv fn cx_switched_of(s: CxServer, id: str) -> Switches {
+    match s.switched.get_view(id) {
+        .Some(w) => Switches { plan: w.plan, fast: w.fast, goal: w.goal.clone(), orchestration: w.orchestration }
+        .None => Switches {}
+    }
+}
+
+/// The thread's service tier and mode, as thread/start and the like and thread/settings/updated tell them.
+priv fn cx_tier_and_mode(s: CxServer, id: str) -> (gasho.json.Value, gasho.json.Value) {
+    let w = cx_switches(s, id)
+    let tier = gasho.json.text(if w.fast == .Some(true) { gasho.codex.map.FAST_TIER } else { "default" })
+    let mode = gasho.json.object_new()
+    mode.set_str("mode", if w.plan { "plan" } else { "default" })
+    (tier, mode)
+}
+
+priv fn cx_send(mut s: CxServer, conn: u64, v: gasho.json.Value) {
+    for i in 0..s.conns.len() {
+        if s.conns[i].id == conn && s.conns[i].open && !s.conns[i].gone {
+            let text = gasho.json.write(v)
+            ws_frame(mut s.conns[i].out, 1u8, std.bytes.of_str(text))
+        }
+    }
+}
+
+priv fn cx_notify(mut s: CxServer, method: str, params: gasho.json.Value) {
+    let v = gasho.json.object_new()
+    v.set_str("method", method)
+    v.set("params", params.clone())
+    let text = gasho.json.write(v)
+    for i in 0..s.conns.len() {
+        if s.conns[i].open && !s.conns[i].gone {
+            ws_frame(mut s.conns[i].out, 1u8, std.bytes.of_str(text))
+        }
+    }
+}
+
+priv fn cx_params(thread: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("threadId", thread)
+    v
+}
+
+priv fn cx_item_params(thread: str, turn: str, item: gasho.json.Value) -> gasho.json.Value {
+    let v = cx_params(thread)
+    v.set_str("turnId", turn)
+    v.set("item", item.clone())
+    v
+}
+
+priv fn cx_item(mut s: CxServer, method: str, thread: str, turn: str, item: gasho.json.Value) {
+    cx_notify(mut s, method, cx_item_params(thread, turn, item))
+}
+
+/// The last item of the turn, completed.
+priv fn cx_item_done(mut s: CxServer, thread: str, turn: Turn, cwd: str) {
+    let items = items_of(turn, cwd)
+    if !items.is_empty() {
+        cx_item(mut s, "item/completed", thread, turn.id, items[items.len() - 1])
+    }
+}
+
+/// Switches the thread as the change says, and tells of its settings.
+priv fn cx_switch(mut s: CxServer, id: str, move w: Switches) {
+    let _ = s.switched.insert(id.clone(), move w)
+    let (tier, mode) = cx_tier_and_mode(s, id)
+    let sandbox = gasho.json.object_new()
+    sandbox.set_str("type", "workspaceWrite")
+    let settings = gasho.json.object_new()
+    settings.set("serviceTier", move tier)
+    settings.set("collaborationMode", move mode)
+    settings.set_str("approvalPolicy", "on-request")
+    settings.set("sandboxPolicy", move sandbox)
+    let p = cx_params(id)
+    p.set("threadSettings", move settings)
+    cx_notify(mut s, "thread/settings/updated", p)
+}
+
+priv fn cx_status(mut s: CxServer, thread: str, kind: str, flag: str) {
+    let status = gasho.json.object_new()
+    status.set_str("type", kind)
+    if kind == "active" {
+        let flags: Vec<gasho.json.Value> = []
+        if !flag.is_empty() { flags.push(gasho.json.text(flag)) }
+        status.set("activeFlags", gasho.json.Value.Arr(move flags))
+    }
+    let p = cx_params(thread)
+    p.set("status", move status)
+    cx_notify(mut s, "thread/status/changed", p)
+}
+
+pub fn CxServer.busy(s: CxServer, id: str) -> bool {
+    for r in s.runs {
+        if r.thread == id { return true }
+    }
+    false
+}
+
+/// Marks a turn as one the server works in (for the tests).
+pub fn CxServer.hold(mut s: CxServer, thread: str, turn: str) {
+    let t = Turn { id: turn.clone(), prompt: "".clone(), events: [], outcome: .InProgress, usage: Usage {}, started_ms: 0 }
+    s.runs.push(CxRun { thread: thread.clone(), conn: 0, turn: move t, cwd: "".clone(), prompt: "".clone(), n: 0, wake: 9223372036854775807, phase: .Pace, outcome: .InProgress, giving: giving_new(), got: std.bytes.Bytes.new() })
+}
+
+/// The conversation `id`. As Codex reads one, a turn that has no end and that no app-server works in was interrupted:
+/// its app-server ended before it did.
+pub fn CxServer.load(s: CxServer, id: str) -> Result<Conversation, CxError> needs { std.sys.Fs } {
+    let c: Conversation = match s.store.load(id) {
+        .Some(c) => c.clone()
+        .None => { return .Err(cx_failed("no rollout found for thread id $id")) }
+    }
+    let going_on: Option<str> = .None
+    for r in s.runs {
+        if r.thread == id { going_on = .Some(r.turn.id.clone()) }
+    }
+    for i in 0..c.turns.len() {
+        if c.turns[i].outcome is .InProgress && going_on != .Some(c.turns[i].id.clone()) {
+            c.turns[i].outcome = .Interrupted
+        }
+    }
+    .Ok(move c)
+}
+
+priv fn cx_save(s: CxServer, c: Conversation) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let c = c.clone()
+    c.updated_ms = gasho.time.now_ms()
+    let _ = s.store.save(c)
+}
+
+priv fn cx_save_turn(s: CxServer, thread: str, turn: Turn) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let c: Conversation = match s.store.load(thread) { .Some(c) => c.clone(), .None => { return } }
+    let found = false
+    for i in 0..c.turns.len() {
+        if c.turns[i].id == turn.id {
+            c.turns[i] = turn.clone()
+            found = true
+        }
+    }
+    if !found { c.turns.push(turn.clone()) }
+    cx_save(s, c)
+}
+
+priv fn cx_thread(s: CxServer, c: Conversation) -> gasho.json.Value {
+    let status = gasho.json.object_new()
+    if s.busy(c.id) {
+        status.set_str("type", "active")
+        let none: Vec<gasho.json.Value> = []
+        status.set("activeFlags", gasho.json.Value.Arr(move none))
+    } else {
+        status.set_str("type", "idle")
+    }
+    let v = gasho.json.object_new()
+    v.set_str("id", c.id)
+    v.set_str("cwd", c.cwd)
+    v.set("name", match c.name { .Some(n) => gasho.json.text(n), .None => .Null })
+    v.set_str("preview", c.preview())
+    v.set("createdAt", gasho.json.num(c.created_ms / 1000))
+    v.set("updatedAt", gasho.json.num(c.updated_ms / 1000))
+    v.set("status", move status)
+    v.set_str("modelProvider", "openai")
+    v.set_str("source", "appServer")
+    v.set("ephemeral", .Bool(false))
+    v.set("path", .Null)
+    let none: Vec<gasho.json.Value> = []
+    v.set("turns", gasho.json.Value.Arr(move none))
+    v
+}
+
+priv fn cx_opened(s: CxServer, c: Conversation) -> gasho.json.Value {
+    let (tier, mode) = cx_tier_and_mode(s, c.id)
+    let sandbox = gasho.json.object_new()
+    sandbox.set_str("type", "workspaceWrite")
+    let v = gasho.json.object_new()
+    v.set("thread", cx_thread(s, c))
+    v.set_str("model", c.model ?? CODEX_MODEL.clone())
+    v.set_str("reasoningEffort", c.effort ?? "medium".clone())
+    // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.blood).
+    v.set_str("approvalPolicy", "on-request")
+    v.set("sandbox", move sandbox)
+    v.set("serviceTier", move tier)
+    v.set("collaborationMode", move mode)
+    v.set_str("cwd", c.cwd)
+    v
+}
+
+priv fn cx_empty() -> gasho.json.Value { gasho.json.object_new() }
+
+priv fn cx_page(items: Vec<gasho.json.Value>, from: u64, limit: u64) -> gasho.json.Value {
+    let page: Vec<gasho.json.Value> = []
+    let i = from
+    while i < items.len() && page.len() < limit {
+        page.push(items[i].clone())
+        i += 1
+    }
+    let v = gasho.json.object_new()
+    v.set("data", gasho.json.Value.Arr(move page))
+    v.set("nextCursor", if from + limit < items.len() { gasho.json.text("${from + limit}") } else { .Null })
+    v
+}
+
+priv fn cx_cursor(s: Option<str>) -> u64 {
+    match s {
+        .Some(c) => {
+            let n: Option<u64> = try std.num.parse_u64(c)
+            n ?? 0u64
+        }
+        .None => 0
+    }
+}
+
+priv fn cx_limit(p: gasho.json.Value, default: u64) -> u64 {
+    match p.get("limit") {
+        .Some(l) => l.as_u64() ?? default
+        .None => default
+    }
+}
+
+/// The model's one description.
+priv fn cx_models() -> gasho.json.Value {
+    let efforts: Vec<gasho.json.Value> = []
+    for e in ["low".clone(), "medium".clone(), "high".clone()] {
+        let v = gasho.json.object_new()
+        v.set_str("reasoningEffort", e)
+        efforts.push(move v)
+    }
+    let tier = gasho.json.object_new()
+    tier.set_str("id", gasho.codex.map.FAST_TIER)
+    tier.set_str("name", "Fast")
+    tier.set_str("description", "The mock's: nothing is faster")
+    let tiers: Vec<gasho.json.Value> = [move tier]
+    let m = gasho.json.object_new()
+    m.set_str("id", CODEX_MODEL)
+    m.set_str("model", CODEX_MODEL)
+    m.set_str("displayName", "GPT-5.5 Codex (mock)")
+    m.set_str("description", "The mock's only model")
+    m.set("supportedReasoningEfforts", gasho.json.Value.Arr(move efforts))
+    m.set_str("defaultReasoningEffort", "medium")
+    m.set("isDefault", .Bool(true))
+    m.set("hidden", .Bool(false))
+    m.set("serviceTiers", gasho.json.Value.Arr(move tiers))
+    let list: Vec<gasho.json.Value> = [move m]
+    let v = gasho.json.object_new()
+    v.set("data", gasho.json.Value.Arr(move list))
+    v.set("nextCursor", .Null)
+    v
+}
+
+priv fn cx_str(p: gasho.json.Value, key: str) -> Option<str> {
+    p.str_at(key)
+}
+
+priv fn cx_thread_id(p: gasho.json.Value) -> Result<str, CxError> {
+    match p.str_at("threadId") {
+        .Some(t) => .Ok(t.clone())
+        .None => .Err(cx_failed("no threadId"))
+    }
+}
+
+priv fn cx_opened_saved(mut s: CxServer, c: Conversation, p: gasho.json.Value) -> Result<gasho.json.Value, CxError> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if s.store.save(c) is .Err(e) { return .Err(cx_failed(e)) }
+    cx_screen_for(mut s, c.id, p)
+    .Ok(cx_opened(s, c))
+}
+
+/// The answer to a request of `method`.
+priv fn cx_answer(mut s: CxServer, method: str, p: gasho.json.Value, conn: u64) -> Result<gasho.json.Value, CxError> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    if method == "initialize" {
+        let v = gasho.json.object_new()
+        v.set_str("userAgent", "codex-mock")
+        return .Ok(v)
+    }
+    if method == "config/read" {
+        let config = gasho.json.object_new()
+        config.set_str("model", CODEX_MODEL)
+        let v = gasho.json.object_new()
+        v.set("config", move config)
+        return .Ok(v)
+    }
+    if method == "model/list" { return .Ok(cx_models()) }
+    if method == "account/read" { return .Ok(codex_account_value(me_of(account_current(.Codex)))) }
+    if method == "account/rateLimits/read" { return .Ok(rate_limits_read(me_of(account_current(.Codex)))) }
+    if method == "skills/list" { return .Ok(cx_skills_list(all(), p)) }
+    if method == "thread/start" {
+        let cwd: str = cx_str(p, "cwd") ?? "/".clone()
+        let c = conversation_new(gasho.managed.random_uuid(), cwd, gasho.time.now_ms())
+        c.model = cx_str(p, "model")
+        c.effort = match json_at(p, "/config/model_reasoning_effort") { .Some(e) => e.as_str(), .None => .None }
+        return cx_opened_saved(mut s, c, p)
+    }
+    if method == "thread/resume" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        cx_screen_for(mut s, c.id, p)
+        return .Ok(cx_opened(s, c))
+    }
+    if method == "thread/read" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        return .Ok(cx_opened(s, c))
+    }
+    if method == "thread/fork" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        c.id = gasho.managed.random_uuid()
+        c.name = .None
+        c.created_ms = gasho.time.now_ms()
+        c.updated_ms = c.created_ms
+        // The turns go with the fork, as Codex copies the rollout.
+        return cx_opened_saved(mut s, c, p)
+    }
+    if method == "thread/name/set" {
+        let id = cx_thread_id(p)?
+        let name = cx_str(p, "name")
+        let c: Conversation = match s.store.load(id) {
+            .Some(c) => c.clone()
+            .None => { return .Err(cx_failed("no such thread")) }
+        }
+        c.name = name.clone()
+        cx_save(s, c)
+        let n = cx_params(id)
+        n.set("threadName", match name { .Some(x) => gasho.json.text(x), .None => .Null })
+        cx_notify(mut s, "thread/name/updated", n)
+        return .Ok(cx_empty())
+    }
+    if method == "thread/settings/update" {
+        let id = cx_thread_id(p)?
+        let w = cx_switched_of(s, id)
+        if p.get("serviceTier") is .Some(tier) {
+            w.fast = .Some(tier.as_str() == .Some(gasho.codex.map.FAST_TIER.clone()))
+        }
+        if json_at(p, "/collaborationMode/mode") is .Some(mode) {
+            w.plan = mode.as_str() == .Some("plan".clone())
+        }
+        cx_switch(mut s, id, move w)
+        return .Ok(cx_empty())
+    }
+    if method == "thread/goal/set" {
+        let id = cx_thread_id(p)?
+        let w = cx_switched_of(s, id)
+        w.goal = cx_str(p, "objective")
+        let _ = s.switched.insert(id.clone(), move w)
+        return .Ok(cx_empty())
+    }
+    if method == "thread/unsubscribe" || method == "thread/inject_items" || method == "thread/shellCommand" || method == "thread/compact/start" {
+        return .Ok(cx_empty())
+    }
+    if method == "thread/list" {
+        let cwd = cx_str(p, "cwd")
+        let list: Vec<gasho.json.Value> = []
+        for c in s.store.all() {
+            if cwd is .Some(w) {
+                if c.cwd != w { continue }
+            }
+            list.push(cx_thread(s, c))
+        }
+        return .Ok(cx_page(list, cx_cursor(cx_str(p, "cursor")), cx_limit(p, 50)))
+    }
+    if method == "thread/turns/list" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        let desc = cx_str(p, "sortDirection") == .Some("desc".clone())
+        let view: str = cx_str(p, "itemsView") ?? "".clone()
+        let with_items = view == "summary" || view == "full"
+        let turns: Vec<gasho.json.Value> = []
+        for i in 0..c.turns.len() {
+            let at = if desc { c.turns.len() - 1 - i } else { i }
+            turns.push(cx_turn_json(c.turns[at], c.cwd, with_items))
+        }
+        return .Ok(cx_page(turns, cx_cursor(cx_str(p, "cursor")), cx_limit(p, 100)))
+    }
+    if method == "thread/items/list" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        let list: Vec<gasho.json.Value> = []
+        for t in c.turns {
+            for item in items_of(t, c.cwd) {
+                let v = gasho.json.object_new()
+                v.set_str("turnId", t.id)
+                v.set("item", item.clone())
+                list.push(move v)
+            }
+        }
+        return .Ok(cx_page(list, cx_cursor(cx_str(p, "cursor")), cx_limit(p, 200)))
+    }
+    if method == "turn/start" {
+        let id = cx_thread_id(p)?
+        let c = s.load(id)?
+        if s.busy(id) { return .Err(cx_failed("a turn is running")) }
+        let texts: Vec<str> = []
+        // The skill "/" named, as gasho-daemon gives it with the text.
+        let skill: Option<str> = .None
+        if p.get("input") is .Some(input) {
+            if input is .Arr(parts) {
+                for part in parts {
+                    if part.str_at("text") is .Some(t) { texts.push(t.clone()) }
+                    let kind: str = part.str_at("type") ?? "".clone()
+                    if kind == "skill" && skill.is_none() { skill = part.str_at("name") }
+                }
+            }
+        }
+        let prompt = std.text.join(texts, "\n")
+        let part = gasho.managed.random_uuid()
+        let turn_id = "turn-${part[0..8]}"
+        let t = Turn { id: turn_id.clone(), prompt: prompt.clone(), events: [], outcome: .InProgress, usage: Usage {}, started_ms: 0 }
+        s.runs.push(CxRun { thread: id.clone(), conn: conn, turn: move t, cwd: c.cwd.clone(), prompt: move prompt, skill: skill, n: c.turns.len(), wake: 0, phase: .Start, outcome: .Completed, giving: giving_new(), got: std.bytes.Bytes.new() })
+        let turn = gasho.json.object_new()
+        turn.set_str("id", turn_id)
+        turn.set_str("status", "inProgress")
+        let none: Vec<gasho.json.Value> = []
+        turn.set("items", gasho.json.Value.Arr(move none))
+        turn.set("error", .Null)
+        let v = gasho.json.object_new()
+        v.set("turn", move turn)
+        return .Ok(v)
+    }
+    if method == "turn/interrupt" {
+        let id = cx_thread_id(p)?
+        let turn = cx_str(p, "turnId")
+        for i in 0..s.runs.len() {
+            if s.runs[i].thread != id { continue }
+            let matches = match turn { .Some(t) => t == s.runs[i].turn.id, .None => true }
+            if matches { s.runs[i].cancel = true }
+        }
+        return .Ok(cx_empty())
+    }
+    .Err(CxError { code: -32601, message: "the mock does not do $method" })
+}
+
+/// Asks the client, whose answer comes to the turn (`id` is what it is answered by).
+priv fn cx_ask(mut s: CxServer, conn: u64, method: str, params: gasho.json.Value) -> u64 {
+    let req: u64 = 0
+    for i in 0..s.conns.len() {
+        if s.conns[i].id == conn {
+            req = s.conns[i].next
+            s.conns[i].next += 1
+        }
+    }
+    let v = gasho.json.object_new()
+    v.set("id", gasho.json.num(req.to_i64()))
+    v.set_str("method", method)
+    v.set("params", params.clone())
+    cx_send(mut s, conn, v)
+    req
+}
+
+priv fn cx_conn_gone(s: CxServer, conn: u64) -> bool {
+    for c in s.conns {
+        if c.id == conn { return c.gone }
+    }
+    true
+}
+
+// ---- A call of a tool, on a thread of its own ----
+
+priv struct ToolJob {
+    env: Option<ScreenEnv>
+    tool: str
+    input: gasho.json.Value
+    fd: i32
+}
+
+priv fn tool_job(move job: ToolJob) needs { std.sys.Clock, gasho.c.C } {
+    if call_tool(job.env.clone(), job.tool, job.input) is .Some(c) {
+        let text = gasho.json.write(c.answer)
+        write_all_fd(job.fd, std.bytes.of_str(text))
+    }
+    gasho.c.C.fd_close(job.fd)
+}
+
+/// Calls the tool on a thread, which writes the answer on the descriptor returned; -1 when no thread started.
+pub fn start_tool_call(env: Option<ScreenEnv>, tool: str, input: gasho.json.Value, mut threads: Vec<std.sys.Thread<()>>) -> i32 needs { std.sys.Threads, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let pipe = gasho.c.C.pipe()
+    let read_end = (pipe & 0xffffffff).to_i32()
+    let write_end = (pipe >> 32).to_i32()
+    let job = ToolJob { env: env.clone(), tool: tool.clone(), input: input.clone(), fd: write_end }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, tool_job) {
+        .Ok(t) => {
+            threads.push(move t)
+            read_end
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            gasho.c.C.fd_close(arg.fd)
+            gasho.c.C.fd_close(read_end)
+            -1
+        }
+    }
+}
+
+/// Reads what a tool call's thread wrote. True once it is all there.
+pub fn read_tool_call(fd: i32, mut got: std.bytes.Bytes) -> bool needs { gasho.c.C } {
+    let buf: Vec<u8> = []
+    for _ in 0..65536u64 { buf.push(0) }
+    let n = gasho.c.C.fd_read(fd, mut buf)
+    if n <= 0 { return true }
+    for b in 0..n.to_u64() { got.push_byte(buf[b]) }
+    false
+}
+
+/// What the thread wrote.
+pub fn tool_called(got: std.bytes.Bytes) -> Option<Called> {
+    match try { gasho.json.parse(std.text.from_utf8_lossy(got.view_of()))? } {
+        .Ok(v) => .Some(Called { answer: v.clone() })
+        .Err(_) => .None
+    }
+}
+
+// ---- A turn ----
+
+priv fn cx_item_id(turn: Turn) -> str {
+    "${turn.id}-${turn.events.len()}"
+}
+
+/// The text `text` is added to the turn as an item, completed.
+priv fn cx_ended(mut s: CxServer, mut r: CxRun, text: str) {
+    let id = cx_item_id(r.turn)
+    r.turn.events.push(.Text { id: id, text: text.clone() })
+    cx_item_done(mut s, r.thread, r.turn, r.cwd)
+}
+
+priv fn cx_pace_again(mut r: CxRun, pace_ms: u64) needs { std.sys.Clock } {
+    r.phase = .Pace
+    r.i += 1
+    r.wake = gasho.time.now_ms() + pace_ms.to_i64()
+}
+
+priv fn cx_step_done(mut s: CxServer, mut r: CxRun) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    cx_save_turn(s, r.thread, r.turn)
+    cx_pace_again(mut r, s.pace_ms)
+}
+
+/// Ends the turn.
+priv fn cx_finish(mut s: CxServer, mut r: CxRun) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    r.turn.outcome = r.outcome
+    r.turn.completed_ms = .Some(gasho.time.now_ms())
+    cx_save_turn(s, r.thread, r.turn)
+    let total = match s.store.load(r.thread) { .Some(c) => c.tokens(), .None => r.turn.usage }
+    let usage = gasho.json.object_new()
+    usage.set("total", token_json(total))
+    usage.set("last", token_json(r.turn.usage))
+    usage.set("modelContextWindow", gasho.json.num(CONTEXT_WINDOW.to_i64()))
+    let p = cx_params(r.thread)
+    p.set_str("turnId", r.turn.id)
+    p.set("tokenUsage", move usage)
+    cx_notify(mut s, "thread/tokenUsage/updated", p)
+    let limits = gasho.json.object_new()
+    limits.set("rateLimits", rate_limits_of(me_of(account_current(.Codex))))
+    cx_notify(mut s, "account/rateLimits/updated", limits)
+    let done = cx_params(r.thread)
+    done.set("turn", cx_turn_json(r.turn, r.cwd, false))
+    cx_notify(mut s, "turn/completed", done)
+    cx_status(mut s, r.thread, "idle", "")
+    if !r.left.is_empty() {
+        s.ending.push(CxEnding { at: gasho.time.now_ms() + background_time(s.background_floor).to_i64(), thread: r.thread.clone(), turn: r.turn.id.clone(), cwd: r.cwd.clone(), left: r.left.clone() })
+    }
+}
+
+/// Starts the step `r.i` of the turn. True when the turn ended.
+priv fn cx_step(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Thread<()>>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    if r.i >= r.steps.len() || r.cancel {
+        if r.cancel && r.i < r.steps.len() { r.outcome = .Interrupted }
+        cx_finish(mut s, mut r)
+        return true
+    }
+    let thread = r.thread.clone()
+    let turn_id = r.turn.id.clone()
+    match r.steps[r.i].clone() {
+        .Text(text) => {
+            let said = r.giving.told(answered(text, r.answer.clone()))
+            let said = cx_switches(s, thread).told(said)
+            let id = cx_item_id(r.turn)
+            let started = gasho.json.object_new()
+            started.set_str("type", "agentMessage")
+            started.set_str("id", id)
+            started.set_str("text", "")
+            cx_item(mut s, "item/started", thread, turn_id, started)
+            let list: Vec<str> = []
+            for p in pieces(said) { list.push(p.clone()) }
+            r.phase = .Pieces { id: id, text: said, pieces: move list, next: 0 }
+            r.wake = 0
+        }
+        .Command { command, output, ask } => {
+            let id = cx_item_id(r.turn)
+            cx_item(mut s, "item/started", thread, turn_id, command_item(id, command, r.cwd, "", "inProgress"))
+            if ask {
+                cx_status(mut s, thread, "active", "waitingOnApproval")
+                let asked = cx_params(thread)
+                asked.set_str("turnId", turn_id)
+                asked.set_str("itemId", id)
+                asked.set_str("command", command)
+                asked.set_str("cwd", r.cwd)
+                asked.set_str("reason", "見本のファイルを作ります（モック）")
+                let decisions: Vec<gasho.json.Value> = [gasho.json.text("accept"), gasho.json.text("acceptForSession"), gasho.json.text("decline"), gasho.json.text("cancel")]
+                asked.set("availableDecisions", gasho.json.Value.Arr(move decisions))
+                let req = cx_ask(mut s, r.conn, "item/commandExecution/requestApproval", asked)
+                r.reply = .None
+                r.phase = .Approval { req: req, item: id, command: command.clone(), output: output.clone() }
+            } else {
+                return cx_command_done(mut s, mut r, id, command, output, "completed")
+            }
+        }
+        .Wait { waits_for, then } => {
+            // Run as any command: gasho-daemon reads what the session waits for from the command itself
+            // (daemon/awaiting.blood), as Codex's sandbox keeps the control socket from it.
+            let id = cx_item_id(r.turn)
+            let command = wait_command(waits_for, then)
+            cx_item(mut s, "item/started", thread, turn_id, command_item(id, command, r.cwd, "", "inProgress"))
+            r.turn.events.push(.Command { id: id, command: command, output: wait_output(thread, waits_for, then), status: "completed".clone() })
+            cx_item_done(mut s, thread, r.turn, r.cwd)
+            cx_step_done(mut s, mut r)
+        }
+        .Question(question) => {
+            let id = cx_item_id(r.turn)
+            cx_status(mut s, thread, "active", "waitingOnUserInput")
+            let asked = cx_params(thread)
+            asked.set_str("turnId", turn_id)
+            asked.set_str("itemId", id)
+            let questions: Vec<gasho.json.Value> = [cx_question_json(question)]
+            asked.set("questions", gasho.json.Value.Arr(move questions))
+            let req = cx_ask(mut s, r.conn, "item/tool/requestUserInput", asked)
+            r.reply = .None
+            r.phase = .Asked { req: req, item: id, question: question.clone() }
+        }
+        .Background(b) => {
+            // A command the turn does not wait for: its item has no end in the turn, and gasho-daemon lists it in the
+            // background once the turn has ended, until its end.
+            let id = cx_item_id(r.turn)
+            cx_item(mut s, "item/started", thread, turn_id, command_item(id, b.command, r.cwd, "", "inProgress"))
+            r.turn.events.push(.Command { id: id.clone(), command: b.command.clone(), output: "".clone(), status: "inProgress".clone() })
+            r.left.push(CxLeft { id: id, background: b.clone() })
+            cx_step_done(mut s, mut r)
+        }
+        // Only Claude Code's scenarios (scenario.blood).
+        .Plan(_) => cx_step_done(mut s, mut r)
+        .SendFile { .. } => cx_step_done(mut s, mut r)
+        .Subagent(_) => cx_step_done(mut s, mut r)
+        .Automation(_) => cx_step_done(mut s, mut r)
+        .OlderPageError(_) => cx_step_done(mut s, mut r)
+        .Image(rel) => {
+            let _ = write_image(r.cwd, rel)
+            cx_step_done(mut s, mut r)
+        }
+        .Tool { name, input, output } => {
+            let id = cx_item_id(r.turn)
+            cx_item(mut s, "item/started", thread, turn_id, mcp_item(id, name, input, .None))
+            r.turn.events.push(.Tool { id: id, name: name.clone(), input: input.clone(), output: output.clone(), error: false })
+            cx_item_done(mut s, thread, r.turn, r.cwd)
+            cx_step_done(mut s, mut r)
+        }
+        .Call { tool, input, may_refuse } => {
+            let input = r.giving.input(tool, input.clone())
+            let env: Option<ScreenEnv> = s.screens.lookup(thread)
+            let has = match env { .Some(e) => e.has(tool), .None => false }
+            if !has {
+                // Codex has no such tool: the thread was not given it.
+                cx_ended(mut s, mut r, no_tools_text(tool, mock_home()))
+                cx_finish(mut s, mut r)
+                return true
+            }
+            let id = cx_item_id(r.turn)
+            cx_item(mut s, "item/started", thread, turn_id, mcp_item(id, tool, input, .None))
+            // As Codex calls it: approved (default_tools_approval_mode), and waited for.
+            let read_end = start_tool_call(env, tool, input, mut threads)
+            if read_end < 0 {
+                cx_finish(mut s, mut r)
+                return true
+            }
+            r.got = std.bytes.Bytes.new()
+            r.called = false
+            r.phase = .Calling { fd: read_end, item: id, tool: tool.clone(), input: move input, may_refuse: may_refuse }
+        }
+        .PlanMode(on) => {
+            let w = cx_switched_of(s, thread)
+            w.plan = on
+            cx_switch(mut s, thread, move w)
+            cx_step_done(mut s, mut r)
+        }
+        .Limit(l) => {
+            if mock_home() is .Some(h) {
+                if limit_step(h, LIMIT_CODEX, l, gasho.time.now_ms()).is_some() {
+                    r.turn.error = .Some(CODEX_LIMIT_TEXT.clone())
+                    r.outcome = .Failed
+                    cx_finish(mut s, mut r)
+                    return true
+                }
+            }
+            cx_step_done(mut s, mut r)
+        }
+        .Fail(message) => {
+            let e = gasho.json.object_new()
+            e.set_str("message", message)
+            let p = cx_params(thread)
+            p.set_str("turnId", turn_id)
+            p.set("willRetry", .Bool(false))
+            p.set("error", move e)
+            cx_notify(mut s, "error", p)
+            r.turn.error = .Some(message.clone())
+            r.outcome = .Failed
+            cx_finish(mut s, mut r)
+            return true
+        }
+    }
+    false
+}
+
+/// A command ended with `status` ("completed" or "declined"). True when the turn ended.
+priv fn cx_command_done(mut s: CxServer, mut r: CxRun, id: str, command: str, output: str, status: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let shown: str = if status == "completed" { output.clone() } else { "".clone() }
+    r.turn.events.push(.Command { id: id.clone(), command: command.clone(), output: shown, status: status.clone() })
+    cx_item_done(mut s, r.thread, r.turn, r.cwd)
+    if r.cancel {
+        r.outcome = .Interrupted
+        cx_finish(mut s, mut r)
+        return true
+    }
+    if status == "declined" {
+        cx_ended(mut s, mut r, DECLINED_TEXT)
+        cx_finish(mut s, mut r)
+        return true
+    }
+    cx_step_done(mut s, mut r)
+    false
+}
+
+/// Goes on with a turn whose time or answer has come. True when it ended.
+priv fn cx_advance(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Thread<()>>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    match r.phase.clone() {
+        .Start => {
+            let reply = reply_to(r.prompt, r.skill.clone(), r.n, Agent.Codex)
+            r.steps = reply.steps.clone()
+            r.turn = Turn { id: r.turn.id.clone(), prompt: r.prompt.clone(), events: [], outcome: .InProgress, usage: reply.usage, started_ms: now }
+            cx_save_turn(s, r.thread, r.turn)
+            cx_status(mut s, r.thread, "active", "")
+            let turn = gasho.json.object_new()
+            turn.set_str("id", r.turn.id)
+            turn.set_str("status", "inProgress")
+            let none: Vec<gasho.json.Value> = []
+            turn.set("items", gasho.json.Value.Arr(move none))
+            turn.set("error", .Null)
+            let p = cx_params(r.thread)
+            p.set("turn", move turn)
+            cx_notify(mut s, "turn/started", p)
+            let user = user_item(r.turn)
+            cx_item(mut s, "item/started", r.thread, r.turn.id, user)
+            cx_item(mut s, "item/completed", r.thread, r.turn.id, user)
+            r.phase = .Pace
+            r.wake = now + s.pace_ms.to_i64()
+        }
+        .Pace => {
+            if r.wake > now { return false }
+            return cx_step(mut s, mut r, mut threads)
+        }
+        .Pieces { id, text, pieces, next } => {
+            if r.wake > now { return false }
+            if next < pieces.len() {
+                let p = cx_params(r.thread)
+                p.set_str("turnId", r.turn.id)
+                p.set_str("itemId", id)
+                p.set_str("delta", pieces[next])
+                cx_notify(mut s, "item/agentMessage/delta", p)
+                r.phase = .Pieces { id: id.clone(), text: text.clone(), pieces: pieces.clone(), next: next + 1 }
+                r.wake = now + (s.pace_ms / 3).to_i64()
+                return false
+            }
+            r.turn.events.push(.Text { id: id.clone(), text: text.clone() })
+            cx_item_done(mut s, r.thread, r.turn, r.cwd)
+            cx_step_done(mut s, mut r)
+        }
+        .Approval { req: _, item, command, output } => {
+            let reply: Option<gasho.json.Value> = r.reply.clone()
+            if reply.is_none() && !r.cancel && !cx_conn_gone(s, r.conn) { return false }
+            let answer: Option<gasho.json.Value> = if r.cancel { .None } else { reply }
+            cx_status(mut s, r.thread, "active", "")
+            let allowed = match answer {
+                .Some(a) => match a.get("decision") {
+                    .Some(d) => {
+                        let word: str = d.as_str() ?? "".clone()
+                        word == "accept" || word == "acceptForSession" || (d is .Obj(_))
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+            return cx_command_done(mut s, mut r, item, command, output, if allowed { "completed" } else { "declined" })
+        }
+        .Asked { req: _, item, question } => {
+            let reply: Option<gasho.json.Value> = r.reply.clone()
+            if reply.is_none() && !r.cancel && !cx_conn_gone(s, r.conn) { return false }
+            cx_status(mut s, r.thread, "active", "")
+            let given: Option<str> = match reply {
+                .Some(a) => if r.cancel { .None } else { cx_answer_of(a) }
+                .None => .None
+            }
+            r.turn.events.push(.Question { id: item.clone(), question: question.clone(), answer: given.clone() })
+            if r.cancel {
+                r.outcome = .Interrupted
+                cx_finish(mut s, mut r)
+                return true
+            }
+            match given {
+                .Some(a) => {
+                    r.answer = .Some(a.clone())
+                    cx_step_done(mut s, mut r)
+                }
+                .None => {
+                    cx_ended(mut s, mut r, UNANSWERED_TEXT)
+                    cx_finish(mut s, mut r)
+                    return true
+                }
+            }
+        }
+        .Calling { fd, item, tool, input, may_refuse } => {
+            if !r.called { return false }
+            gasho.c.C.fd_close(fd)
+            let called: Called = match tool_called(r.got) {
+                .Some(c) => c.clone()
+                .None => {
+                    cx_finish(mut s, mut r)
+                    return true
+                }
+            }
+            r.giving.heard(tool, called)
+            let done = screen_item(item, tool, input, called)
+            r.turn.events.push(.Tool { id: item.clone(), name: tool.clone(), input: input.clone(), output: called.text(), error: called.error() })
+            cx_item(mut s, "item/completed", r.thread, r.turn.id, done)
+            if called.error() && !may_refuse {
+                cx_ended(mut s, mut r, refused_text(tool))
+                cx_finish(mut s, mut r)
+                return true
+            }
+            cx_step_done(mut s, mut r)
+        }
+    }
+    false
+}
+
+/// Ends the commands that a turn left running in the background, one after another: their items end, as Codex ends them
+/// once their turn has ended.
+priv fn cx_end_due(mut s: CxServer) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let kept: Vec<CxEnding> = []
+    let all = s.ending.clone()
+    s.ending = []
+    for e in all {
+        if e.at > now || e.left.is_empty() {
+            kept.push(e.clone())
+            continue
+        }
+        let first = e.left[0].clone()
+        if s.store.load(e.thread) is .Some(found) {
+            let c = found.clone()
+            for i in 0..c.turns.len() {
+                if c.turns[i].id != e.turn { continue }
+                for k in 0..c.turns[i].events.len() {
+                    if c.turns[i].events[k] is .Command { id, command, .. } {
+                        if id == first.id {
+                            c.turns[i].events[k] = .Command { id: id.clone(), command: command.clone(), output: first.background.output.clone(), status: "completed".clone() }
+                        }
+                    }
+                }
+            }
+            cx_save(s, c)
+        }
+        let done = command_item(first.id, first.background.command, e.cwd, first.background.output, "completed")
+        cx_item(mut s, "item/completed", e.thread, e.turn, done)
+        let rest: Vec<CxLeft> = []
+        for i in 1..e.left.len() { rest.push(e.left[i].clone()) }
+        if !rest.is_empty() {
+            kept.push(CxEnding { at: gasho.time.now_ms() + background_time(s.background_floor).to_i64(), thread: e.thread.clone(), turn: e.turn.clone(), cwd: e.cwd.clone(), left: move rest })
+        }
+    }
+    s.ending = move kept
+}
+
+// ---- The connections ----
+
+/// What a message of a connection asks or answers.
+priv fn cx_message(mut s: CxServer, conn: u64, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let v: gasho.json.Value = match try { gasho.json.parse(text)? } { .Ok(v) => v.clone(), .Err(_) => { return } }
+    let id: gasho.json.Value = match v.get("id") { .Some(i) => i.clone(), .None => { return } }
+    match v.str_at("method") {
+        .Some(method) => {
+            let params: gasho.json.Value = v.get("params") ?? gasho.json.Value.Null
+            let reply = gasho.json.object_new()
+            reply.set("id", id.clone())
+            match cx_answer(mut s, method, params, conn) {
+                .Ok(result) => reply.set("result", result.clone())
+                .Err(e) => {
+                    let err = gasho.json.object_new()
+                    err.set("code", gasho.json.num(e.code))
+                    err.set_str("message", e.message)
+                    reply.set("error", move err)
+                }
+            }
+            cx_send(mut s, conn, reply)
+        }
+        .None => {
+            let req: u64 = match id.as_u64() { .Some(r) => r, .None => { return } }
+            let answer: gasho.json.Value = match v.get("error") {
+                .Some(e) => if e.is_null() {
+                    v.get("result") ?? gasho.json.Value.Null
+                } else {
+                    let w = gasho.json.object_new()
+                    w.set("error", e.clone())
+                    w
+                }
+                .None => v.get("result") ?? gasho.json.Value.Null
+            }
+            for i in 0..s.runs.len() {
+                if s.runs[i].conn != conn { continue }
+                let waits = match s.runs[i].phase {
+                    .Approval { req: r, .. } => r == req
+                    .Asked { req: r, .. } => r == req
+                    _ => false
+                }
+                if waits { s.runs[i].reply = .Some(answer.clone()) }
+            }
+        }
+    }
+}
+
+/// Takes what a connection sent: its handshake, then its frames.
+priv fn cx_read(mut s: CxServer, at: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let buf: Vec<u8> = []
+    for _ in 0..65536u64 { buf.push(0) }
+    let n = gasho.c.C.fd_read(s.conns[at].fd, mut buf)
+    if n <= 0 {
+        if n != -11 { s.conns[at].gone = true }
+        return
+    }
+    for i in 0..n.to_u64() { s.conns[at].input.push_byte(buf[i]) }
+    let id = s.conns[at].id
+    if !s.conns[at].open {
+        let data = std.text.from_utf8_lossy(s.conns[at].input.view_of())
+        match try data.find("\r\n\r\n") {
+            .Ok(end) => {
+                match ws_accept(data[0..end].clone()) {
+                    .Some(answer) => {
+                        for b in std.bytes.of_str(answer) { s.conns[at].out.push_byte(b) }
+                        s.conns[at].open = true
+                        let rest = data[end + 4..data.len()].clone()
+                        s.conns[at].input = std.bytes.Bytes.from_vec(std.slice.to_vec(std.bytes.of_str(rest)))
+                    }
+                    .None => { s.conns[at].gone = true }
+                }
+            }
+            .Err(_) => {}
+        }
+        if !s.conns[at].open { return }
+    }
+    let from: u64 = 0
+    let texts: Vec<str> = []
+    let bad = false
+    while true {
+        let frame: WsFrame = match ws_parse(s.conns[at].input.view_of(), from, mut bad) { .Some(f) => f.clone(), .None => { break } }
+        from += frame.used
+        if frame.opcode == 8u8 {
+            s.conns[at].gone = true
+            break
+        }
+        if frame.opcode == 9u8 {
+            ws_frame(mut s.conns[at].out, 10u8, frame.body)
+            continue
+        }
+        if frame.opcode == 10u8 { continue }
+        for b in frame.body { s.conns[at].frag.push_byte(b) }
+        if frame.fin {
+            texts.push(std.text.from_utf8_lossy(s.conns[at].frag.view_of()))
+            s.conns[at].frag.clear()
+        }
+    }
+    if bad { s.conns[at].gone = true }
+    let rest: Vec<u8> = []
+    let data = s.conns[at].input.view_of()
+    for i in from..data.len() { rest.push(data[i]) }
+    s.conns[at].input = std.bytes.Bytes.from_vec(move rest)
+    for t in texts { cx_message(mut s, id, t) }
+}
+
+priv fn cx_write(mut s: CxServer, at: u64) needs { gasho.c.C } {
+    let data = s.conns[at].out.view_of()
+    let sent = s.conns[at].sent
+    if sent >= data.len() { return }
+    let n = gasho.c.C.fd_write(s.conns[at].fd, data[sent..data.len()])
+    if n < 0 {
+        if n != -11 { s.conns[at].gone = true }
+        return
+    }
+    s.conns[at].sent += n.to_u64()
+    if s.conns[at].sent >= s.conns[at].out.len() {
+        s.conns[at].out.clear()
+        s.conns[at].sent = 0
+    }
+}
+
+/// Waits `timeout_ms` at most for what the connections and the turns have to do, and does it.
+pub fn CxApp.poll(mut a: CxApp, timeout_ms: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let until = now + timeout_ms.to_i64()
+    for r in a.server.runs {
+        if r.phase is .Start {
+            until = now
+        } else if r.phase is .Pace {
+            if r.wake < until { until = r.wake }
+        } else if r.phase is .Pieces { .. } {
+            if r.wake < until { until = r.wake }
+        } else if r.reply.is_some() || r.cancel || r.called {
+            until = now
+        }
+    }
+    for e in a.server.ending {
+        if e.at < until { until = e.at }
+    }
+    let fds: Vec<i32> = [a.server.listener]
+    let events: Vec<i32> = [1]
+    for c in a.server.conns {
+        fds.push(c.fd)
+        events.push(if c.out.len() > c.sent { 3i32 } else { 1i32 })
+    }
+    let conns = a.server.conns.len()
+    let callers: Vec<u64> = []
+    for i in 0..a.server.runs.len() {
+        if a.server.runs[i].phase is .Calling { fd, .. } {
+            fds.push(fd)
+            events.push(1)
+            callers.push(i)
+        }
+    }
+    let wait = if until > now { until - now } else { 0 }
+    let _ = gasho.c.C.poll(fds, mut events, wait)
+    // A new connection.
+    if a.server.listener >= 0 && events[0] != 0 {
+        let fd = gasho.c.C.unix_accept(a.server.listener)
+        if fd >= 0 {
+            gasho.c.C.fd_nonblock(fd.to_i32(), 1u8)
+            let id = a.server.next_conn
+            a.server.next_conn += 1
+            a.server.conns.push(CxConn { id: id, fd: fd.to_i32(), input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), frag: std.bytes.Bytes.new() })
+        }
+    }
+    // The answers of the tools (the turns' indexes are as they were: nothing here adds or removes a turn).
+    for k in 0..callers.len() {
+        if events[1 + conns + k] == 0 { continue }
+        let i = callers[k]
+        if a.server.runs[i].phase is .Calling { fd, .. } {
+            if read_tool_call(fd, mut a.server.runs[i].got) { a.server.runs[i].called = true }
+        }
+    }
+    for i in 0..conns {
+        if events[1 + i] & 1 != 0 { cx_read(mut a.server, i) }
+    }
+    // The turns.
+    let all = a.server.runs.clone()
+    a.server.runs = []
+    for r in all {
+        let run = r.clone()
+        // While it goes on, it counts as running (load): it is back before anything reads.
+        if !cx_advance(mut a.server, mut run, mut a.threads) { a.server.runs.push(move run) }
+    }
+    cx_end_due(mut a.server)
+    for i in 0..a.server.conns.len() { cx_write(mut a.server, i) }
+    let kept: Vec<CxConn> = []
+    for c in a.server.conns {
+        if c.gone {
+            gasho.c.C.fd_close(c.fd)
+        } else {
+            kept.push(c.clone())
+        }
+    }
+    a.server.conns = move kept
+}
+
+/// Closes the server: its connections, and the threads of its calls.
+pub fn CxApp.close(move a: CxApp) needs { gasho.c.C } {
+    let CxApp { server, threads } = move a
+    for c in server.conns { gasho.c.C.fd_close(c.fd) }
+    if server.listener >= 0 { gasho.c.C.fd_close(server.listener) }
+    match threads.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}

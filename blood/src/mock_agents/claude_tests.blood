@@ -1,0 +1,1361 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of claude.rs.
+namespace gasho.mock
+
+const CL_SID: str = "00000000-0000-4000-8000-0000000000aa"
+const CL_SAMPLE_SID: str = "00000000-0000-4000-8000-00000000c1a0"
+
+/// A folder of the mocks with an account of Claude Code in it, as gasho-daemon makes it (prepare): the account's folder.
+priv fn cl_account_dir(mocks: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let dir = "$mocks/accounts/claude/0f8fad5b-d9cb-469f-a165-70867728950e"
+    mt_mkdir(dir)
+    mt_mkdir("$mocks/claude")
+    dir
+}
+
+// Rust: mock_agents::claude::tests::the_models_are_answered_as_claude_code_does_so_that_they_are_known_before_any_session_has_run
+test "the models are answered as Claude Code does" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let request = ag_json(gasho.sessions.model_catalog.request().trim().clone())
+        let catalog: Vec<gasho.proto.CatalogModel> = match gasho.sessions.model_catalog.catalog_of(gasho.json.write(claude_control_answer(request))) {
+            .Some(c) => c.clone()
+            .None => { assert false
+                return }
+        }
+        let values: Vec<str> = []
+        for m in catalog { values.push(m.value.clone()) }
+        let aliases: Vec<str> = []
+        for a in gasho.sessions.model_catalog.aliases() { aliases.push(a.clone()) }
+        assert std.text.join(values, ",") == std.text.join(aliases, ",")
+        let fast: Vec<str> = []
+        for m in catalog { if m.fast == .Some(true) { fast.push(m.value.clone()) } }
+        for i in 1..catalog.len() {
+            // A session started on it is on the model of that name.
+            let (_, name) = model_of(.Some(catalog[i].value.clone()))
+            assert name == catalog[i].display_name
+            assert catalog[i].effort_levels.is_some()
+        }
+        // An input's `fast` goes by it.
+        assert std.text.join(fast, ",") == "default,opus,fable"
+    }
+}
+
+// Rust: mock_agents::claude::tests::auth_login_gives_the_url_asks_again_after_a_short_code_and_logs_the_account_in_as_gasho_daemon_reads_it
+test "claude auth login asks again after a short code and logs the account in" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = cl_account_dir(mocks)
+        let account = account_of(.Claude, mocks, .Some(dir.clone()))
+        let (said, code) = claude_auth_status(account)
+        assert code == 1
+        assert gasho.accounts.claude_state_of(gasho.json.write(said)).status == .LoginRequired
+        let (code, out) = cl_login_with(account, "abc\n4/0AbCdEfGh#state\n")
+        assert code == 0
+        // What accounts.blood waits for: the URL, and the question; asked again after the short code.
+        assert gasho.accounts.url_in(out) == .Some("https://example.com/gasho-mock-login?agent=claude".clone())
+        assert out.split(gasho.accounts.CLAUDE_ASKS).len() == 3
+        assert out.contains("Invalid code")
+        let (said, _) = claude_auth_status(account)
+        let st = gasho.accounts.claude_state_of(gasho.json.write(said))
+        assert st.status == .Available
+        assert st.email == .Some("claude-1@example.com".clone())
+        assert st.plan == .Some("pro".clone())
+        // Only its login file, which gasho-daemon keeps of the folder.
+        match try std.sys.Fs.list(dir) {
+            .Ok(entries) => assert entries.len() == 1 && entries[0].name == ".credentials.json"
+            .Err(_) => assert false
+        }
+        // "home" is another account.
+        let (home, _) = claude_auth_status(account_of(.Claude, mocks, .None))
+        assert gasho.accounts.claude_state_of(gasho.json.write(home)).email == .Some(HOME_EMAIL.clone())
+    }
+}
+
+/// Runs claude_auth_login with `typed` on its input: its exit code and what it wrote.
+priv fn cl_login_with(account: Account, typed: str) -> (i32, str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let input = gasho.c.C.pipe()
+    let output = gasho.c.C.pipe()
+    write_all_fd((input >> 32).to_i32(), std.bytes.of_str(typed))
+    gasho.c.C.fd_close((input >> 32).to_i32())
+    let code = claude_auth_login(account, (input & 0xffffffff).to_i32(), (output >> 32).to_i32())
+    gasho.c.C.fd_close((input & 0xffffffff).to_i32())
+    gasho.c.C.fd_close((output >> 32).to_i32())
+    let all: Vec<u8> = []
+    loop {
+        let buf: Vec<u8> = []
+        for _ in 0..4096u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read((output & 0xffffffff).to_i32(), mut buf)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { all.push(buf[i]) }
+    }
+    gasho.c.C.fd_close((output & 0xffffffff).to_i32())
+    (code, std.text.from_utf8_lossy(all[0..all.len()]).clone())
+}
+
+// Rust: mock_agents::claude::tests::auth_login_ends_without_a_login_when_its_terminal_closes
+test "claude auth login ends without a login when its terminal closes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = cl_account_dir(mocks)
+        let account = account_of(.Claude, mocks, .Some(dir.clone()))
+        let (code, _) = cl_login_with(account, "ab\n")
+        assert code == 1
+        assert account.identity().is_none()
+    }
+}
+
+// ---- The screen ----
+
+/// The screen as gasho-daemon reads it from the terminal host's dump.
+priv fn cl_screen(tui: Tui) -> gasho.screen.Screen needs { gasho.c.C } {
+    gasho.screen.read_screen(std.text.join(tui.render(50, 50), "\n"))
+}
+
+priv fn cl_tui() -> Tui {
+    let banner: Vec<str> = [" ▐▛███▜▌   Claude Code v$CLAUDE_VERSION", "▝▜█████▛▘  Opus 5.5 · Claude Max".clone(), "  ▘▘ ▝▝    /w".clone()]
+    Tui { banner: move banner }
+}
+
+// Rust: mock_agents::claude::tests::the_screen_is_read_as_claude_codes_an_empty_box_and_a_model
+test "the screen is read as Claude Code's: an empty box and a model" {
+    provide { gasho.c.C } {
+        let t = cl_tui()
+        let screen = cl_screen(t)
+        let lines: u64 = 0
+        for _ in std.text.lines(screen.plain) { lines += 1 }
+        assert lines == 50
+        assert gasho.screen.prompt_box_lines(screen.plain).is_some()
+        assert gasho.screen.typed_in_box(screen) == .Some("".clone())
+        assert gasho.screen.banner_model(screen.plain) == .Some("Opus 5.5".clone())
+        assert gasho.screen.status_line(screen.plain).is_none()
+    }
+}
+
+priv struct ClMode {
+    flag: Option<str>
+    read: Option<str>
+}
+
+priv fn cl_mode(flag: str, read: str) -> ClMode {
+    ClMode { flag: if flag.is_empty() { .None } else { .Some(flag.clone()) }, read: if read.is_empty() { .None } else { .Some(read.clone()) } }
+}
+
+// Rust: mock_agents::claude::tests::the_permission_mode_it_started_in_is_read_from_under_the_box_as_claude_codes_fast_mode_or_not
+test "the permission mode is read from under the box, fast mode or not" {
+    provide { gasho.c.C } {
+        let t = cl_tui()
+        let modes: Vec<ClMode> = [cl_mode("", "manual"), cl_mode("default", "manual"), cl_mode("manual", "manual"), cl_mode("acceptEdits", "acceptEdits"), cl_mode("plan", "plan"), cl_mode("auto", "auto"), cl_mode("dontAsk", "dontAsk"), cl_mode("bypassPermissions", "")]
+        let fasts: Vec<bool> = [false, true]
+        for fast in fasts {
+            t.fast = fast
+            for m in modes {
+                t.permission_mode = m.flag.clone()
+                let screen = cl_screen(t)
+                assert gasho.screen.permission_mode_shown(screen.plain) == m.read
+                assert gasho.screen.prompt_fast(screen.plain) == fast
+            }
+        }
+    }
+}
+
+// Rust: mock_agents::claude::tests::the_box_is_read_under_the_figures_whatever_part_of_their_json_is_on_the_screen
+test "the box is read under the figures whatever part of their JSON is on screen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, gasho.c.C, std.mem.Arena } {
+        let answer = reply_to("図を見せて", .None, 0, .Claude)
+        assert answer.steps.len() == 1
+        let text: str = match answer.steps[0].clone() {
+            .Text(t) => t.clone()
+            _ => { assert false
+                return }
+        }
+        let t = cl_tui()
+        t.busy = true
+        let written = "⏺ "
+        for piece in pieces(text) {
+            written = "$written$piece"
+            let lines: Vec<str> = []
+            for l in written.split("\n") { lines.push(l.clone()) }
+            t.lines = move lines
+            let screen = cl_screen(t)
+            let count: u64 = 0
+            for l in std.text.lines(screen.plain) {
+                count += 1
+                let width: u64 = 0
+                for c in l.chars() { width += width_of(c) }
+                assert width <= 50
+            }
+            assert count == 50
+            assert gasho.screen.prompt_box_lines(screen.plain).is_some()
+            assert gasho.screen.typed_in_box(screen) == .Some("".clone())
+            assert gasho.dialogs.permission_dialog(screen.plain).is_none()
+            t.input = "次の文".clone()
+            assert gasho.screen.prompt_holds(cl_screen(t), "次の文")
+            t.input = "".clone()
+        }
+    }
+}
+
+// Rust: mock_agents::claude::tests::what_is_typed_shows_in_the_box_and_a_long_paste_as_pasted_text
+test "what is typed shows in the box and a long paste as pasted text" {
+    provide { gasho.c.C } {
+        let t = cl_tui()
+        t.input = "こんにちは、モックのエージェント".clone()
+        assert gasho.screen.prompt_holds(cl_screen(t), "こんにちは、モックのエージェント")
+        let paste = ""
+        for _ in 0..10u64 { paste = "${paste}x\n" }
+        t.input = paste.clone()
+        assert gasho.screen.prompt_holds(cl_screen(t), paste)
+    }
+}
+
+// Rust: mock_agents::claude::tests::the_permission_dialog_is_read_as_claude_codes_with_the_command_between_its_dashes
+test "the permission dialog is read with the command between its dashes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, gasho.c.C, std.mem.Arena } {
+        let t = cl_tui()
+        t.dialog = .Some(Dialog { asked: .Command(asked_command()), selected: 0 })
+        let s = cl_screen(t).plain.clone()
+        match gasho.dialogs.permission_dialog(s) {
+            .Some(options) => assert options.len() == 3 && options[0].selected
+            .None => assert false
+        }
+        match gasho.dialogs.permission_dialog_text(s) {
+            .Some(text) => {
+                assert text.top
+                assert std.text.trim(text.lines[0]) == "Bash command"
+                let found = false
+                for l in text.lines { if std.text.trim(l) == asked_command() { found = true } }
+                assert found
+            }
+            .None => assert false
+        }
+        assert gasho.screen.at_bottom(s, gasho.screen.PERMISSION_PROMPT_RE, 15)
+    }
+}
+
+priv fn cl_key(k: Key) -> str {
+    match k {
+        .Text(t) => "text:$t"
+        .Paste(t) => "paste:$t"
+        .Enter => "enter".clone()
+        .Esc => "esc".clone()
+        .Up => "up".clone()
+        .ShiftTab => "shifttab".clone()
+        .Backspace => "backspace".clone()
+        .ClearLine => "clearline".clone()
+        _ => "other".clone()
+    }
+}
+
+// Rust: mock_agents::claude::tests::keys_are_read_as_the_terminal_host_sends_them
+test "keys are read as the terminal host sends them" {
+    let (keys, rest) = keys_of(std.bytes.of_str("あ\u{1b}[200~a\rb\u{1b}[201~\r\u{1b}\u{1b}[A\u{1b}[Z\u{7f}\u{15}"))
+    let shown: Vec<str> = []
+    for k in keys { shown.push(cl_key(k)) }
+    assert std.text.join(shown, " ") == "text:あ paste:a\nb enter esc up shifttab backspace clearline"
+    assert rest.is_empty()
+    let (keys, rest) = keys_of(std.bytes.of_str("\u{1b}[200~half"))
+    assert keys.is_empty()
+    assert std.text.from_utf8_lossy(rest[0..rest.len()]) == "\u{1b}[200~half"
+}
+
+// Rust: mock_agents::claude::tests::args_are_read_with_or_without_an_equals_sign
+test "claude args are read with or without an equals sign" {
+    let args: Vec<str> = ["--remote-control=x".clone(), "--resume".clone(), "abc".clone(), "--fork-session".clone(), "--model=sonnet".clone(), "--permission-mode".clone(), "manual".clone(), "--settings".clone(), r#"{"statusLine":{"command":"s"}}"#.clone()]
+    let a = claude_args_of(args)
+    assert a.resume == .Some("abc".clone())
+    assert a.fork
+    assert a.model == .Some("sonnet".clone())
+    assert a.permission_mode == .Some("manual".clone())
+    assert match a.settings { .Some(s) => cx_str_at(s, "statusLine/command") == "s", .None => false }
+    let (model, _) = model_of(.Some("sonnet".clone()))
+    assert model == "claude-sonnet-5-5"
+    let new_args: Vec<str> = ["--session-id".clone(), "abc".clone()]
+    let new = claude_args_of(new_args)
+    assert new.session_id == .Some("abc".clone()) && new.resume.is_none()
+}
+
+// Rust: mock_agents::claude::tests::hooks_are_found_by_event_and_matcher_and_a_decision_is_read_from_what_they_print
+test "hooks are found by event and matcher and a decision is read" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let settings: Vec<gasho.json.Value> = [
+            ag_json(r#"{ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "a", "timeout": 3600 }] }] } }"#),
+            ag_json(r#"{ "hooks": { "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "b" }] }] } }"#),
+        ]
+        let found = hooks_for(settings, "PermissionRequest", .Some("Bash".clone()))
+        assert found.len() == 1 && found[0].command == "a" && found[0].timeout_ms == 3600000
+        assert hooks_for(settings, "PermissionRequest", .Some("AskUserQuestion".clone())).len() == 2
+        assert cl_decided(decision_of(r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#)) == "allow"
+        assert cl_decided(decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"deny","interrupt":true}}}"#)) == "deny stop"
+        assert cl_decided(decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedInput":{"a":1}}}}"#)) == "allow {\"a\":1}"
+        assert cl_decided(decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"m","interrupt":false}}}"#)) == "deny go m"
+        assert decision_of("").is_none()
+        assert run_command("cat", "{\"a\":1}", 5000) == .Some("{\"a\":1}".clone())
+    }
+}
+
+priv fn cl_decided(d: Option<Decided>) -> str {
+    match d {
+        .Some(x) => match x {
+            .Allow(input) => match input { .Some(i) => "allow ${gasho.json.write(i)}", .None => "allow".clone() }
+            .Deny { stop, message } => {
+                let how: str = if stop { "deny stop".clone() } else { "deny go".clone() }
+                match message { .Some(m) => "$how $m", .None => how }
+            }
+        }
+        .None => "none".clone()
+    }
+}
+
+// Rust: mock_agents::claude::tests::the_sample_transcript_is_read_by_gasho_as_a_past_conversation_with_its_turns
+test "the sample transcript is read as a past conversation with its turns" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        assert write_sample(dir, "/w", CL_SAMPLE_SID) is .Ok(_)
+        // Written again, it is the same one: not a second.
+        assert write_sample(dir, "/w", CL_SAMPLE_SID) is .Ok(_)
+        let open: Set<str> = Set.new()
+        let past = gasho.sessions.history.past_conversations(dir, "/w", false, open, 10)
+        assert past.len() == 1
+        assert past[0].title == .Some(SAMPLE_TITLE.clone())
+        let file = claude_transcript_file(dir, "/w", CL_SAMPLE_SID)
+        let text: str = gasho.fsx.read_text(file) ?? "".clone()
+        // ls and touch, then the steps' two commands and their four set_steps.
+        assert text.split("\"type\":\"tool_use\"").len() == 9
+        assert text.split("\"name\":\"mcp__gasho__set_steps\"").len() == 5
+        assert text.contains("isApiErrorMessage")
+        assert text.contains("\"cache_read_input_tokens\"")
+    }
+}
+
+// Rust: mock_agents::claude::tests::set_steps_is_named_as_claude_code_names_a_tool_of_gashos_mcp_server
+test "set_steps is named as Claude Code names a tool of Gasho's MCP server" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let input = set_steps_input(0)
+        let want = ag_json("{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__gasho__set_steps\"}")
+        want.set("input", input.clone())
+        assert gasho.json.write(mcp_use("toolu_1", "set_steps", input)) == gasho.json.write(want)
+    }
+}
+
+// Rust: mock_agents::claude::tests::the_slash_lists_the_scenarios_of_claude_code_and_one_typed_from_it_runs
+test "the slash lists the scenarios of Claude Code and one typed from it runs" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let claude = "${t.path()}/claude"
+        let cwd = "${t.path()}/w"
+        mt_mkdir(cwd)
+        // One left from before, of a scenario that is no more.
+        mt_mkdir(commands_dir(claude))
+        std.sys.Fs.write("${commands_dir(claude)}/gone.md", std.bytes.of_str("Gone\n"))?
+        let more: Vec<File> = [added_file()]
+        let scenarios = scenarios_with(move more)
+        assert write_commands(claude, scenarios) is .Ok(_)
+        let plugins: Vec<str> = []
+        let listed = gasho.sessions.skills.list_skills(gasho.sessions.skills.SkillPlaces { claude_dir: claude.clone(), claude_json: "${t.path()}/.claude.json", cwd: cwd.clone(), worktree: .None, plugin_dirs: move plugins })
+        let want = scenarios.offered(.Claude)
+        assert listed.len() == want.len()
+        for s in want {
+            let found = false
+            for l in listed { if l.name == s.command() && l.description == .Some(s.listed()) { found = true } }
+            assert found
+        }
+        for i in 1..listed.len() { assert listed[i - 1].name < listed[i].name }
+        let ask = false
+        let hello = false
+        for l in listed {
+            if l.name == "mock:ask" && l.description == .Some("許可：コマンドの実行の許可を求める".clone()) { ask = true }
+            if l.name == "mock:hello" { hello = true }
+        }
+        assert ask && hello
+        for l in listed {
+            // What the box has once it is chosen (Gasho.Web's prompt-input.tsx), as Enter takes it.
+            let typed = std.text.trim("/${l.name} ")
+            let command = typed[1..typed.len()].clone()
+            assert runs_a_scenario(command)
+            assert scenarios.choose(typed, .None, .Claude).command() == l.name
+        }
+        assert !runs_a_scenario("rename")
+        // Written again with the scenarios as they are, the added one is gone.
+        assert write_commands(claude, all()) is .Ok(_)
+        let files: Vec<str> = []
+        match try std.sys.Fs.list(commands_dir(claude)) {
+            .Ok(entries) => { for e in entries { files.push(e.name.clone()) } }
+            .Err(_) => assert false
+        }
+        files.sort()
+        assert std.text.join(files, " ") == "ask.md background.md error.md figures.md files.md g2-choose.md g2-draw.md g2-live.md g2-move.md g2-solid.md g2-sound.md g2-wrong.md handoff.md images.md leave-plan.md limit-near.md limit.md long.md older-page-error.md orchestrate-ask.md orchestrate-limit.md orchestrate-mixed.md orchestrate-near.md orchestrate-read.md orchestrate-stop.md orchestrate-worktree.md plain.md plan.md question.md reaction.md screen-operate.md screen-refused.md screen.md steps.md subagent.md switches.md turn-ask.md turn-done.md wait.md"
+    }
+}
+
+// ---- The turns that wait: the wait, Claude's question and the plan ----
+
+/// A session of the mock in `dir`, in the folder `cwd`, whose PermissionRequest hook keeps what it is given in
+/// hook-input.json and prints hook-answer.json; `control` is its control socket.
+priv fn cl_session_at(dir: str, control: Option<str>, cwd: str) -> ClaudeSession needs { std.sys.Fs } {
+    let hook = "cat > '$dir/hook-input.json'; cat '$dir/hook-answer.json'"
+    let settings: Vec<gasho.json.Value> = [ag_json("{\"hooks\":{\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":${ag_quoted(hook)}}]}]}}")]
+    ClaudeSession {
+        tui: cl_tui(),
+        draws: false,
+        reg_file: "$dir/1.json",
+        reg: gasho.json.object_new(),
+        transcript: transcript_new("$dir/t.jsonl", CL_SID, cwd, "claude-opus-5-5"),
+        settings: move settings,
+        session_id: CL_SID.clone(),
+        cwd: cwd.clone(),
+        model_name: "Opus 5.5".clone(),
+        control: control.clone(),
+        files: .Some("$dir/files"),
+        reactions: .Some("$dir/reactions"),
+        home: .Some(dir.clone()),
+        sample_folder: "/w".clone(),
+    }
+}
+
+priv fn cl_session(dir: str) -> ClaudeSession needs { std.sys.Fs } {
+    cl_session_at(dir, .None, "/w")
+}
+
+/// The transcript's records.
+priv fn cl_records(dir: str) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
+    let text: str = gasho.fsx.read_text("$dir/t.jsonl") ?? "".clone()
+    let out: Vec<gasho.json.Value> = []
+    for l in std.text.lines(text) {
+        if !l.is_empty() { out.push(ag_json(l.clone())) }
+    }
+    out
+}
+
+/// The texts Claude wrote, in order.
+priv fn cl_said(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for r in cl_records(dir) {
+        if r.str_at("type") != .Some("assistant".clone()) { continue }
+        if cx_at(r, "message/content/0/text").as_str() is .Some(t) { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn cl_last(list: Vec<str>) -> str {
+    if list.is_empty() { "".clone() } else { list[list.len() - 1].clone() }
+}
+
+priv struct ClResult {
+    content: str
+    error: bool
+}
+
+/// The results of the tools, in order.
+priv fn cl_results(dir: str) -> Vec<ClResult> needs { std.sys.Fs } {
+    let out: Vec<ClResult> = []
+    for r in cl_records(dir) {
+        let b = cx_at(r, "message/content/0")
+        if b.str_at("type") != .Some("tool_result".clone()) { continue }
+        let content: str = match cx_at(b, "content").as_str() { .Some(c) => c.clone(), .None => { continue } }
+        out.push(ClResult { content: content, error: b.bool_at("is_error") ?? false })
+    }
+    out
+}
+
+priv struct ClAnswered {
+    body: str
+    card: gasho.proto.PermissionRequestInfo
+}
+
+priv fn cl_payload(tool: str, input: gasho.json.Value) -> gasho.json.Value {
+    let payload = gasho.json.object_new()
+    payload.set_str("hook_event_name", "PermissionRequest")
+    payload.set_str("session_id", CL_SID)
+    payload.set_str("tool_name", tool)
+    payload.set("tool_input", input.clone())
+    payload
+}
+
+/// What Gasho answers a PermissionRequest of `tool` with `input`, as its hook prints it, and the request as Gasho's
+/// card shows it.
+priv fn cl_gasho_answers(tool: str, input: gasho.json.Value, decision: gasho.proto.PermissionDecision, move details: gasho.sessions.permissions.AnswerDetails) -> ClAnswered needs { std.sys.Random, gasho.c.C } {
+    let held = gasho.sessions.permissions.PermissionRequests.new()
+    let added = held.add(cl_payload(tool, input), 1, 0)
+    let cards: Vec<gasho.proto.PermissionRequestInfo> = match held.of(CL_SID) {
+        .Some(c) => c.clone()
+        .None => Vec.new()
+    }
+    assert held.answer(CL_SID, added.id, decision, details) is .Ok(_)
+    let replies = held.take_answers()
+    assert replies.len() == 1
+    ClAnswered { body: replies[0].body.clone(), card: cards[0].clone() }
+}
+
+priv fn cl_picked(i: i64) -> gasho.sessions.permissions.AnswerDetails {
+    let picked: Vec<i64> = [i]
+    let answers: Vec<gasho.proto.QuestionAnswer> = [gasho.proto.QuestionAnswer { picked: move picked, text: .None }]
+    gasho.sessions.permissions.AnswerDetails { answers: .Some(move answers) }
+}
+
+priv fn cl_message_details(message: Option<str>) -> gasho.sessions.permissions.AnswerDetails {
+    gasho.sessions.permissions.AnswerDetails { message: message.clone() }
+}
+
+priv fn cl_question() -> Question needs { std.sys.Clock, std.sys.Stdio } {
+    for s in scenario_named("question").steps {
+        if s is .Question(q) { return q.clone() }
+    }
+    assert false
+    let options: Vec<Choice> = []
+    Question { header: "".clone(), question: "".clone(), options: move options }
+}
+
+priv fn cl_plan_of() -> str needs { std.sys.Clock, std.sys.Stdio } {
+    for s in scenario_named("plan").steps {
+        if s is .Plan(p) { return p.clone() }
+    }
+    assert false
+    "".clone()
+}
+
+// Rust: mock_agents::claude::tests::ultracode_and_fast_mode_switch_as_claude_codes_do_and_gasho_reads_them_from_the_screen_transcript_and_status_line
+test "ultracode and fast mode switch and Gasho reads them" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let reported = "$dir/status.json"
+        let s = cl_session(dir)
+        s.status_line = .Some("cat > '$reported'")
+        let first: Vec<str> = ["/effort ultracode on".clone(), "/fast on".clone()]
+        for text in first { assert !cl_submit(mut s, text) }
+        // Answered at once, as Claude Code's own commands: no turn.
+        assert s.queue.is_empty()
+        cl_check_switched(s, dir, reported, true)
+        let second: Vec<str> = ["/effort ultracode off".clone(), "/fast off".clone()]
+        for text in second { assert !cl_submit(mut s, text) }
+        cl_check_switched(s, dir, reported, false)
+        // A model without fast mode: refused with Claude Code's words, and the reason is read.
+        let t2 = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t2.close() catch { _ => {} }
+        let dir2 = t2.path().clone()
+        let sonnet = cl_session(dir2)
+        sonnet.model_name = "Sonnet 5.5".clone()
+        assert !cl_submit(mut sonnet, "/fast on")
+        assert !sonnet.tui.fast
+        let parsed = cl_parsed(cl_records(dir2))
+        assert parsed.meta.fast.is_none()
+        assert match parsed.meta.fast_refused { .Some(r) => r.starts_with("Fast mode unavailable"), .None => false }
+        // Other commands are still the mock's to refuse.
+        assert !cl_submit(mut s, "/fast")
+        assert cl_last(s.tui.lines).contains("モックでは使えません")
+    }
+}
+
+priv fn cl_check_switched(s: ClaudeSession, dir: str, reported: str, on: bool) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let screen = cl_screen(s.tui)
+    assert gasho.screen.typed_in_box(screen) == .Some("".clone())
+    let parsed = cl_parsed(cl_records(dir))
+    let status = ag_json(gasho.fsx.read_text(reported) ?? "".clone())
+    assert gasho.screen.prompt_rule_ultracode(screen.plain) == .Some(on)
+    assert gasho.screen.prompt_fast(screen.plain) == on
+    assert parsed.meta.ultracode == .Some(on)
+    assert parsed.meta.fast == .Some(on)
+    assert status.bool_at("fast_mode") == .Some(on)
+}
+
+/// The entries gasho-daemon makes of records, and what it knows after them.
+priv struct ClParsed {
+    entries: Vec<gasho.proto.TranscriptEntry>
+    meta: gasho.sessions.transcript.TranscriptMeta
+}
+
+priv fn cl_parsed(records: Vec<gasho.json.Value>) -> ClParsed needs { std.sys.Clock } {
+    let meta = gasho.sessions.transcript.TranscriptMeta.new()
+    let entries: Vec<gasho.proto.TranscriptEntry> = []
+    for r in records {
+        if gasho.sessions.transcript.parse_record(r.clone(), mut meta) is .Some(e) { entries.push(e.clone()) }
+    }
+    ClParsed { entries: move entries, meta: move meta }
+}
+
+priv fn cl_first(records: Vec<gasho.json.Value>, count: u64) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for i in 0..count { out.push(records[i].clone()) }
+    out
+}
+
+/// Where the first record whose content holds a notice of Claude Code's is.
+priv fn cl_first_notice(records: Vec<gasho.json.Value>) -> u64 {
+    for i in 0..records.len() {
+        if cx_str_at(records[i], "origin/kind") == "task-notification" { return i }
+    }
+    assert false
+    0
+}
+
+// 4rtofl/Gasho.Daemon#585
+// Rust: mock_agents::claude::tests::plan_and_a_goal_are_switched_as_claude_codes_and_told_and_plan_is_left_by_itself
+test "plan and a goal are switched as Claude Code's and plan is left by itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let hooked = "$dir/prompts.jsonl"
+        let command = "cat >> '$hooked'; echo >> '$hooked'"
+        let s = cl_session(dir)
+        s.settings.push(ag_json("{\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":${ag_quoted(command)}}]}]}}"))
+
+        let first = cl_send(mut s, dir, "/mock:switches")
+        assert first.contains("- Plan：オフ\n- Fast：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし")
+        // Shift+Tab goes round the modes, and /plan goes to plan mode from any.
+        let round: Vec<str> = []
+        for _ in 0..4u64 {
+            let _ = cl_on_key(mut s, .ShiftTab)
+            round.push(cl_shown(s))
+        }
+        assert std.text.join(round, ",") == "acceptEdits,plan,auto,manual"
+        let _ = cl_on_key(mut s, .ShiftTab)
+        let _ = cl_send(mut s, dir, "/plan")
+        assert cl_shown(s) == "plan"
+        let _ = cl_send(mut s, dir, "/goal 試験をすべて通す")
+        let then = cl_send(mut s, dir, "/mock:switches")
+        assert then.contains("- Plan：オン\n- Fast：オフ\n- ゴール：試験をすべて通す")
+        // Back in the mode it was in before.
+        let left = cl_send(mut s, dir, "/mock:leave-plan")
+        assert left.contains("- Plan：オフ")
+        assert cl_shown(s) == "acceptEdits"
+        let _ = cl_send(mut s, dir, "/mock:switches")
+
+        // Its hooks say the mode, which is how gasho-daemon hears of it without the screen.
+        let text: str = gasho.fsx.read_text(hooked) ?? "".clone()
+        let heard: Vec<str> = []
+        for l in std.text.lines(text) {
+            if l.is_empty() { continue }
+            let v = ag_json(l.clone())
+            heard.push("${cx_str_at(v, "prompt")} ${cx_str_at(v, "permission_mode")}")
+        }
+        assert std.text.join(heard, "\n") == "/mock:switches default\n/goal 試験をすべて通す plan\n/mock:switches plan\n/mock:leave-plan plan\n/mock:switches acceptEdits"
+    }
+}
+
+priv fn cl_shown(s: ClaudeSession) -> str needs { gasho.c.C } {
+    gasho.screen.permission_mode_shown(cl_screen(s.tui).plain) ?? "".clone()
+}
+
+/// Enter with `text` in the box, and the turn it queued; the last text Claude wrote.
+priv fn cl_send(mut s: ClaudeSession, dir: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    assert !cl_submit(mut s, text)
+    if !s.queue.is_empty() {
+        match try s.queue.remove(0) {
+            .Ok(prompt) => s.run_turn(prompt)
+            .Err(_) => {}
+        }
+    }
+    cl_last(cl_said(dir))
+}
+
+// The question is AskUserQuestion: its PermissionRequest is Gasho's card of the question, and Gasho's answer (in
+// updatedInput) is what the turn goes on with.
+// Rust: mock_agents::claude::tests::claudes_question_is_asked_through_the_hook_as_gashos_card_and_its_answer_is_quoted_after_it
+test "Claude's question is asked through the hook and its answer is quoted" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let q = cl_question()
+        let answered = cl_gasho_answers(ASK_USER_QUESTION, question_input(q), .Allow, cl_picked(1))
+        match answered.card.questions {
+            .Some(asked) => {
+                assert asked[0].question == q.question
+                assert asked[0].header == .Some(q.header.clone())
+                assert asked[0].options.len() == 3 && asked[0].options[0].label == "表" && asked[0].options[1].label == "箇条書き" && asked[0].options[2].label == "文章"
+            }
+            .None => assert false
+        }
+        std.sys.Fs.write("$dir/hook-answer.json", std.bytes.of_str(answered.body))?
+        let s = cl_session(dir)
+        s.run_turn("/mock:question")
+        // The hook was given the call as Claude Code gives it.
+        let given = ag_json(gasho.fsx.read_text("$dir/hook-input.json") ?? "".clone())
+        assert cx_str_at(given, "tool_name") == ASK_USER_QUESTION
+        assert gasho.json.write(cx_at(given, "tool_input")) == gasho.json.write(question_input(q))
+        assert cx_str_at(given, "session_id") == CL_SID
+        let texts = cl_said(dir)
+        assert texts[1].starts_with("「箇条書き」でまとめます。")
+        assert cl_last(texts).contains("答え：箇条書き")
+        assert cl_results(dir)[0].content.contains("=\"箇条書き\"")
+        // gasho-daemon reads the question from the transcript, and then its answer.
+        let used = false
+        let kept = false
+        for r in cl_records(dir) {
+            if cx_str_at(r, "message/content/0/name") == ASK_USER_QUESTION {
+                assert gasho.json.write(cx_at(r, "message/content/0/input")) == gasho.json.write(question_input(q))
+                used = true
+            }
+            if r.get("toolUseResult") is .Some(k) {
+                if k.get("answers") is .Some(answers) {
+                    assert answers.str_at(q.question) == .Some("箇条書き".clone())
+                    kept = true
+                }
+            }
+        }
+        assert used && kept
+    }
+}
+
+// Refused in Gasho (deny, which stops the turn), the question stops the turn; refused with a message, the turn ends
+// with the words of a question not answered.
+// Rust: mock_agents::claude::tests::claudes_question_refused_stops_the_turn
+test "Claude's question refused stops the turn" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let q = cl_question()
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let answered = cl_gasho_answers(ASK_USER_QUESTION, question_input(q), .Deny, cl_message_details(.None))
+        std.sys.Fs.write("$dir/hook-answer.json", std.bytes.of_str(answered.body))?
+        let s = cl_session(dir)
+        s.run_turn("/mock:question")
+        assert cl_said(dir).len() == 1
+        let records = cl_records(dir)
+        assert cx_str_at(records[records.len() - 1], "message/content") == "[Request interrupted by user for tool use]"
+
+        let t2 = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t2.close() catch { _ => {} }
+        let dir = t2.path().clone()
+        let answered = cl_gasho_answers(ASK_USER_QUESTION, question_input(q), .Deny, cl_message_details(.Some("あとで決めます".clone())))
+        std.sys.Fs.write("$dir/hook-answer.json", std.bytes.of_str(answered.body))?
+        let s = cl_session(dir)
+        s.run_turn("/mock:question")
+        assert cl_last(cl_said(dir)) == UNANSWERED_TEXT
+        assert cl_results(dir)[0].content.contains("あとで決めます")
+    }
+}
+
+priv struct ClPlanCase {
+    decision: gasho.proto.PermissionDecision
+    message: Option<str>
+    last: str
+}
+
+// The plan is ExitPlanMode: its PermissionRequest is Gasho's card of the plan. Approved, the turn goes on; refused, it
+// stops.
+// Rust: mock_agents::claude::tests::the_plan_is_approved_through_the_hook_as_gashos_card_and_a_refusal_stops_the_turn
+test "the plan is approved through the hook and a refusal stops the turn" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let plan = cl_plan_of()
+        let input = gasho.json.object_new()
+        input.set_str("plan", plan)
+        let cases: Vec<ClPlanCase> = [
+            ClPlanCase { decision: .Allow, message: .None, last: "計画どおりに終えました".clone() },
+            ClPlanCase { decision: .Deny, message: .None, last: "[Request interrupted by user for tool use]".clone() },
+            ClPlanCase { decision: .Deny, message: .Some("やめておきます".clone()), last: PLAN_REFUSED_TEXT.clone() },
+        ]
+        for c in cases {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+            defer t.close() catch { _ => {} }
+            let dir = t.path().clone()
+            let answered = cl_gasho_answers(EXIT_PLAN_MODE, input, c.decision, cl_message_details(c.message.clone()))
+            assert answered.card.plan == .Some(plan.clone())
+            assert answered.card.summary == .Some("見本の計画".clone())
+            std.sys.Fs.write("$dir/hook-answer.json", std.bytes.of_str(answered.body))?
+            let s = cl_session(dir)
+            s.run_turn("/mock:plan")
+            let given = ag_json(gasho.fsx.read_text("$dir/hook-input.json") ?? "".clone())
+            assert cx_str_at(given, "tool_name") == EXIT_PLAN_MODE
+            assert gasho.json.write(cx_at(given, "tool_input")) == gasho.json.write(input)
+            let records = cl_records(dir)
+            let last = records[records.len() - 1].clone()
+            let shown: str = if last.str_at("type") == .Some("user".clone()) { cx_str_at(last, "message/content") } else { cl_last(cl_said(dir)) }
+            assert shown.starts_with(c.last)
+        }
+    }
+}
+
+// ---- A gasho-daemon's control socket ----
+
+priv linear struct ClServer {
+    listener: std.os.Fd
+    replies: Vec<str>
+}
+
+/// Answers a connection per reply, in turn; gives the requests it was sent.
+priv fn cl_serve(move s: ClServer) -> Vec<str> needs { std.sys.Net } {
+    let ClServer { listener, replies } = move s
+    let heard: Vec<str> = []
+    for reply in replies {
+        let c = match try std.sys.Net.accept(listener) { .Ok(c) => c, .Err(_) => { break } }
+        let rx = std.bytes.Bytes.new()
+        loop {
+            match try std.sys.Net.recv_upto(c, mut rx, 65536) {
+                .Ok(n) => if n == 0 { break },
+                .Err(_) => break,
+            }
+            let view = rx.view_of()
+            if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+        }
+        heard.push(std.text.from_utf8_lossy(rx.view_of()).trim().clone())
+        let line = "$reply\n"
+        let _ = try std.sys.Net.send(c, std.bytes.of_str(line))
+        std.sys.Net.close_quiet(move c)
+    }
+    std.sys.Net.close_quiet(move listener)
+    heard
+}
+
+priv fn cl_start_server(socket: str, move replies: Vec<str>) -> std.sys.Thread<Vec<str>> needs { std.sys.Net, std.sys.Unix, std.sys.Threads } fails { std.sys.IoError } {
+    let listener = std.sys.Unix.listen(socket, 16)?
+    match std.sys.Thread.spawn(ClServer { listener: listener, replies: move replies }, std.sys.Thread.Options {}, cl_serve) {
+        .Ok(th) => th
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let ClServer { listener, replies: _ } = move arg
+            std.sys.Net.close_quiet(move listener)
+            fail error
+        }
+    }
+}
+
+// The wait is `gasho-daemon session wait`, run as Claude Code runs it: a Bash call, whose run tells the control socket
+// session.wait with the session's id. Then the long text, and the turn ends.
+// Rust: mock_agents::claude::tests::the_wait_tells_the_control_socket_with_the_sessions_id_and_the_turn_ends_with_the_long_text
+test "the wait tells the control socket with the session's id" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let waits_for = ""
+        let then_text = ""
+        for s in scenario_named("wait").steps {
+            if s is .Wait { waits_for: w, then: th } {
+                waits_for = w.clone()
+                then_text = th.clone()
+            }
+        }
+        assert !waits_for.is_empty()
+        let oks: Vec<bool> = [true, false]
+        for ok in oks {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+            defer t.close() catch { _ => {} }
+            let dir = t.path().clone()
+            let socket = "$dir/control.sock"
+            let reply: str = if ok { "{\"ok\":true}".clone() } else { "{\"ok\":false,\"error\":\"not enabled\"}".clone() }
+            let replies: Vec<str> = [move reply]
+            let thread = cl_start_server(socket, move replies)?
+            let s = cl_session_at(dir, .Some(socket.clone()), "/w")
+            s.run_turn("/mock:wait")
+            let heard = std.sys.Thread.join(move thread)
+            assert heard.len() == 1 && heard[0] == gasho.json.write(gasho.control.wait_request(CL_SID, waits_for, then_text))
+            let commands: Vec<str> = []
+            for r in cl_records(dir) {
+                if cx_at(r, "message/content/0/input/command").as_str() is .Some(c) { commands.push(c.clone()) }
+            }
+            assert commands[1] == wait_command(waits_for, then_text)
+            let results = cl_results(dir)
+            if ok {
+                assert results[1].content == wait_output(CL_SID, waits_for, then_text) && !results[1].error
+            } else {
+                assert results[1].error && results[1].content.contains("not enabled")
+            }
+            let bullets: u64 = 0
+            for l in std.text.lines(cl_last(cl_said(dir))) { if l.starts_with("- ") { bullets += 1 } }
+            assert bullets >= 3
+        }
+        // With no control socket, the command fails as it does without a gasho-daemon.
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let s = cl_session(dir)
+        s.run_turn("/mock:wait")
+        assert cl_results(dir)[1].error
+    }
+}
+
+// In a Reaction's conversation, `gasho-daemon automation edit <its id> …` defines it over the control socket, as the
+// command does; elsewhere the mock says it is no Reaction's and does nothing.
+// Rust: mock_agents::claude::tests::a_reactions_conversation_defines_it_with_the_automation_command_and_another_session_does_not
+test "a Reaction's conversation defines it with the automation command" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let socket = "$dir/control.sock"
+        let replies: Vec<str> = [
+            "{\"ok\":true,\"active\":true,\"automations\":[{\"id\":\"r1\",\"name\":\"朝\",\"draft\":true,\"enabled\":false}]}".clone(),
+            "{\"ok\":true,\"automation\":{\"id\":\"r1\",\"name\":\"朝\",\"enabled\":true}}".clone(),
+        ]
+        let thread = cl_start_server(socket, move replies)?
+        let folder = "$dir/reactions/r1"
+        mt_mkdir(folder)
+        let s = cl_session_at(dir, .Some(socket.clone()), folder)
+        s.run_turn("/mock:reaction")
+        let heard = std.sys.Thread.join(move thread)
+        assert cx_str_at(ag_json(heard[0].clone()), "op") == "automation.list"
+        let update = ag_json(heard[1].clone())
+        assert cx_str_at(update, "op") == "automation.update" && cx_str_at(update, "id") == "r1"
+        assert cx_str_at(update, "automation/name") == "朝" && cx_str_at(update, "automation/prompt") == "/cur"
+        assert gasho.json.write(cx_at(update, "automation/trigger")) == gasho.json.write(ag_json("{\"type\":\"schedule\",\"at\":\"09:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"]}"))
+        assert gasho.json.write(cx_at(update, "automation/folder")) == gasho.json.write(ag_json("{\"type\":\"path\",\"path\":\"/w\"}"))
+        let commands: Vec<str> = []
+        for r in cl_records(dir) {
+            if cx_at(r, "message/content/0/input/command").as_str() is .Some(c) { commands.push(c.clone()) }
+        }
+        assert commands.len() == 1 && commands[0] == "gasho-daemon automation edit r1 --on schedule --at 09:00 --days 'mon,tue,wed,thu,fri' --cwd /w --prompt /cur"
+        assert !cl_results(dir)[0].error
+        assert cl_last(cl_said(dir)).starts_with("決めました。")
+
+        // Not a Reaction's folder: nothing is run.
+        let t2 = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t2.close() catch { _ => {} }
+        let other = t2.path().clone()
+        let s = cl_session_at(other, .Some(socket.clone()), "/w")
+        s.run_turn("/mock:reaction")
+        assert cl_results(other).is_empty()
+        assert cl_last(cl_said(other)) == NOT_A_REACTION
+    }
+}
+
+// The images: the PNG written in the session's folder before the text that shows it, and no tool shown for it.
+// Rust: mock_agents::claude::tests::the_images_write_the_png_in_the_folder_of_the_session_before_the_text
+test "the claude images write the PNG in the session's folder before the text" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let work = "$dir/work"
+        mt_mkdir(work)
+        let s = cl_session_at(dir, .None, work)
+        s.run_turn("画像を見せて")
+        let want = image_bytes()
+        match try std.sys.Fs.read("$work/gasho-mock/mock-image.png") {
+            .Ok(got) => {
+                assert got.len() == want.len()
+                for i in 0..got.len() { assert got[i] == want[i] }
+            }
+            .Err(_) => assert false
+        }
+        assert cl_results(dir).is_empty()
+        let said = cl_said(dir)
+        assert said.len() == 1 && said[0].contains("![無い画像](gasho-mock/missing-image.png)")
+    }
+}
+
+// Claude Code's dialog of a question and of a plan, as gasho-daemon reads the screen: the question is one, the plan's
+// choices are not a permission's; the keys pick an option.
+// Rust: mock_agents::claude::tests::the_dialogs_of_the_question_and_the_plan_are_read_as_claude_codes_and_the_keys_answer_them
+test "the dialogs of the question and the plan are read and the keys answer them" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, gasho.c.C, std.mem.Arena } {
+        let q = cl_question()
+        let t = cl_tui()
+        t.dialog = .Some(Dialog { asked: .Question(q.clone()), selected: 0 })
+        let s = cl_screen(t).plain.clone()
+        assert match gasho.screen.question_dialog(s) { .Some(found) => found.question == .Some(q.question.clone()), .None => false }
+        assert gasho.dialogs.permission_dialog(s).is_none()
+        match t.dialog {
+            .Some(d) => assert cl_decided(.Some(d.choose(2))) == cl_decided(.Some(.Allow(.Some(with_answer(q, "文章")))))
+            .None => assert false
+        }
+        assert answer_of(with_answer(q, "文章"), q) == .Some("文章".clone())
+        let plan = ""
+        for _ in 0..40u64 { plan = "${plan}# 計画\n" }
+        t.dialog = .Some(Dialog { asked: .Plan(plan), selected: 0 })
+        let s = cl_screen(t).plain.clone()
+        assert gasho.dialogs.permission_dialog(s).is_none()
+        assert s.contains("❯ 1. Yes, and auto-accept edits")
+        assert s.contains("3. No, keep planning")
+        match t.dialog {
+            .Some(d) => {
+                assert cl_decided(.Some(d.choose(0))) == "allow"
+                assert cl_decided(.Some(d.choose(2))) == cl_decided(.Some(decided_stop()))
+            }
+            .None => assert false
+        }
+    }
+}
+
+// ---- Files sent, work in the background, subagents ----
+
+priv fn cl_count_files(dir: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.list(dir) { .Ok(e) => e.len(), .Err(_) => 0 }
+}
+
+// The files are SendUserFile's: put by the mock in its folder, and read by gasho-daemon as the files sent, each shown
+// as what it is and read whole as the Gasho screen asks for them.
+// Rust: mock_agents::claude::tests::the_files_are_sent_with_send_user_file_from_the_mocks_folder_shown_as_what_they_are_and_read_whole
+test "the files are sent with SendUserFile and read whole" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let s = cl_session(dir)
+        s.run_turn("/mock:files")
+        let parsed = cl_parsed(cl_records(dir))
+        let sent: Vec<gasho.proto.SentFiles> = []
+        for e in parsed.entries {
+            for b in e.blocks {
+                if b is .ToolUse(u) {
+                    if u.sent is .Some(f) { sent.push(f.clone()) }
+                }
+            }
+        }
+        assert sent.len() == 2
+        assert sent[0].files.len() == 2 && sent[0].files[0].kind is .Image && sent[0].files[1].kind is .Video
+        assert sent[1].files.len() == 2 && sent[1].files[0].kind is .File && sent[1].files[1].kind is .File
+        assert sent[0].caption == .Some("見本の画像と動画（モックが置いたファイルです）".clone())
+        let files = "$dir/files"
+        let paths: Vec<str> = []
+        for f in sent {
+            for x in f.files { paths.push(x.path.clone()) }
+        }
+        // The only files the screen may read.
+        match parsed.meta.sent_files {
+            .Some(allowed) => {
+                assert allowed.len() == paths.len()
+                for p in paths { assert allowed.contains(p) }
+            }
+            .None => assert false
+        }
+        let mimes: Vec<str> = ["image/png".clone(), "video/mp4".clone(), "application/octet-stream".clone(), "application/octet-stream".clone()]
+        for i in 0..paths.len() {
+            let path = paths[i].clone()
+            let name = std.path.file_name(path) catch { _ => "".clone() }
+            assert path == "$files/$name"
+            match gasho.media.read_media_part(path, 0, gasho.media.MAX_MEDIA_PART) {
+                .Ok(part) => {
+                    let want: Vec<u8> = match sample(name) { .Some(b) => b.clone(), .None => Vec.new() }
+                    assert part.data == std.enc.base64_str(want[0..want.len()], .Standard)
+                    assert part.mime == mimes[i]
+                }
+                .Err(_) => assert false
+            }
+        }
+        // Sent again, the files are the same ones, written over.
+        let s = cl_session(dir)
+        s.run_turn("/mock:files")
+        assert cl_count_files(files) == 4
+    }
+}
+
+// The commands in the background are Bash with run_in_background: gasho-daemon lists each from its result while Claude
+// Code says only commands run ("shell"), and takes it as ended at Claude Code's notice, which Claude answers.
+// Rust: mock_agents::claude::tests::the_commands_in_the_background_are_listed_from_their_results_until_claude_codes_notices_that_they_ended
+test "the commands in the background are listed until the notices that they ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let s = cl_session(dir)
+        s.run_turn("/mock:background")
+        s.finish()
+        assert cl_rest_status(s) == "idle"
+        let records = cl_records(dir)
+        let upto = cl_parsed(cl_first(records, cl_first_notice(records)))
+        let listed = upto.meta.background.list()
+        assert listed.len() == 2
+        assert listed[0].kind is .Shell && listed[0].title == "試験を流す" && listed[0].command == .Some("npm test".clone())
+        assert listed[1].kind is .Shell && listed[1].title == "ビルドする" && listed[1].command == .Some("npm run build".clone())
+        let shell = gasho.sessions.transcript.ClaudeState { status: .Some("shell".clone()) }
+        assert gasho.sessions.transcript.running_tasks(listed, shell, .None).len() == 2
+        // Each notice ends its command, and is a note of the conversation, not something the person said.
+        let whole = cl_parsed(records)
+        assert whole.meta.background.list().is_empty()
+        let notes: Vec<str> = []
+        for e in whole.entries {
+            if e.role is .System {
+                if e.blocks.len() > 0 {
+                    let b = e.blocks[0].clone()
+                    if b is .Text(x) { notes.push(x.text.clone()) }
+                }
+            }
+        }
+        assert std.text.join(notes, "\n") == "Background command \"試験を流す\" completed (exit code 0)\nBackground command \"ビルドする\" completed (exit code 0)"
+        let texts = cl_said(dir)
+        assert texts[texts.len() - 2] == ended_text("試験を流す") && texts[texts.len() - 1] == ended_text("ビルドする")
+    }
+}
+
+priv fn cl_output(dir: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let counter = gasho.sessions.tokens.TokenCounter.new("$dir/t.jsonl", .None)
+    let _ = counter.update()
+    counter.totals().output
+}
+
+// A subagent is Agent: its own conversation is written aside (a sidechain, whose tokens are the session's too), its
+// call is open while it works, and one in the background is listed until Claude Code's notice that it ended.
+// Rust: mock_agents::claude::tests::a_subagents_conversation_is_written_aside_and_one_in_the_background_is_listed_until_it_ends
+test "a subagent's conversation is written aside and one in the background is listed" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let s = cl_session(dir)
+        s.run_turn("/mock:subagent")
+        s.finish()
+        assert cl_rest_status(s) == "idle"
+        let records = cl_records(dir)
+        let calls: Vec<u64> = []
+        for i in 0..records.len() {
+            if cx_str_at(records[i], "message/content/0/name") == AGENT_TOOL { calls.push(i) }
+        }
+        assert calls.len() == 2
+        // While the first works, its call is open (the screen shows it at work).
+        let open = cl_parsed(cl_first(records, calls[0] + 1))
+        match open.meta.open_calls {
+            .Some(list) => {
+                let last = list[list.len() - 1].clone()
+                assert last.name == AGENT_TOOL
+                assert cx_str_at(last.input, "description") == "README を読む"
+            }
+            .None => assert false
+        }
+        let before = cl_parsed(cl_first(records, calls[1]))
+        assert match before.meta.open_calls { .Some(l) => l.is_empty(), .None => true }
+        // A subagent that ran in the turn started nothing.
+        assert before.meta.background.list().is_empty()
+        // The one in the background, until the notice.
+        let upto = cl_parsed(cl_first(records, cl_first_notice(records)))
+        let listed = upto.meta.background.list()
+        assert listed.len() == 1 && listed[0].kind is .Agent && listed[0].title == "試験の書き方を調べる"
+        assert cl_parsed(records).meta.background.list().is_empty()
+        // Their conversations, beside the session's, as Claude Code keeps them.
+        let ids: Vec<str> = []
+        for r in records {
+            if cx_at(r, "toolUseResult/agentId").as_str() is .Some(a) { ids.push(a.clone()) }
+        }
+        assert ids.len() == 2
+        let prompts: Vec<str> = ["README.md を読んで".clone(), "tests の中を見て".clone()]
+        let results: Vec<str> = ["- 見本のリポジトリです".clone(), "- 試験は tests の下に".clone()]
+        for i in 0..ids.len() {
+            let text: str = gasho.fsx.read_text("$dir/t/subagents/agent-${ids[i]}.jsonl") ?? "".clone()
+            let side: Vec<gasho.json.Value> = []
+            for l in std.text.lines(text) { if !l.is_empty() { side.push(ag_json(l.clone())) } }
+            assert !side.is_empty()
+            for r in side {
+                assert r.bool_at("isSidechain") == .Some(true) && cx_str_at(r, "agentId") == ids[i] && cx_str_at(r, "sessionId") == CL_SID
+            }
+            for e in cl_parsed(side).entries { assert e.is_sidechain == .Some(true) }
+            assert cx_str_at(side[0], "message/content").starts_with(prompts[i])
+            assert cx_str_at(side[side.len() - 1], "message/content/0/text").starts_with(results[i])
+        }
+        // The tokens of the session count its subagents' replies.
+        let with_subagents = cl_output(dir)
+        let alone = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer alone.close() catch { _ => {} }
+        let alone_dir = alone.path().clone()
+        let text: str = gasho.fsx.read_text("$dir/t.jsonl") ?? "".clone()
+        std.sys.Fs.write("$alone_dir/t.jsonl", std.bytes.of_str(text))?
+        assert with_subagents > cl_output(alone_dir)
+        assert cl_last(cl_said(dir)) == ended_text("試験の書き方を調べる")
+    }
+}
+
+// Claude's question reaches Gasho through two PermissionRequest hooks: gasho-daemon's relay in the settings file, and
+// the terminal host's question hook in --settings. Claude Code runs them at once, so gasho-daemon makes one card of the
+// two, and its one answer goes to both; the turn goes on at the first.
+
+priv struct ClTwo {
+    dir: str
+}
+
+priv struct ClTwoSaw {
+    both: bool
+    cards: u64
+    same: bool
+    ended: bool
+}
+
+priv fn cl_give(dir: str, n: u64, answer: str) needs { std.sys.Fs } {
+    // Under another name until all of it is written: the hook reads the file as soon as it is there.
+    let part = "$dir/out-$n.part"
+    let _ = try std.sys.Fs.write(part, std.bytes.of_str(answer))
+    let _ = try std.sys.Fs.rename(part, "$dir/out-$n.json")
+}
+
+/// Answers the two hooks of a question as gasho-daemon does, the first before the second.
+priv fn cl_answer_two(move a: ClTwo) -> ClTwoSaw needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let saw = ClTwoSaw { both: false, cards: 0, same: false, ended: false }
+    let until = gasho.time.now_ms() + 10000
+    let first = gasho.json.Value.Null
+    let second = gasho.json.Value.Null
+    // Both run before either is answered.
+    while !saw.both && gasho.time.now_ms() < until {
+        first = ag_json(gasho.fsx.read_text("${a.dir}/in-1.json") ?? "".clone())
+        second = ag_json(gasho.fsx.read_text("${a.dir}/in-2.json") ?? "".clone())
+        saw.both = !first.is_null() && !second.is_null()
+        if !saw.both { std.sys.Clock.sleep(std.time.millis(20i64)) }
+    }
+    if !saw.both {
+        cl_give(a.dir, 1, "{}")
+        cl_give(a.dir, 2, "{}")
+        return saw
+    }
+    // As gasho-daemon holds them: one card, whose one answer goes to both.
+    let held = gasho.sessions.permissions.PermissionRequests.new()
+    first.set_str("hook_event_name", "PermissionRequest")
+    second.set_str("hook_event_name", "PermissionRequest")
+    let added = held.add(first, 1, 0)
+    let _ = held.add(second, 2, 0)
+    saw.cards = match held.of(CL_SID) { .Some(c) => c.len(), .None => 0 }
+    let _ = held.answer(CL_SID, added.id, .Allow, cl_picked(0))
+    let replies = held.take_answers()
+    if replies.len() != 2 { return saw }
+    saw.same = replies[0].body == replies[1].body
+    // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
+    cl_give(a.dir, 1, replies[0].body)
+    // Far longer than a turn takes: a turn that waits on fails the test, and does not hold up CI.
+    let limit = gasho.time.now_ms() + 30000
+    while !saw.ended && gasho.time.now_ms() < limit {
+        let text: str = gasho.fsx.read_text("${a.dir}/t.jsonl") ?? "".clone()
+        saw.ended = text.contains("答え：表")
+        if !saw.ended { std.sys.Clock.sleep(std.time.millis(20i64)) }
+    }
+    cl_give(a.dir, 2, replies[1].body)
+    saw
+}
+
+// Rust: mock_agents::claude::tests::claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on
+test "Claude's question through two hooks at once is one card and one answer goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        // Each waits for its answer while there is the folder, so that none runs on after the test.
+        let s = cl_session(dir)
+        let settings: Vec<gasho.json.Value> = []
+        let matchers: Vec<str> = ["".clone(), ",\"matcher\":\"AskUserQuestion\"".clone()]
+        for i in 0..2u64 {
+            let n = i + 1
+            let hook = "cat > '$dir/in-$n.json'; while [ ! -f '$dir/out-$n.json' ]; do [ -d '$dir' ] || exit 1; sleep 0.02; done; cat '$dir/out-$n.json'"
+            settings.push(ag_json("{\"hooks\":{\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":${ag_quoted(hook)},\"timeout\":3600}]${matchers[i]}}]}}"))
+        }
+        s.settings = move settings
+        let thread = match std.sys.Thread.spawn(ClTwo { dir: dir.clone() }, std.sys.Thread.Options {}, cl_answer_two) {
+            .Ok(th) => move th
+            .Err(_) => { assert false
+                return }
+        }
+        s.run_turn("/mock:question")
+        let saw = std.sys.Thread.join(move thread)
+        assert saw.both
+        assert saw.cards == 1
+        assert saw.same
+        assert saw.ended
+        assert cl_said(dir)[1].starts_with("「表」でまとめます。")
+    }
+}
+
+// ---- The screens ----
+
+priv fn cl_tool_uses(records: Vec<gasho.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in records {
+        let b = cx_at(r, "message/content/0")
+        if b.str_at("type") == .Some("tool_use".clone()) { out.push(cx_str_at(b, "name")) }
+    }
+    out
+}
+
+priv fn cl_tool_results(records: Vec<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for r in records {
+        let b = cx_at(r, "message/content/0")
+        if b.str_at("type") == .Some("tool_result".clone()) { out.push(b) }
+    }
+    out
+}
+
+priv fn cl_asked_tools(asked: Vec<gasho.json.Value>) -> str {
+    let out: Vec<str> = []
+    for a in asked {
+        assert a.str_at("op") == .Some("screen.call".clone()) && a.str_at("key") == .Some("key-1".clone())
+        out.push(a.str_at("tool") ?? "".clone())
+    }
+    std.text.join(out, ",")
+}
+
+// Each screen tool goes to gasho-daemon's control socket with the key of --mcp-config, as `gasho-daemon mcp` sends it,
+// and its answer is kept as Claude Code keeps an MCP tool's, its screenshot too. A refusal ends the turn; a session
+// given no screen tools says so.
+// Rust: mock_agents::claude::tests::the_screen_tools_go_to_the_control_socket_and_a_refusal_ends_the_turn
+test "the claude screen tools go to the control socket and a refusal ends the turn" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let devices = ag_json("{\"content\":[{\"type\":\"text\",\"text\":\"- モックの Senju（つながっている）\"}],\"isError\":false}")
+        let answers: Vec<gasho.json.Value> = [move devices, shot_answer(), shot_answer()]
+        let d = fake_daemon(answers)?
+        let dir = "${t.path()}/1"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.screen = .Some(d.env.clone())
+        s.run_turn("/mock:screen")
+        assert cl_asked_tools(d.asked()) == "screen_devices,screen_screenshot,screen_zoom"
+        let records = cl_records(dir)
+        assert std.text.join(cl_tool_uses(records), ",") == "mcp__gasho__screen_devices,mcp__gasho__screen_screenshot,mcp__gasho__screen_zoom"
+        assert cx_str_at(cl_tool_results(records)[1], "content/0/source/media_type") == "image/png"
+        let shown = ""
+        for e in cl_parsed(records).entries { shown = "$shown${gasho.json.write(gasho.proto.TranscriptEntry.write(e.clone()))}" }
+        assert shown.contains("[image]\\nモックの Senju（つながっている）の画面")
+        assert cl_last(cl_said(dir)).starts_with("画面を撮って、一部を拡大しました")
+
+        // A refusal of the click: the turn ends there, and the type is not called.
+        let answers: Vec<gasho.json.Value> = [shot_answer(), refused_answer("利用者が断りました。")]
+        let d = fake_daemon(answers)?
+        let dir = "${t.path()}/2"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.screen = .Some(d.env.clone())
+        s.run_turn("/mock:screen-operate")
+        assert d.asked().len() == 2
+        let results = cl_tool_results(cl_records(dir))
+        let last = results[results.len() - 1].clone()
+        assert last.bool_at("is_error") == .Some(true)
+        assert cx_str_at(last, "content/0/text") == "利用者が断りました。"
+        assert cl_last(cl_said(dir)) == SCREEN_REFUSED_TEXT
+
+        // Refusals that the scenario goes on after.
+        let answers: Vec<gasho.json.Value> = [refused_answer("止まっています。"), refused_answer("人の操作を待っています。")]
+        let d = fake_daemon(answers)?
+        let dir = "${t.path()}/3"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.screen = .Some(d.env.clone())
+        s.run_turn("/mock:screen-refused")
+        assert d.asked().len() == 2
+        assert cl_last(cl_said(dir)).starts_with("どちらも断られました")
+
+        // Without the screen tools: no call, and it says so.
+        let dir = "${t.path()}/4"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.run_turn("/mock:screen")
+        assert cl_last(cl_said(dir)).contains("Gasho の画面の道具がありません")
+        let results = cl_results(dir)
+        assert results[results.len() - 1].error
+    }
+}
+
+// 4rtofl/Gasho.Daemon#501
+// Rust: mock_agents::claude::tests::the_orchestration_tools_go_to_the_control_socket_and_a_session_without_them_gives_nothing
+test "the claude orchestration tools go to the control socket, and none without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let d = fake_daemon(orchestration_answers())?
+        let dir = "${t.path()}/1"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.screen = .Some(d.env.clone())
+        s.run_turn("/mock:orchestrate-ask")
+        check_turn(d.asked(), cl_last(cl_said(dir)))
+
+        let dir = "${t.path()}/2"
+        mt_mkdir(dir)
+        let s = cl_session(dir)
+        s.run_turn("/mock:orchestrate-ask")
+        assert cl_last(cl_said(dir)) == ORCHESTRATION_NO_TOOLS_TEXT
+    }
+}

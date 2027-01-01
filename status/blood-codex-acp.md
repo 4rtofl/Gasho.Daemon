@@ -17,10 +17,18 @@ SPDX-License-Identifier: MPL-2.0
 
 試験は 1 件ずつ `tests-codex-acp.tsv` にあります（ported 17、unported 45）。
 
+codex-acp のセッション層は、Antigravity と同じ `gasho.antigravity` の `Sessions` を `.Codex` の Rules と flavor で持ち、`daemon/antigravity.blood` から配線しています。アカウントごとの codex-acp のプロセス（ログイン・状態・利用枠）は `accounts/codex_acp.blood` です。
+
 ## unported
 
-- ACP のセッション層（`antigravity.rs` の AgySessions）と、それを使う `codex_acp/tests.rs`・`fake.rs`。入口は `gasho.codex.acp.sessions_unported`
+- `codex_acp/tests.rs`・`fake.rs` の試験（`tests-codex-acp.tsv` の unported 45 件）と、`tests-codex.tsv`・`tests-session-read.tsv`・`tests-session-run.tsv`・`tests-system.tsv` の codex-acp の試験
+- Codex・ACP のセッションのオーケストレーションはつないであります。確かめた試験は `daemon/antigravity_orchestration_tests.blood` の分だけで、`tests-agents.tsv` の残りは移していません
+- 途中で切れた Codex のメッセージの全文（`codex.whole_texts`、`daemon/sessions_said.blood`）
 - `a_relay_runs_from_the_folder_of_the_version_that_started_it_which_an_update_keeps` の後半（`self_update::versions_in`）
+
+## 突き合わせの場面（agents・mock-agents、46 件）
+
+43 件が通り、3 件（`agents/antigravity-interrupt`・`qwen-interrupt`・`codex-interrupt`）が落ちます。3 件は時機の違いです。Blood 版は割り込みが代役の最初の出力（150 ms 後）より先に届きます。場面の割り込みの前に 1 秒の待ちを入れて Rust 版で録り直すと、Blood 版は 3 件とも一致します（場面と記録は変えていません）。
 
 ## Rust 版と違う所
 

@@ -1,0 +1,307 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The constants of the sessions over ACP, the values of the flavors (antigravity.rs), what an input carries, and the
+// models learnt from configOptions.
+namespace gasho.antigravity
+
+/// How long starting agy, its initialize, and opening a conversation may take.
+pub const OPEN_TIMEOUT_MS: u64 = 30000u64
+/// How long the other requests may take; a turn (session/prompt) takes as long as it takes.
+pub const REQUEST_TIMEOUT_MS: u64 = 15000u64
+/// How long a listing of the past conversations is used again before agy is asked again.
+pub const LIST_FRESH_MS: i64 = 60000
+/// The entries kept of a session's conversation: the latest.
+pub const MAX_ENTRIES: u64 = 2000
+pub const MAX_TOOL: u64 = 2000
+pub const MAX_SUMMARY: u64 = 200
+/// What is kept of each of the outputs of a command after "!".
+pub const MAX_SHELL: u64 = 20000
+pub const MAX_EARLY: u64 = 500
+/// The thinking level that turns thinking off: only asked for by name, never the nearest to an effort level.
+pub const NO_THINKING: str = "none"
+/// Qwen Code's thinking level that stands for none of its own (the provider's default).
+pub const DEFAULT_LEVEL: str = "default"
+/// The mode in which agy and Qwen Code only plan.
+pub const PLAN: str = "plan"
+
+pub const NO_SESSION: str = "このセッションは見つかりません。"
+pub const NOT_WORKING: str = "作業中ではありません。"
+/// Why Plan and the orchestration tools were not switched.
+pub const WORKING: str = "作業中です。終わってから、もう一度切り替えてください。"
+/// What a session of Antigravity tells when agy is not logged in.
+pub const LOGIN: str = "Antigravity にログインしていません。working server の端末で agy acp --login を実行して、ログインしてください。"
+/// What a session of Qwen Code tells when Qwen Code has no model to use.
+pub const QWEN_LOGIN: str = "Qwen Code に使うモデルが設定されていません。working server の ~/.qwen/settings.json の modelProviders に、接続先とモデルを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。"
+/// What a session of Qwen Code tells when its model has no API key.
+pub const QWEN_NO_KEY: str = "Qwen Code の API キーが見つかりません。working server の ~/.qwen/.env に、~/.qwen/settings.json の envKey に書いた名前でキーを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。"
+pub const NO_ALWAYS: str = "Antigravity には「今後も許可」がありません。「許可」か「拒否」で答えてください。"
+pub const ANSWERED: str = "この確認は、すでに答えが出ています。"
+/// What a session in a relay says before its last turn read again, when the relay could not keep all that the agent
+/// said while gasho-daemon was away.
+pub const RELAY_READ_AGAIN: str = "gasho-daemon が離れていたあいだのエージェントの出力の一部が、中継に取っておける量を超えたため、このターンを読み直しました。"
+/// The same when the conversation cannot be read again.
+pub const RELAY_GAP: str = "gasho-daemon が離れていたあいだのエージェントの出力の一部は、中継に取っておける量を超えたため、この会話に入っていません。"
+/// What an MCP tool asks that got no answer of the person's.
+pub const NOT_ANSWERED: str = "答えませんでした"
+
+/// The thinking levels as agy names them, lowest first ("xhigh" is its "Extra").
+pub fn levels() -> Vec<str> { ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()] }
+
+/// Qwen Code's (its reasoning_effort), lowest first: "none" turns thinking off.
+pub fn qwen_levels() -> Vec<str> { ["none".clone(), "low".clone(), "medium".clone(), "high".clone(), "xhigh".clone(), "max".clone()] }
+
+pub fn antigravity() -> Flavor {
+    Flavor {
+        kind: gasho.proto.AgentKind.Antigravity,
+        name: "Antigravity".clone(),
+        levels: levels(),
+        login: LOGIN.clone(),
+        prompt_in_meta: true,
+        mode: .Some("auto".clone()),
+        shared: false,
+        system_prompt: false,
+        always: false,
+        load: false,
+        options: false,
+        shell: false,
+        as_codex: false,
+        mcp_server_in: .Some("ServerName".clone()),
+    }
+}
+
+pub fn qwen() -> Flavor {
+    Flavor {
+        kind: gasho.proto.AgentKind.Qwen,
+        name: "Qwen Code".clone(),
+        levels: qwen_levels(),
+        login: QWEN_LOGIN.clone(),
+        prompt_in_meta: false,
+        mode: .None,
+        shared: false,
+        system_prompt: false,
+        always: false,
+        load: false,
+        options: false,
+        shell: false,
+        as_codex: false,
+        mcp_server_in: .None,
+    }
+}
+
+pub fn Flavor.disconnected(f: Flavor) -> str { "${f.name} との接続が切れました。" }
+
+/// What a session whose turn stopped with gasho-daemon is told once gasho-daemon starts again.
+pub fn Flavor.turn_cut(f: Flavor) -> str {
+    "gasho-daemon と ${f.name} が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。"
+}
+
+pub fn Flavor.no_always(f: Flavor) -> str {
+    "${f.name} には「今後も許可」がありません。「許可」か「拒否」で答えてください。"
+}
+
+// ---- inputs -------------------------------------------------------------------------------------------------------
+
+pub struct AgyImage {
+    pub mime_type: str
+    /// The file it was read from, as the conversation names it.
+    pub path: str
+    pub data: str
+}
+
+/// An input to a session: its text, the images it sends (their data), and the files it names (their paths).
+pub struct AgyInput {
+    /// The request that asked for it (session.input): what session.cancelInput takes.
+    pub id: Option<str>
+    pub text: str
+    pub images: Vec<AgyImage>
+    pub files: Vec<str>
+    /// Typed in Gasho's screen: a text after "!" is a command for gasho-daemon to run, for a flavor with `shell`.
+    pub shell: bool
+    /// 「回答を簡略化」 from this input on.
+    pub simplify: Option<bool>
+}
+
+pub fn AgyInput.of_text(text: str) -> AgyInput {
+    AgyInput { id: .None, text: text.clone(), images: Vec.new(), files: Vec.new(), shell: false, simplify: .None }
+}
+
+/// What an input switches the session to first.
+pub struct AgySwitch {
+    pub model: Option<str>
+    pub agent_effort: Option<str>
+    pub effort: Option<str>
+    pub plan: Option<bool>
+    pub orchestration: Option<bool>
+}
+
+pub fn AgySwitch.none() -> AgySwitch {
+    AgySwitch { model: .None, agent_effort: .None, effort: .None, plan: .None, orchestration: .None }
+}
+
+/// Whether it switches the model or the thinking level.
+pub fn AgySwitch.of_model(s: AgySwitch) -> bool {
+    s.model.is_some() || s.agent_effort.is_some() || s.effort.is_some()
+}
+
+// ---- models -------------------------------------------------------------------------------------------------------
+
+/// A model of agy's, as Gasho learnt it from configOptions.
+pub struct KnownModel {
+    pub id: str
+    pub name: str
+    pub levels: Option<Vec<str>>
+    pub default_level: Option<str>
+}
+
+priv fn position(levels: [str], e: str) -> u64 {
+    for i in 0..levels.len() {
+        if levels[i] == e { return i }
+    }
+    levels.len()
+}
+
+/// The model as Gasho lists it to switch to.
+pub fn KnownModel.agent_model(m: KnownModel, levels: [str]) -> gasho.proto.AgentModel {
+    let all: Vec<str> = Vec.new()
+    for l in levels { all.push(l.clone()) }
+    let have = match m.levels { .Some(l) => l.clone(), .None => all.clone() }
+    // Lowest first; a level Gasho does not know after those it does.
+    let efforts: Vec<str> = Vec.new()
+    for l in levels {
+        if have.contains(l) { efforts.push(l.clone()) }
+    }
+    for l in have {
+        if position(levels, l) == levels.len() { efforts.push(l.clone()) }
+    }
+    gasho.proto.AgentModel {
+        id: m.id.clone(),
+        name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() },
+        efforts: efforts,
+        default_effort: m.default_level.clone(),
+        fast: .None,
+    }
+}
+
+/// A select of configOptions: its current value, and its choices (value, name).
+pub struct Select {
+    pub current: str
+    pub choices: Vec<(str, str)>
+}
+
+/// A select of configOptions by its category.
+pub fn select_of(config: Vec<gasho.json.Value>, category: str) -> Option<Select> {
+    for o in config {
+        if o.str_at("category") == .Some(category.clone()) {
+            let current = o.str_at("currentValue")?
+            let choices: Vec<(str, str)> = Vec.new()
+            if o.get("options") is .Some(.Arr(items)) {
+                for c in items {
+                    // Grouped options hold their own.
+                    if c.get("options") is .Some(.Arr(inner)) {
+                        for x in inner {
+                            if x.str_at("value") is .Some(v) { choices.push((v.clone(), x.str_at("name") ?? "".clone())) }
+                        }
+                    } else if c.str_at("value") is .Some(v) {
+                        choices.push((v.clone(), c.str_at("name") ?? "".clone()))
+                    }
+                }
+            }
+            return .Some(Select { current: current, choices: choices })
+        }
+    }
+    .None
+}
+
+/// configOptions with a model and no thought_level: the model has no thinking levels.
+pub fn without_levels(config: Vec<gasho.json.Value>) -> bool {
+    select_of(config, "model").is_some() && select_of(config, "thought_level").is_none()
+}
+
+pub fn same_models(a: Vec<KnownModel>, b: Vec<KnownModel>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if models_key(a[i]) != models_key(b[i]) { return false }
+    }
+    true
+}
+
+priv fn models_key(m: KnownModel) -> str {
+    gasho.json.write(known_value(m))
+}
+
+pub fn known_value(m: KnownModel) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", m.id)
+    o.set_str("name", m.name)
+    if m.levels is .Some(l) {
+        let a: Vec<gasho.json.Value> = Vec.new()
+        for x in l { a.push(gasho.json.text(x)) }
+        o.set("levels", gasho.json.Value.Arr(a))
+    }
+    if m.default_level is .Some(d) { o.set_str("defaultLevel", d) }
+    o
+}
+
+pub fn known_of(v: gasho.json.Value) -> Option<KnownModel> {
+    let id = v.str_at("id")?
+    let name = v.str_at("name")?
+    let levels: Option<Vec<str>> = .None
+    if v.get("levels") is .Some(.Arr(a)) {
+        let out: Vec<str> = Vec.new()
+        for x in a { out.push(x.as_str()?) }
+        levels = .Some(out)
+    }
+    .Some(KnownModel { id: id, name: name, levels: levels, default_level: v.str_at("defaultLevel") })
+}
+
+/// Learns agy's models from configOptions: the list as it gives it, and the thinking levels of its current model (none
+/// for a model without thought_level). `fresh`: the level is the model's default. Says whether what is known changed.
+pub fn learn(mut known: Vec<KnownModel>, options: gasho.json.Value, fresh: bool) -> bool {
+    let list = match options {
+        .Arr(l) => l.clone()
+        _ => { return false }
+    }
+    let before = known.clone()
+    let model = select_of(list, "model")
+    if model is .Some(m) {
+        if !m.choices.is_empty() {
+            let next: Vec<KnownModel> = Vec.new()
+            for c in m.choices {
+                let was: Option<KnownModel> = .None
+                for b in before {
+                    if b.id == c.0 { was = .Some(b.clone()) }
+                }
+                next.push(match was {
+                    .Some(w) => KnownModel { id: c.0.clone(), name: c.1.clone(), levels: w.levels.clone(), default_level: w.default_level.clone() }
+                    .None => KnownModel { id: c.0.clone(), name: c.1.clone(), levels: .None, default_level: .None }
+                })
+            }
+            known = next
+        }
+    }
+    if model is .Some(m) {
+        for k in 0..known.len() {
+            if known[k].id != m.current { continue }
+            match select_of(list, "thought_level") {
+                .Some(sel) => {
+                    let levels: Vec<str> = Vec.new()
+                    for c in sel.choices {
+                        if c.0 != DEFAULT_LEVEL { levels.push(c.0.clone()) }
+                    }
+                    if !levels.is_empty() { known[k].levels = .Some(levels) }
+                    if fresh {
+                        known[k].default_level = if sel.current != DEFAULT_LEVEL { .Some(sel.current.clone()) } else { .None }
+                    }
+                }
+                .None => {
+                    known[k].levels = .Some(Vec.new())
+                    known[k].default_level = .None
+                }
+            }
+            break
+        }
+    }
+    !same_models(known, before)
+}

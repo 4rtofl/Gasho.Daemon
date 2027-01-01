@@ -622,7 +622,11 @@ pub fn make_title(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 priv fn latest_turn(mut d: gasho.daemon.Daemon, id: str, turn: gasho.proto.TranscriptTurn) -> gasho.proto.TranscriptTurn {
     if turns_now(mut d, id) is .Some(turns) {
         for t in turns {
-            if t.uuid == turn.uuid { return t.clone() }
+            if t.uuid == turn.uuid {
+                let now = t.clone()
+                if now.answer.is_none() { now.answer = turn.answer.clone() }
+                return move now
+            }
         }
     }
     turn.clone()
@@ -658,16 +662,23 @@ pub fn title_turn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
     make_title(mut d, mut l, session_id, move turn, reply, move env)
 }
 
+/// Whether a turn that ended with `reply` can be titled: a conversation is not read for nothing.
+pub fn can_title(d: gasho.daemon.Daemon, reply: str) -> bool {
+    let reply = gasho.js.trim(reply)
+    let claude = match d.sessions.claude { .Some(c) => c.status == .Available, .None => false }
+    !reply.is_empty() && (claude || gasho.sessions.turn_titles.by_mark(reply).is_some())
+}
+
 /// A turn of a session of Codex or Antigravity ended as completed, with the agent's last message: its title is made as a
 /// turn of Claude Code's is. Without Claude Code, only a reply with a mark is titled.
 pub fn title_agent_turn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, reply: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     let reply = gasho.js.trim(reply)
-    if reply.is_empty() { return }
-    let claude = match d.sessions.claude { .Some(c) => c.status == .Available, .None => false }
-    if !claude && gasho.sessions.turn_titles.by_mark(reply).is_none() { return }
+    if !can_title(d, reply) { return }
     let turns = match turns_now(mut d, session_id) { .Some(t) => move t, .None => { return } }
     if turns.is_empty() { return }
     let turn = turns[turns.len() - 1].clone()
+    // The turn was told as it began: the answer is the reply's.
+    if turn.answer.is_none() { turn.answer = gasho.sessions.turns.first_sentence(reply) }
     let env: Vec<str> = []
     make_title(mut d, mut l, session_id, move turn, reply, move env)
 }
