@@ -242,6 +242,62 @@ pub unsafe extern "C" fn gn_spawn(p: *const u8, n: usize, stdin: i32, stdout: i3
     i64::from(child)
 }
 
+/// Starts the program of `spec` for the DevTools Protocol pipes: descriptors 3 and 4 of the program are both `wire`, its
+/// stderr is `stderr`, its stdin and stdout /dev/null, and it leads a process group of its own. Its PID, or -errno.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_spawn_cdp(p: *const u8, n: usize, wire: i32, stderr: i32) -> i64 {
+    let Some(spec) = Spec::parse(unsafe { bytes(p, n) }) else {
+        return -22;
+    };
+    // A program that is not there is told at once (as Command::spawn does).
+    if !spec.paths.iter().any(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0) {
+        return -i64::from(libc::ENOENT);
+    }
+    let argv = pointers(&spec.args);
+    let envp = pointers(&spec.env);
+    // SAFETY: /dev/null opened for both directions; duplicates above 10, out of the way of 3 and 4.
+    let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    let wire = unsafe { libc::fcntl(wire, libc::F_DUPFD_CLOEXEC, 10) };
+    let stderr = unsafe { libc::fcntl(stderr, libc::F_DUPFD_CLOEXEC, 10) };
+    if wire < 0 || stderr < 0 {
+        let e = errno();
+        unsafe {
+            libc::close(null);
+            libc::close(wire);
+            libc::close(stderr);
+        }
+        return e;
+    }
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            libc::setpgid(0, 0);
+            libc::dup2(null, 0);
+            libc::dup2(null, 1);
+            libc::dup2(stderr, 2);
+            libc::dup2(wire, 3);
+            libc::dup2(wire, 4);
+            exec(&spec, &argv, &envp);
+        }
+    }
+    let e = errno();
+    unsafe {
+        libc::close(null);
+        libc::close(wire);
+        libc::close(stderr);
+    }
+    if child < 0 {
+        return e;
+    }
+    // Also here, so that the group is there before anything signals it.
+    unsafe { libc::setpgid(child, child) };
+    i64::from(child)
+}
+
 /// The exit status of `pid`: -2 while it runs, -1 when it is no child of this process; else the code, or (1<<16) |
 /// the signal. `hang`: waits for it.
 #[unsafe(no_mangle)]

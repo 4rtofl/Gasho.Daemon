@@ -1,0 +1,509 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/tab.rs: a tab as gasho-daemon keeps it. It outlives the Chromium it is shown in: one that ended, or was let
+// go while nobody watched, is started again, and the tab opens its address again once somebody looks at it.
+
+namespace gasho.browser
+
+/// What a page never opens, though something in it asks: failed as it is asked for. Chromium itself refuses a page's
+/// links and redirects to these; this holds whatever way they are asked for.
+pub fn blocked_patterns() -> Vec<str> {
+    ["file:*", "chrome:*", "chrome-untrusted:*", "chrome-extension:*", "devtools:*", "ftp:*"]
+}
+
+/// The quality of the pictures, and the part of the fineness asked for: the first, then lower ones for a page whose
+/// pictures are too large to send.
+pub struct Level {
+    pub quality: i64
+    pub part: f64
+}
+
+pub fn levels() -> Vec<Level> {
+    [Level { quality: 80i64, part: 1.0 }, Level { quality: 55i64, part: 1.0 }, Level { quality: 35i64, part: 1.0 }, Level { quality: 35i64, part: 0.5 }, Level { quality: 25i64, part: 0.25 }]
+}
+
+pub const LEVEL_COUNT: u64 = 5u64
+
+/// How long the first picture may take before they are begun again; twice as long each time.
+pub const RECAST_MS: u64 = 500u64
+
+pub const SETTLE_WAIT_MS: u64 = 10000u64
+
+const CONSOLE: u64 = 200u64
+const CONSOLE_TEXT: u64 = 2000u64
+const CONSOLE_SOURCE: u64 = 500u64
+/// The most bytes of the Console that an app is told (written), and those of an entry besides its texts.
+const CONSOLE_TOLD: u64 = 900000u64
+const CONSOLE_ENTRY: u64 = 100u64
+const TITLE: u64 = 300u64
+
+/// The list of a <select> that is open in an app, which the page does not show.
+pub struct List {
+    /// The app's name for it.
+    pub id: str
+    /// The view whose press opened it.
+    pub view_id: str
+    /// Its document (an iframe's too), and its number there.
+    pub world: i64
+    pub n: i64
+    /// Which of the choices cannot be chosen.
+    pub disabled: Vec<bool>
+}
+
+/// Chromium's side of a tab, there while `on`.
+pub struct Target {
+    pub on: bool
+    pub id: str
+    pub session: str
+    /// Its first document has answered. Sent to a page before that, a busy Chromium loses what it is to tell of the
+    /// page, or the page's process ends.
+    pub ready: bool
+    /// The viewport it was given.
+    viewport: Option<Size>
+    /// The world of page.js in the document it shows.
+    pub world: Option<i64>
+    /// How its pictures are taken while they are.
+    cast: Option<Cast>
+    /// When to begin again if none has come by then (the number of the timer that says so, and the wait), and how often
+    /// that was done.
+    pub recast: Option<u64>
+    pub recast_wait_ms: u64
+    recasts: u64
+    /// What is done to it with the mouse and the keys.
+    pub hand: Hand
+    pub waiting: Vec<gasho.proto.BrowserInput>
+    pub commands: Vec<Command>
+    pub busy: bool
+    /// The recast whose timer is set.
+    pub armed: u64
+}
+
+@derive(Copy)
+priv struct Cast {
+    size: Size
+    level: u64
+}
+
+priv fn cast_same(a: Option<Cast>, b: Option<Cast>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => size_same(x.size, y.size) && x.level == y.level
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+pub fn no_target() -> Target {
+    Target { on: false, id: "".clone(), session: "".clone(), ready: false, viewport: .None, world: .None, cast: .None, recast: .None, recast_wait_ms: 0u64, recasts: 0u64, hand: Hand { down: 0u8 }, waiting: Vec.new(), commands: Vec.new(), busy: false, armed: 0u64 }
+}
+
+pub struct Touched {
+    pub view_id: str
+    /// Monotonic ms.
+    pub at: u64
+}
+
+pub struct Tab {
+    pub id: str
+    pub target: Target
+    /// Chromium was asked for its target, and its ID once it is told.
+    pub creating: bool
+    pub made: Option<str>
+    /// The address it shows ("" for an empty tab), and the one it was told to go to.
+    pub at: str
+    pub going: Option<str>
+    /// Counts the times it was told to go somewhere: an answer about an earlier one is late.
+    pub trip: u64
+    pub title: str
+    pub loading: bool
+    pub back: bool
+    pub forward: bool
+    pub error: Option<gasho.proto.BrowserTabError>
+    /// The page's process ended.
+    pub crashed: bool
+    /// It is on its way out of a page that it may not show: the reason stays.
+    pub put_back: bool
+    /// The last document that failed: its loader and Chromium's name for why.
+    pub failure: Option<Failure>
+    errors: i64
+    console: Vec<gasho.proto.BrowserConsoleEntry>
+    pub size: Size
+    /// Its place in levels().
+    pub level: u64
+    pub latest: Option<Frame>
+    /// Who last pressed something in it.
+    pub touched: Option<Touched>
+    /// A text field of it has the focus, and where its caret is.
+    pub field: Option<Option<gasho.proto.BrowserRect>>
+    pub list: Option<List>
+}
+
+pub struct Failure {
+    pub loader: str
+    pub why: str
+}
+
+priv fn clip(s: str, most: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < b.len() && n < most {
+        at += 1
+        while at < b.len() && (b[at] & 192u8) == 128u8 { at += 1 }
+        n += 1
+    }
+    s[0..at].clone()
+}
+
+pub fn tab_new(id: str, size: Size) -> Tab {
+    Tab { id: id.clone(), target: no_target(), creating: false, made: .None, at: "".clone(), going: .None, trip: 0u64, title: "".clone(), loading: false, back: false, forward: false, error: .None, crashed: false, put_back: false, failure: .None, errors: 0i64, console: Vec.new(), size: size, level: 0u64, latest: .None, touched: .None, field: .None, list: .None }
+}
+
+/// The address it shows or is on its way to.
+pub fn Tab.address(t: Tab) -> str {
+    match t.going {
+        .Some(u) => u.clone()
+        .None => t.at.clone()
+    }
+}
+
+pub fn Tab.info(t: Tab) -> gasho.proto.BrowserTab {
+    let can_back: Option<bool> = if t.back { .Some(true) } else { .None }
+    let can_forward: Option<bool> = if t.forward { .Some(true) } else { .None }
+    let loading: Option<bool> = if t.loading { .Some(true) } else { .None }
+    gasho.proto.BrowserTab { can_back: can_back, can_forward: can_forward, error: t.error.clone(), errors: t.errors, id: t.id.clone(), loading: loading, title: t.title.clone(), url: told(t.address()) }
+}
+
+pub fn Tab.fail_with(mut t: Tab, kind: gasho.proto.BrowserPageErrorKind, text: str) {
+    t.error = .Some(gasho.proto.BrowserTabError { kind: kind, text: text.clone() })
+}
+
+pub fn Tab.set_title(mut t: Tab, title: str) {
+    t.title = clip(title, TITLE)
+}
+
+/// Asks Chromium about it without waiting.
+pub fn Tab.tell(t: Tab, mut cdp: Cdp, method: str, move params: gasho.json.Value) needs { gasho.c.C } {
+    if t.target.on { cdp_tell(mut cdp, .Some(t.target.session.clone()), method, move params) }
+}
+
+/// Whether it may be told to go somewhere now.
+pub fn Tab.ready(t: Tab) -> bool {
+    t.target.on && t.target.ready
+}
+
+priv fn obj() -> gasho.json.Value {
+    gasho.json.object_new()
+}
+
+priv fn obj1(key: str, move v: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set(key, move v)
+    o
+}
+
+/// Takes the target that Chromium made for it, or for a window that a page opened. The target may be waiting to be
+/// told to run: until then it answers nothing, so nothing is waited for here.
+pub fn Tab.take(mut t: Tab, mut cdp: Cdp, id: str, session: str) needs { gasho.c.C } {
+    t.creating = false
+    t.made = .None
+    t.target = no_target()
+    t.target.on = true
+    t.target.id = id.clone()
+    t.target.session = session.clone()
+    t.tell(mut cdp, "Page.enable", obj())
+    t.tell(mut cdp, "Runtime.enable", obj())
+    t.tell(mut cdp, "Log.enable", obj())
+    t.tell(mut cdp, "Inspector.enable", obj())
+    // Only whether documents come: their bodies are not kept.
+    let net = obj()
+    net.set("maxTotalBufferSize", gasho.json.num(0i64))
+    net.set("maxResourceBufferSize", gasho.json.num(0i64))
+    t.tell(mut cdp, "Network.enable", move net)
+    let patterns: Vec<gasho.json.Value> = []
+    for p in blocked_patterns() { patterns.push(obj1("urlPattern", gasho.json.text(p))) }
+    t.tell(mut cdp, "Fetch.enable", obj1("patterns", gasho.json.Value.Arr(move patterns)))
+    t.tell(mut cdp, "Page.setInterceptFileChooserDialog", obj1("enabled", gasho.json.Value.Bool(true)))
+    // Each tab is watched as if it were in front.
+    t.tell(mut cdp, "Emulation.setFocusEmulationEnabled", obj1("enabled", gasho.json.Value.Bool(true)))
+    let binding = obj1("name", gasho.json.text(TELL))
+    binding.set("executionContextName", gasho.json.text(WORLD))
+    t.tell(mut cdp, "Runtime.addBinding", move binding)
+    let script = obj1("source", gasho.json.text(page_script()))
+    script.set("worldName", gasho.json.text(WORLD))
+    script.set("runImmediately", gasho.json.Value.Bool(true))
+    t.tell(mut cdp, "Page.addScriptToEvaluateOnNewDocument", move script)
+    t.set_viewport(mut cdp)
+    t.tell(mut cdp, "Runtime.runIfWaitingForDebugger", obj())
+}
+
+/// Chromium is gone, or its target is: what is left is what opens it again.
+pub fn Tab.lose(mut t: Tab) {
+    t.target = no_target()
+    t.creating = false
+    t.made = .None
+    t.latest = .None
+    t.field = .None
+    t.list = .None
+    t.failure = .None
+    t.loading = false
+    t.back = false
+    t.forward = false
+    t.crashed = false
+    t.put_back = false
+}
+
+priv fn Tab.set_viewport(mut t: Tab, mut cdp: Cdp) needs { gasho.c.C } {
+    if !t.target.on { return }
+    if t.target.viewport is .Some(v) {
+        if v.width == t.size.width && v.height == t.size.height { return }
+    }
+    t.target.viewport = .Some(t.size)
+    let p = obj1("width", gasho.json.num(t.size.width))
+    p.set("height", gasho.json.num(t.size.height))
+    p.set("deviceScaleFactor", gasho.json.num(0i64))
+    p.set("mobile", gasho.json.Value.Bool(false))
+    t.tell(mut cdp, "Emulation.setDeviceMetricsOverride", move p)
+}
+
+/// Has the pictures taken while it is `watched`, of its size. Chromium gives one as it starts, then one each time the
+/// page changes; they are taken from it at once, or the last of a row would not come. `timers` numbers the recasts.
+pub fn Tab.cast(mut t: Tab, mut cdp: Cdp, watched: bool, mut timers: u64) needs { gasho.c.C } {
+    t.set_viewport(mut cdp)
+    let want: Option<Cast> = if watched && !t.crashed && !t.at.is_empty() { .Some(Cast { size: t.size, level: t.level }) } else { .None }
+    if !t.target.on { return }
+    if cast_same(t.target.cast, want) { return }
+    let before = t.target.cast.is_some()
+    t.target.cast = want
+    t.target.recasts = 0u64
+    t.latest = .None
+    if before { t.tell(mut cdp, "Page.stopScreencast", obj()) }
+    t.start_cast(mut cdp, mut timers)
+}
+
+/// Begins to take the pictures. For a document that has only just come, Chromium may refuse, or give none until the
+/// page changes: `recast` is when to look again.
+priv fn Tab.start_cast(mut t: Tab, mut cdp: Cdp, mut timers: u64) needs { gasho.c.C } {
+    if !t.target.on { return }
+    match t.target.cast {
+        .Some(c) => {
+            let times: u64 = if t.target.recasts < 4u64 { t.target.recasts } else { 4u64 }
+            timers += 1
+            t.target.recast = .Some(timers)
+            t.target.recast_wait_ms = RECAST_MS << times
+            let level = levels()[c.level].quality
+            let part = levels()[c.level].part
+            // Chromium draws with FINENESS: no picture is finer.
+            let fine = if c.size.scale < FINENESS { c.size.scale } else { FINENESS }
+            let scale = fine * part
+            let p = obj1("format", gasho.json.text("jpeg"))
+            p.set("quality", gasho.json.num(level))
+            p.set("maxWidth", gasho.json.num((c.size.width.to_f64() * scale).round().to_i64()))
+            p.set("maxHeight", gasho.json.num((c.size.height.to_f64() * scale).round().to_i64()))
+            t.tell(mut cdp, "Page.startScreencast", move p)
+        }
+        .None => { t.target.recast = .None }
+    }
+}
+
+/// Takes a picture that came.
+pub fn Tab.show(mut t: Tab, move frame: Frame) {
+    if t.target.on { t.target.recast = .None }
+    t.latest = .Some(move frame)
+}
+
+/// Begins again: no picture came when one should have (the timer `n` fired).
+pub fn Tab.recast(mut t: Tab, mut cdp: Cdp, n: u64, mut timers: u64) needs { gasho.c.C } {
+    if t.target.on && t.target.recast == .Some(n) {
+        t.target.recasts += 1
+        t.tell(mut cdp, "Page.stopScreencast", obj())
+        t.start_cast(mut cdp, mut timers)
+    }
+}
+
+pub fn Tab.casts(t: Tab) -> bool {
+    t.target.on && t.target.cast.is_some()
+}
+
+/// After its process ended, a new one knows nothing of what the one before was told.
+pub fn Tab.recovered(mut t: Tab) {
+    t.crashed = false
+    if t.target.on {
+        t.target.viewport = .None
+        t.target.cast = .None
+        t.target.recast = .None
+    }
+}
+
+/// Smaller pictures, once one was too large; false when there are none.
+pub fn Tab.coarser(mut t: Tab) -> bool {
+    let can = t.level + 1 < LEVEL_COUNT
+    if can { t.level += 1 }
+    can
+}
+
+/// Another document begins: what was told of the one before goes. Known by its world, whose making comes before
+/// anything the document tells.
+pub fn Tab.begins(mut t: Tab) {
+    t.console = Vec.new()
+    t.errors = 0i64
+    t.title = "".clone()
+    t.field = .None
+}
+
+pub fn Tab.log(mut t: Tab, level: gasho.proto.BrowserConsoleEntryLevel, text: str, source: Option<str>) needs { std.sys.Clock } {
+    if level == gasho.proto.BrowserConsoleEntryLevel.Error { t.errors += 1i64 }
+    if t.console.len() == CONSOLE { let _ = try t.console.remove(0) }
+    let from: Option<str> = match source {
+        .Some(s) => .Some(clip(s, CONSOLE_SOURCE))
+        .None => .None
+    }
+    t.console.push(gasho.proto.BrowserConsoleEntry { at: gasho.time.now_ms(), level: level, source: from, text: clip(text, CONSOLE_TEXT) })
+}
+
+priv fn entry_written(e: gasho.proto.BrowserConsoleEntry) -> u64 {
+    let s = match e.source {
+        .Some(x) => written(x)
+        .None => 0u64
+    }
+    CONSOLE_ENTRY + written(e.text) + s
+}
+
+/// The Console as an app is told it: without the oldest where all of it would be too much, which the first entry then
+/// says.
+pub fn Tab.console_told(t: Tab) -> Vec<gasho.proto.BrowserConsoleEntry> {
+    let bytes: u64 = 0
+    let left_out: u64 = t.console.len()
+    while left_out > 0u64 {
+        bytes += entry_written(t.console[left_out - 1])
+        if bytes > CONSOLE_TOLD { break }
+        left_out -= 1
+    }
+    let out: Vec<gasho.proto.BrowserConsoleEntry> = []
+    if left_out > 0u64 {
+        out.push(gasho.proto.BrowserConsoleEntry { at: t.console[left_out - 1].at, level: gasho.proto.BrowserConsoleEntryLevel.Info, source: .None, text: "これより古い $left_out 件は、長すぎるため省きました。" })
+    }
+    for i in left_out..t.console.len() { out.push(t.console[i].clone()) }
+    out
+}
+
+pub fn member(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    v.get(key) ?? gasho.json.Value.Null
+}
+
+priv fn console_level(name: Option<str>) -> gasho.proto.BrowserConsoleEntryLevel {
+    match name {
+        .Some(n) => {
+            if n == "error" || n == "assert" {
+                gasho.proto.BrowserConsoleEntryLevel.Error
+            } else if n == "warning" {
+                gasho.proto.BrowserConsoleEntryLevel.Warning
+            } else {
+                gasho.proto.BrowserConsoleEntryLevel.Info
+            }
+        }
+        .None => gasho.proto.BrowserConsoleEntryLevel.Info
+    }
+}
+
+/// The line's number is counted from 0.
+priv fn console_place(v: gasho.json.Value) -> Option<str> {
+    let url = match v.str_at("url") { .Some(u) => move u, .None => { return .None } }
+    if url.is_empty() { return .None }
+    match v.i64_at("lineNumber") {
+        .Some(n) => .Some("$url:${n + 1i64}")
+        .None => .Some(move url)
+    }
+}
+
+/// What the page wrote, or Chromium about it (Runtime.consoleAPICalled, Runtime.exceptionThrown, Log.entryAdded).
+pub fn Tab.on_console(mut t: Tab, method: str, p: gasho.json.Value) needs { std.sys.Clock } {
+    if method == "Runtime.consoleAPICalled" {
+        let words: Vec<str> = []
+        if member(p, "args") is .Arr(items) {
+            for a in items { words.push(word(a)) }
+        }
+        let frames = member(member(p, "stackTrace"), "callFrames")
+        let first = match frames {
+            .Arr(items) => if items.len() > 0 { items[0].clone() } else { gasho.json.Value.Null }
+            _ => gasho.json.Value.Null
+        }
+        t.log(console_level(p.str_at("type")), std.text.join(words, " "), console_place(first))
+    } else if method == "Runtime.exceptionThrown" {
+        let d = member(p, "exceptionDetails")
+        let text = match member(d, "exception").str_at("description") {
+            .Some(s) => move s
+            .None => d.str_at("text") ?? "".clone()
+        }
+        t.log(gasho.proto.BrowserConsoleEntryLevel.Error, text, console_place(d))
+    } else {
+        let e = member(p, "entry")
+        t.log(console_level(e.str_at("level")), e.str_at("text") ?? "".clone(), console_place(e))
+    }
+}
+
+/// The main frame shows another document. True when that is one it may not show: it is put back to an empty page.
+pub fn Tab.arrived(mut t: Tab, mut cdp: Cdp, frame: gasho.json.Value) -> bool needs { gasho.c.C } {
+    let url = "${frame.str_at("url") ?? "".clone()}${frame.str_at("urlFragment") ?? "".clone()}"
+    t.going = .None
+    if t.crashed { t.recovered() }
+    let kept = t.put_back
+    t.put_back = false
+    if frame.str_at("unreachableUrl") is .Some(wanted) {
+        t.at = wanted.clone()
+        t.begins()
+        if !is_web(wanted) {
+            t.failure = .None
+            t.fail_with(.Blocked, ONLY_WEB)
+            return false
+        }
+        let loader = frame.str_at("loaderId") ?? "".clone()
+        let found: Option<str> = .None
+        if t.failure is .Some(f) {
+            if f.loader == loader { found = .Some(f.why.clone()) }
+        }
+        t.failure = .None
+        match found {
+            .Some(w) => {
+                let y = why(w)
+                t.fail_with(y.kind, y.text)
+            }
+            .None => if t.error.is_none() {
+                let y = why("FAILED")
+                t.fail_with(y.kind, y.text)
+            }
+        }
+        return false
+    }
+    if is_web(url) {
+        t.at = move url
+        t.error = .None
+        return false
+    }
+    t.at = "".clone()
+    if url.starts_with("about:blank") {
+        if !kept { t.error = .None }
+        return false
+    }
+    t.put_back = true
+    t.fail_with(.Blocked, ONLY_WEB)
+    t.tell(mut cdp, "Page.navigate", obj1("url", gasho.json.text("about:blank")))
+    true
+}
+
+/// An argument of the console's functions, as text.
+priv fn word(v: gasho.json.Value) -> str {
+    match member(v, "value") {
+        .Str(s) => s.clone()
+        .Null => {
+            for k in ["unserializableValue", "description"] {
+                if v.str_at(k) is .Some(s) { return s.clone() }
+            }
+            v.str_at("subtype") ?? (v.str_at("type") ?? "".clone())
+        }
+        other => gasho.json.write(other)
+    }
+}

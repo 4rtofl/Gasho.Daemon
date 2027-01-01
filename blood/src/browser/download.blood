@@ -1,0 +1,246 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// release.rs download_telling, for the Chromium: a file fetched by HTTP whose size and SHA-256 are known, written as
+// it comes, with how many bytes have come told each time some have.
+
+namespace gasho.browser
+
+const DOWNLOAD_TIMEOUT_MS: u64 = 600000u64
+
+/// The answer's body as it comes: where it ends is the server's to say (a length, chunks, or the connection's end).
+struct Body {
+    chunked: bool
+    /// What is left of the body (or of the chunk being read).
+    left: Option<u64>
+    /// A chunk's size line is read next.
+    at_size: bool
+    done: bool
+}
+
+/// Takes what of `rx` is body, and keeps the rest. Fails on a chunk that cannot be read.
+priv fn body_take(mut b: Body, mut rx: std.bytes.Bytes, mut out: std.bytes.Bytes) -> bool {
+    let all = std.slice.to_vec(rx.view_of())
+    let at: u64 = 0
+    let ok = true
+    while !b.done && at < all.len() {
+        if b.chunked && b.at_size {
+            let nl = std.bytes.find_byte(all, at, all.len(), '\n')
+            if nl == all.len() { break }
+            let line = std.text.from_utf8_lossy(all[at..nl]).trim()
+            at = nl + 1
+            if line.is_empty() { continue }
+            let digits: u64 = 0
+            let size: u64 = 0
+            for c in std.bytes.of_str(line) {
+                let v: u8 = if c >= '0' && c <= '9' {
+                    c - '0'
+                } else if c >= 'a' && c <= 'f' {
+                    c - 'a' + 10
+                } else if c >= 'A' && c <= 'F' {
+                    c - 'A' + 10
+                } else {
+                    break
+                }
+                if size > 281474976710655u64 {
+                    ok = false
+                    break
+                }
+                size = size * 16 + v.to_u64()
+                digits += 1
+            }
+            if digits == 0u64 { ok = false }
+            if !ok { break }
+            if size == 0u64 {
+                b.done = true
+            } else {
+                b.left = .Some(size)
+                b.at_size = false
+            }
+            continue
+        }
+        let have = all.len() - at
+        let n = match b.left { .Some(l) => if l < have { l } else { have }, .None => have }
+        out.push_bytes(all[at..(at + n)])
+        at += n
+        if b.left is .Some(l) {
+            b.left = .Some(l - n)
+            if l == n {
+                if b.chunked { b.at_size = true } else { b.done = true }
+            }
+        }
+    }
+    let rest = std.slice.to_vec(all[at..all.len()])
+    rx.clear()
+    rx.push_bytes(rest)
+    ok
+}
+
+priv struct Head {
+    status: u64
+    headers: Vec<gasho.http.Header>
+    /// Where the body begins in what was read.
+    at: u64
+}
+
+priv fn header_of(h: Head, name: str) -> Option<str> {
+    for x in h.headers {
+        if gasho.config.lower(x.name) == name { return .Some(x.value.clone()) }
+    }
+    .None
+}
+
+priv fn read_head(mut conn: gasho.net.Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Head needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
+    loop {
+        match gasho.http.find_head_end(rx.view_of()) {
+            .Some(i) => {
+                let text = std.text.from_utf8_lossy(rx.view_of()[0..i])
+                let headers: Vec<gasho.http.Header> = []
+                let status: u64 = 0
+                let first = true
+                for line in text.split("\r\n") {
+                    if first {
+                        first = false
+                        let parts = line.split(" ")
+                        if parts.len() >= 2 {
+                            let n: Option<u64> = try std.num.parse_u64(parts[1].clone())
+                            status = n ?? 0u64
+                        }
+                    } else {
+                        let cut: Option<u64> = try line.find(":")
+                        if cut is .Some(c) {
+                            headers.push(gasho.http.Header { name: line[0..c].clone(), value: gasho.js.trim(line[(c + 1)..line.len()].clone()) })
+                        }
+                    }
+                }
+                if status == 0u64 { fail gasho.net.Bad { message: "not an HTTP answer" } }
+                return Head { status: status, headers: move headers, at: i + 4 }
+            }
+            .None => {}
+        }
+        if rx.len() > 262144u64 { fail gasho.net.Bad { message: "the answer's headers are too large" } }
+        match conn.recv(mut rx, deadline)? {
+            .Data => {}
+            .Closed => { fail gasho.net.Bad { message: "the server closed the connection without answering" } }
+            .Timeout => { fail gasho.net.Bad { message: "timed out" } }
+        }
+    }
+    fail gasho.net.Bad { message: "not an HTTP answer" }
+}
+
+/// The answer that is no redirect: its status and what of the body came with its head.
+priv struct Opened {
+    status: u64
+    chunked: bool
+    length: Option<u64>
+}
+
+priv fn open_download(url: str, mut rx: std.bytes.Bytes, mut conns: Vec<gasho.net.Conn>, deadline: u64) -> Opened needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let at_url = url.clone()
+    for _ in 0..10u64 {
+        let u = gasho.http.parse_url(at_url)?
+        let conn = gasho.http.open(u, deadline)?
+        conns.push(move conn)
+        let last = conns.len() - 1
+        // The bytes as the release has them: the SHA-256 is theirs.
+        let ask = "GET ${u.target} HTTP/1.1\r\nHost: ${u.authority}\r\nUser-Agent: gasho-daemon/${gasho.daemon.DAEMON_VERSION}\r\nAccept: */*\r\naccept-encoding: identity\r\nConnection: close\r\n\r\n"
+        conns[last].send_all(std.bytes.of_str(ask))?
+        rx.clear()
+        let head = read_head(mut conns[last], mut rx, deadline)?
+        if head.status == 301u64 || head.status == 302u64 || head.status == 303u64 || head.status == 307u64 || head.status == 308u64 {
+            if header_of(head, "location") is .Some(to) {
+                at_url = if to.contains("://") { to.clone() } else { "${if u.tls { "https" } else { "http" }}://${u.authority}$to" }
+                continue
+            }
+        }
+        let rest = std.slice.to_vec(rx.view_of()[head.at..rx.len()])
+        rx.clear()
+        rx.push_bytes(rest)
+        let chunked = gasho.config.lower(header_of(head, "transfer-encoding") ?? "".clone()).contains("chunked")
+        let length: Option<u64> = .None
+        if header_of(head, "content-length") is .Some(l) {
+            let n: Option<u64> = try std.num.parse_u64(l)
+            length = n
+        }
+        return Opened { status: head.status, chunked: chunked, length: length }
+    }
+    fail gasho.net.Bad { message: "too many redirects" }
+}
+
+priv fn close_conns(move conns: Vec<gasho.net.Conn>) needs { std.sys.Net, std.sys.Poll, gasho.native.Native } {
+    match conns.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move c => c.close() })
+    }
+}
+
+/// Fetches `url` into `to` (which must not be there), of `size` bytes and `sha256`, telling how many have come.
+pub fn download_telling(url: str, sha256: str, size: u64, to: str, told: (u64) -> ()) -> Result<bool, str> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    let conns: Vec<gasho.net.Conn> = []
+    let out = download_over(url, sha256, size, to, told, mut conns)
+    close_conns(move conns)
+    out
+}
+
+priv fn download_over(url: str, sha256: str, size: u64, to: str, told: (u64) -> (), mut conns: Vec<gasho.net.Conn>) -> Result<bool, str> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    let deadline = gasho.net.after_ms(DOWNLOAD_TIMEOUT_MS)
+    let rx = std.bytes.Bytes.new()
+    let opened = match try open_download(url, mut rx, mut conns, deadline) {
+        .Ok(o) => o
+        .Err(e) => { return .Err("$url を取れませんでした：${e.message}") }
+    }
+    if opened.status == 404u64 { return .Err("$url がありません（404）。") }
+    if opened.status != 200u64 { return .Err("$url を取れませんでした：HTTP ${opened.status}") }
+    let file = match try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 0o600u32)? } {
+        .Ok(f) => f
+        .Err(e) => { return .Err("$to: ${io_words(e)}") }
+    }
+    let out = download_body(url, size, to, told, opened, mut rx, mut conns, file, deadline)
+    std.sys.Fs.close_quiet(move file)
+    match out {
+        .Err(e) => { return .Err(e) }
+        .Ok(got) => {
+            if got != size { return .Err("$url の大きさが $got バイトで、manifest.json の $size バイトと合いません。") }
+        }
+    }
+    let all: Vec<u8> = match try { std.sys.Fs.read(to)? } {
+        .Ok(a) => move a
+        .Err(e) => { return .Err("$to: ${io_words(e)}") }
+    }
+    let found = gasho.files.sha256(all)
+    if found != sha256 { return .Err("$url の SHA-256 が manifest.json と合いません（$found、manifest.json は $sha256）。") }
+    .Ok(true)
+}
+
+/// Writes the body to `file`; how many bytes came.
+priv fn download_body(url: str, size: u64, to: str, told: (u64) -> (), opened: Opened, mut rx: std.bytes.Bytes, mut conns: Vec<gasho.net.Conn>, file: std.os.Fd, deadline: u64) -> Result<u64, str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } {
+    let body = Body { chunked: opened.chunked, left: if opened.chunked { .None } else { opened.length }, at_size: opened.chunked, done: !opened.chunked && opened.length == .Some(0u64) }
+    let got: u64 = 0
+    let piece = std.bytes.Bytes.new()
+    let last = conns.len() - 1
+    loop {
+        piece.clear()
+        if !body_take(mut body, mut rx, mut piece) { return .Err("$url を取れませんでした：途中で切れました（$got バイト）：a chunk has no size") }
+        if piece.len() > 0 {
+            got += piece.len()
+            if got > size { return .Err("$url が manifest.json の大きさ（$size バイト）より大きいので、やめました。") }
+            if try { std.sys.Fs.write_all(file, piece.view_of())? } is .Err(e) { return .Err("$to: ${io_words(e)}") }
+            told(got)
+        }
+        if body.done { break }
+        match try conns[last].recv(mut rx, deadline) {
+            .Ok(g) => match g {
+                .Data => {}
+                .Closed => {
+                    // Without a length, the connection's end is the body's.
+                    if opened.length.is_none() && !opened.chunked { break }
+                    return .Err("$url を取れませんでした：途中で切れました（$got バイト）：the connection closed")
+                }
+                .Timeout => { return .Err("$url を取れませんでした：途中で切れました（$got バイト）：timed out") }
+            }
+            .Err(e) => { return .Err("$url を取れませんでした：途中で切れました（$got バイト）：${e.message}") }
+        }
+    }
+    .Ok(got)
+}

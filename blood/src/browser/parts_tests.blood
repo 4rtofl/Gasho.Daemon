@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/{tab,ports,process,chromium}/tests.rs.
+
+namespace gasho.browser
+
+priv fn jv(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => { gasho.json.Value.Null } }
+}
+
+priv fn a_tab() -> Tab {
+    tab_new("t", size_new(800i64, 600i64, 1.0))
+}
+
+// Rust: the_console_keeps_the_newest_and_counts_the_errors_of_this_page
+test "the console keeps the newest and counts the errors of this page" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let t = a_tab()
+        for n in 0..205u64 {
+            let kind = if n % 2u64 == 0u64 { "error" } else { "log" }
+            t.on_console("Runtime.consoleAPICalled", jv("{\"type\":\"$kind\",\"args\":[{\"type\":\"string\",\"value\":\"n\"},{\"type\":\"number\",\"value\":$n},{\"type\":\"object\",\"subtype\":\"null\",\"value\":null}],\"stackTrace\":{\"callFrames\":[{\"url\":\"http://localhost/a.js\",\"lineNumber\":9}]}}"))
+        }
+        let c = t.console_told()
+        assert c.len() == 200 && c[0].text == "n 5 null"
+        assert c[0].source == .Some("http://localhost/a.js:10".clone())
+        assert t.info().errors == 103i64
+        t.on_console("Runtime.exceptionThrown", jv("{\"exceptionDetails\":{\"text\":\"Uncaught\",\"exception\":{\"description\":\"${"x".repeat(9000u64)}\"}}}"))
+        let after = t.console_told()
+        assert after[after.len() - 1].text.len() == 2000
+        t.begins()
+        assert t.console_told().len() == 0 && t.info().errors == 0i64
+    }
+}
+
+// Rust: a_tab_that_arrives_at_another_kind_of_address_is_put_back
+test "a tab that arrives at another kind of address is put back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = a_tab()
+        let cdp = cdp_closed()
+        assert !t.arrived(mut cdp, jv("{\"url\":\"http://localhost/\",\"urlFragment\":\"#a\"}"))
+        assert t.info().url == "http://localhost/#a" && t.info().error.is_none()
+        for url in ["blob:http://localhost/1", "file:///etc/hostname", "chrome://version/", "data:text/html,x"] {
+            assert t.arrived(mut cdp, jv("{\"url\":\"$url\"}"))
+            // The empty page it is put back to does not take the reason away.
+            assert !t.arrived(mut cdp, jv("{\"url\":\"about:blank\"}"))
+            let i = t.info()
+            assert i.url == "" && is_kind(i.error, .Blocked)
+        }
+        t.failure = .Some(Failure { loader: "L".clone(), why: "net::ERR_UNSAFE_REDIRECT".clone() })
+        assert !t.arrived(mut cdp, jv("{\"url\":\"chrome-error://chromewebdata/\",\"unreachableUrl\":\"http://localhost/r\",\"loaderId\":\"L\"}"))
+        assert t.info().url == "http://localhost/r" && is_kind(t.info().error, .Blocked)
+        assert !t.arrived(mut cdp, jv("{\"url\":\"http://localhost/\"}"))
+        assert t.info().error.is_none()
+    }
+}
+
+priv fn is_kind(e: Option<gasho.proto.BrowserTabError>, k: gasho.proto.BrowserPageErrorKind) -> bool {
+    match e {
+        .Some(x) => x.kind == k
+        .None => false
+    }
+}
+
+/// The bytes of the JSON as the Gasho server writes it: Go writes U+2028 and U+2029 as six characters.
+priv fn passed_on(v: gasho.json.Value) -> u64 {
+    let text = gasho.json.write(v)
+    text.len() + 3u64 * (text.split("\u{2028}").len() + text.split("\u{2029}").len() - 2u64)
+}
+
+/// The Gasho server passes on no message of more than 1 MB; this leaves room for the rest of it.
+const PASSES: u64 = 1038576u64
+
+// Rust: a_console_too_large_to_be_passed_on_loses_its_oldest_and_says_so
+test "a console too large to be passed on loses its oldest and says so" {
+    provide { std.sys.Host, std.mem.Arena } {
+        for c in ["a", "世", "😀", "\u{1}", "\u{2028}", "\"\\"] {
+            let t = a_tab()
+            for n in 0..200u64 { t.log(.Error, "$n ${c.repeat(2000u64)}", .Some(c.repeat(500u64))) }
+            let told = t.console_told()
+            let items: Vec<gasho.json.Value> = []
+            for e in told { items.push(gasho.proto.BrowserConsoleEntry.write(e)) }
+            let size = passed_on(gasho.json.Value.Arr(move items))
+            assert size <= PASSES
+            assert told[told.len() - 1].text.starts_with("199 ")
+            // All of it fits, or the first says how many do not.
+            if c == "a" {
+                assert told.len() == 200 && told[0].text.starts_with("0 ")
+            } else {
+                let left_out = 200u64 - (told.len() - 1u64)
+                assert told[0].text == "これより古い $left_out 件は、長すぎるため省きました。"
+                assert told[0].level == .Info
+                assert told[1].text.starts_with("$left_out ")
+                // Not many more than need be.
+                assert size > PASSES / 2u64
+            }
+            assert t.info().errors == 200i64
+        }
+    }
+}
+
+// Rust: addresses_too_long_to_be_passed_on_are_cut_and_say_so
+test "addresses too long to be passed on are cut and say so" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let cdp = cdp_closed()
+        // As many as a session may have.
+        for c in ["a", "\\", "世"] {
+            let url = "http://localhost/?${c.repeat(1200000u64)}"
+            let t = a_tab()
+            let frame: gasho.json.Value = gasho.json.object_new()
+            frame.set("url", gasho.json.text(url))
+            assert !t.arrived(mut cdp, frame)
+            t.set_title("\u{1}".repeat(300u64))
+            let tabs: Vec<gasho.json.Value> = []
+            for _ in 0..20u64 { tabs.push(gasho.proto.BrowserTab.write(t.info())) }
+            assert passed_on(gasho.json.Value.Arr(move tabs)) <= PASSES
+            let told = t.info().url
+            assert told.ends_with("…")
+            assert url.starts_with(told[0..(told.len() - "…".len())].clone())
+            // Too long for the Gasho server to take it back: it is never opened in place of the whole.
+            assert gasho.js.utf16_len(told) > 8192u64
+            // The tab itself has the whole.
+            assert t.address() == url
+        }
+        let url = "http://localhost/?${"a".repeat(20000u64)}"
+        let t = a_tab()
+        assert !t.arrived(mut cdp, jv("{\"url\":\"$url\"}"))
+        assert t.info().url == url
+    }
+}
+
+priv fn proc_line(state: str, uid: str) -> str {
+    "   0: 0100007F:1435 00000000:0000 $state 00000000:00000000 00:00000000 00000000  $uid        0 777 1 0 100 0"
+}
+
+// Rust: the_lists_of_the_systems_are_read
+test "the lists of the systems are read" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let found = from_lsof("p10\ncnode\nf20\nn*:5173\nf21\nn[::1]:5173\np11\ncMy\\x20App\nf3\nn127.0.0.1:80\n")
+        assert found.len() == 3
+        assert found[0].port == 5173u64 && found[2].port == 80u64
+        match found[2].process {
+            .Some(o) => { assert o.pid == 11i32 && o.name == "My App" }
+            .None => { assert false }
+        }
+        match listener(proc_line("0A", "1000"), "1000") {
+            .Some(s) => { assert s.port == 5173u64 && s.inode == "777" }
+            .None => { assert false }
+        }
+        assert listener(proc_line("01", "1000"), "1000").is_none()
+        assert listener(proc_line("0A", "0"), "1000").is_none()
+    }
+}
+
+/// A process that holds a port, made by Perl: it writes the port to `file` and, on SIGTERM, ends with 1 if anything has
+/// connected.
+const HOLDER: str = "use IO::Socket::INET; $$SIG{TERM} = sub {}; my $$l = IO::Socket::INET->new(LocalAddr => '127.0.0.1', Listen => 5) or die; open(my $$f, '>', $$ARGV[0]) or die; print $$f $$l->sockport, \"\\n\"; close $$f; sleep 60; my $$r = ''; vec($$r, fileno($$l), 1) = 1; exit(select($$r, undef, undef, 0) > 0 ? 1 : 0);"
+
+priv struct Holder {
+    pid: i32
+    port: u64
+}
+
+priv fn holder(file: str) -> Holder needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let env: Vec<str> = []
+    for e in gasho.c.environment() { env.push(e.clone()) }
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates("perl", env), args: ["perl".clone(), "-e".clone(), HOLDER.clone(), file.clone()], env: env.clone() }
+    let bytes = match try spec.encode() { .Ok(b) => move b, .Err(_) => Vec.new() }
+    let pid = gasho.c.C.spawn(bytes, -1i32, -1i32, -1i32, 1u8)
+    let end = std.sys.Clock.now() + 10000000000u64
+    let port: u64 = 0
+    while port == 0u64 && std.sys.Clock.now() < end {
+        if gasho.fsx.read_text(file) is .Some(t) {
+            if gasho.js.digits_of(t.trim()) is .Some(n) { port = n }
+        }
+        std.sys.Clock.sleep(std.time.millis(10i64))
+    }
+    Holder { pid: pid.to_i32(), port: port }
+}
+
+priv fn connected(h: Holder) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let _ = gasho.c.C.kill(h.pid, 15i32)
+    let status: i64 = -2
+    let end = std.sys.Clock.now() + 10000000000u64
+    while status == -2i64 && std.sys.Clock.now() < end {
+        status = gasho.c.C.waitpid(h.pid, 0u8)
+        std.sys.Clock.sleep(std.time.millis(10i64))
+    }
+    status == 1i64
+}
+
+// Rust: a_port_a_process_listens_on_is_told_and_not_connected_to
+test "a port a process listens on is told and not connected to" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let h = holder("${dir.path()}/port")
+        assert h.port > 0u64
+        let told = port_of(listening(Vec.new()), h.port)
+        let skip: Vec<i32> = [h.pid]
+        let hidden = port_of(listening(skip), h.port)
+        assert !connected(h)
+        assert told.len() == 1
+        assert (told[0].process ?? "".clone()).starts_with("perl")
+        assert hidden.len() == 0
+        match listening(Vec.new()) {
+            .Ok(all) => for i in 1..all.len() { assert all[i - 1].port < all[i].port }
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn port_of(r: Result<Vec<gasho.proto.BrowserPort>, str>, port: u64) -> Vec<gasho.proto.BrowserPort> {
+    let out: Vec<gasho.proto.BrowserPort> = []
+    match r {
+        .Ok(all) => for p in all {
+            if p.port == port.to_i64() { out.push(p.clone()) }
+        }
+        .Err(_) => {}
+    }
+    out
+}
+
+// Rust: one_that_does_not_start_says_why
+test "one that does not start says why" {
+    assert why_not(["chromium: error while loading shared libraries: libnss3.so: cannot open".clone()], "x").contains("libnss3.so がありません")
+    assert why_not(["[1] No usable sandbox! Update your kernel".clone()], "x") == INSTALL_ONE
+    assert why_not(["something else".clone(), "  ".clone()], "x") == "Chromium を起動できませんでした：something else"
+    assert why_not(Vec.new(), "Chromium との接続が切れました。") == "Chromium を起動できませんでした：Chromium との接続が切れました。"
+    assert why_not(["running as root without --no-sandbox is not supported".clone()], "x").contains("root では動きません")
+}
+
+// Rust: the_setting_against_mail_programs_leaves_the_others_as_they_are
+test "the setting against mail programs leaves the others as they are" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/Default/Preferences"
+        let barred = "{\"policy\":{\"url_blocklist\":[\"mailto:*\"]}}"
+        assert bar_mail(dir.path(), "a") is .Ok(_)
+        assert gasho.fsx.read_text(file) == .Some(barred.clone())
+        try { std.sys.Fs.write(file, std.bytes.of_str("{\"a\":{\"b\":[1]},\"policy\":{\"c\":true}}"))? } catch { _ => {} }
+        assert bar_mail(dir.path(), "b") is .Ok(_)
+        let all = "{\"a\":{\"b\":[1]},\"policy\":{\"c\":true,\"url_blocklist\":[\"mailto:*\"]}}"
+        assert gasho.fsx.read_text(file) == .Some(all.clone())
+        assert bar_mail(dir.path(), "c") is .Ok(_)
+        assert gasho.fsx.read_text(file) == .Some(all.clone())
+        try { std.sys.Fs.write(file, std.bytes.of_str("{"))? } catch { _ => {} }
+        assert bar_mail(dir.path(), "d") is .Ok(_)
+        assert gasho.fsx.read_text(file) == .Some(barred.clone())
+        match try std.sys.Fs.list("${dir.path()}/Default") {
+            .Ok(l) => { assert l.len() == 1 }
+            .Err(_) => { assert false }
+        }
+    }
+}

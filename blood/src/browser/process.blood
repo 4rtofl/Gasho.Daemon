@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/process.rs: a Chromium without a window, one per session, in a process group of its own. It is spoken to
+// over the file descriptors 3 and 4 (cdp.blood) and listens on no port. Its data folder is the session's, never that of
+// the browser the person uses. It keeps its sandbox: where the working server does not let it have one, it does not
+// start, and the person is told.
+
+namespace gasho.browser
+
+/// How long it may take to answer after it was started.
+pub const START_WAIT_MS: u64 = 30000u64
+/// How long it may take to end after it was asked to: it writes its cookies.
+pub const END_WAIT_MS: u64 = 3000u64
+/// How many of the last lines it wrote are kept, to tell why it did not start.
+const LINES: u64 = 40u64
+
+/// The fineness it draws with. A screen of less is made from it by scaling down; it cannot be raised once it runs
+/// (Emulation.setDeviceMetricsOverride's deviceScaleFactor does not reach the screencast).
+pub const FINENESS: f64 = 2.0
+
+/// Where the machine lets only a program of a package have the sandbox.
+pub const INSTALL_ONE: str = "この working server の設定では、取ってきた Chromium を動かせません（sandbox が使えません）。Chrome をパッケージで入れてから、開き直してください。"
+
+const START_FAILED: str = "Chromium を起動できませんでした"
+
+pub fn chromium_args() -> Vec<str> {
+    [
+        "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--no-service-autorun",
+        "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-extensions",
+        "--disable-sync", "--disable-breakpad", "--disable-features=MediaRouter,Translate,OptimizationHints",
+        // Its own store: neither the person's keyring nor a question about it.
+        "--password-store=basic", "--use-mock-keychain", "--hide-crash-restore-bubble", "--mute-audio",
+        // A page that is gone back to is read again: one that was kept would tell nothing of itself anew.
+        "--disable-back-forward-cache",
+        // A tab that is not in front is watched too, by another view.
+        "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
+        "--force-device-scale-factor=2", "--window-size=1280,800",
+    ]
+}
+
+/// The process of one Chromium: the socket of its pipes is the Cdp's.
+pub struct Chromium {
+    pub pid: i32
+    pub group: i32
+    /// Its stderr, read to the end, or it would wait to write. -1 once closed.
+    pub err_fd: i32
+    pub err_token: u64
+    /// The last lines it wrote, kept only until it runs: a line may hold a page's address.
+    pub said: Vec<str>
+    partial: std.bytes.Bytes
+    pub keep: bool
+}
+
+pub fn no_chromium() -> Chromium {
+    Chromium { pid: 0i32, group: 0i32, err_fd: -1i32, err_token: 0u64, said: Vec.new(), partial: std.bytes.Bytes.new(), keep: false }
+}
+
+/// A started Chromium and the socket of its pipes.
+pub struct Started {
+    pub chromium: Chromium
+    pub fd: i32
+}
+
+priv fn start_error(why: str) -> str {
+    "$START_FAILED：$why"
+}
+
+/// Starts `program` with its data in `data`. `shim` is a folder that is put first in its PATH, made here.
+pub fn start_chromium(program: str, data: str, shim: str, env: Vec<str>, name: str) -> Result<Started, str> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, gasho.c.C, std.mem.Arena } {
+    if try { std.sys.Fs.make_dir_all(data)? } is .Err(e) { return .Err(start_error(io_words(e))) }
+    let path = match with_shim(shim, gasho.tn.env_get(env, "PATH") ?? "".clone(), name) {
+        .Ok(p) => move p
+        .Err(e) => { return .Err(start_error(e)) }
+    }
+    // On Linux the shim is enough, and leaves the page as it is.
+    if std.os.target() is .MacOs {
+        match bar_mail(data, name) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(start_error(e)) }
+        }
+    }
+    let pair = match try std.sys.Unix.pair() {
+        .Ok(p) => p
+        .Err(e) => { return .Err(start_error(io_words(e))) }
+    }
+    let (ours, theirs) = move pair
+    let ours_raw = std.os.into_raw(move ours)
+    let theirs_raw = std.os.into_raw(move theirs)
+    let ends = gasho.c.C.pipe()
+    if ends < 0 {
+        gasho.c.C.fd_close(ours_raw)
+        gasho.c.C.fd_close(theirs_raw)
+        return .Err(start_error(gasho.tn.os_error(ends)))
+    }
+    let err_read = (ends & 0xffffffff).to_i32()
+    let err_write = (ends >> 32).to_i32()
+    let args: Vec<str> = [program.clone()]
+    for a in chromium_args() { args.push(a.clone()) }
+    args.push("--user-data-dir=$data")
+    args.push("about:blank".clone())
+    let full = gasho.proc.with_env(env, ["PATH=$path"])
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(program, full), args: args, env: full.clone() }
+    let bytes = match try spec.encode() {
+        .Ok(b) => b
+        .Err(e) => {
+            gasho.c.C.fd_close(ours_raw)
+            gasho.c.C.fd_close(theirs_raw)
+            gasho.c.C.fd_close(err_read)
+            gasho.c.C.fd_close(err_write)
+            return .Err(start_error(e.message))
+        }
+    }
+    let pid = gasho.c.C.spawn_cdp(bytes, theirs_raw, err_write)
+    gasho.c.C.fd_close(theirs_raw)
+    gasho.c.C.fd_close(err_write)
+    if pid < 0 {
+        gasho.c.C.fd_close(ours_raw)
+        gasho.c.C.fd_close(err_read)
+        return .Err(start_error(gasho.tn.os_error(pid)))
+    }
+    nonblocking(ours_raw)
+    nonblocking(err_read)
+    let chromium = no_chromium()
+    chromium.pid = pid.to_i32()
+    chromium.group = pid.to_i32()
+    chromium.err_fd = err_read
+    chromium.keep = true
+    .Ok(Started { chromium: chromium, fd: ours_raw })
+}
+
+pub fn nonblocking(raw: i32) needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Takes what came on stderr, keeping the last lines while `keep`.
+pub fn Chromium.said_bytes(mut c: Chromium, data: [u8]) {
+    if !c.keep { return }
+    c.partial.push_bytes(data)
+    let all = std.slice.to_vec(c.partial.view_of())
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(all, from, all.len(), '\n')
+        if end == all.len() { break }
+        c.add_line(std.text.from_utf8_lossy(all[from..end]))
+        from = end + 1
+    }
+    c.partial.clear()
+    // A line without an end is kept only so long.
+    let rest = all.len() - from
+    let start = if rest > 65536u64 { all.len() - 65536u64 } else { from }
+    c.partial.push_bytes(all[start..all.len()])
+}
+
+priv fn Chromium.add_line(mut c: Chromium, line: str) {
+    let l = if line.ends_with("\r") { line[0..(line.len() - 1)].clone() } else { line.clone() }
+    if c.said.len() == LINES { let _ = try c.said.remove(0) }
+    c.said.push(move l)
+}
+
+/// The lines it wrote, the last unfinished one too.
+pub fn Chromium.lines(mut c: Chromium) -> Vec<str> {
+    if c.partial.len() > 0u64 {
+        let last = std.text.from_utf8_lossy(c.partial.view_of())
+        c.partial.clear()
+        c.add_line(last)
+    }
+    c.said.clone()
+}
+
+/// Reads stderr to its end, waiting at most `ms`, and closes it: what it wrote last comes as it ends.
+pub fn Chromium.drain(mut c: Chromium, ms: u64) needs { std.sys.Clock, gasho.c.C } {
+    if c.err_fd < 0 { return }
+    let until = std.sys.Clock.now() / 1000000 + ms
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    loop {
+        let n = gasho.c.C.fd_read(c.err_fd, mut buf)
+        if n > 0 {
+            c.said_bytes(buf[0..n.to_u64()])
+            continue
+        }
+        if n == 0 || !gasho.tn.is_would_block(n) { break }
+        let now = std.sys.Clock.now() / 1000000
+        if now >= until { break }
+        let events = Vec.filled<i32>(1u64, 0i32)
+        let _ = gasho.c.C.poll([c.err_fd, 1i32], mut events, (until - now).to_i64())
+    }
+}
+
+/// Closes stderr, which nobody reads any more.
+pub fn Chromium.close_stderr(mut c: Chromium) needs { gasho.c.C } {
+    if c.err_fd >= 0 { gasho.c.C.fd_close(c.err_fd) }
+    c.err_fd = -1i32
+}
+
+/// Ends the whole group at once; the process is reaped later.
+pub fn Chromium.kill(mut c: Chromium) needs { gasho.c.C } {
+    if c.group > 1i32 {
+        // The group is the one this process made for it.
+        let _ = gasho.c.C.kill(0i32 - c.group, 9i32)
+    }
+    if c.pid > 1i32 { gasho.c.C.reap_later(c.pid) }
+    c.group = 0i32
+    c.pid = 0i32
+}
+
+/// `path` with `shim` first. In `shim` is an xdg-open that does nothing: a link to another program (mailto:) has
+/// Chromium run xdg-open, which would open that program on the working server. (macOS has no such command: bar_mail.)
+pub fn with_shim(shim: str, path: str, name: str) -> Result<str, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = gasho.util.join(shim, "xdg-open")
+    if !gasho.fsx.exists(file) {
+        if try { std.sys.Fs.make_dir_all(shim)? } is .Err(e) { return .Err(io_words(e)) }
+        // Written whole before it has its name: another session's Chromium may start now.
+        let new = gasho.util.join(shim, ".xdg-open-$name")
+        if try { gasho.fsx.write_new(new, std.bytes.of_str("#!/bin/sh\nexit 0\n"), 0o755u32)? } is .Err(e) { return .Err(io_words(e)) }
+        let c = std.ffi.CStr.from_str(new) catch { _ => { return .Err("the path has a NUL".clone()) } }
+        let _ = gasho.c.C.chmod(c, 0o755u32)
+        if try { std.sys.Fs.rename(new, file)? } is .Err(e) { return .Err(io_words(e)) }
+    }
+    .Ok("$shim:$path")
+}
+
+/// Has the Chromium with its data in `data` refuse every way to a mail address, before it looks for a program. mailto:
+/// is the one scheme it opens a program for without a question (external_protocol_handler.cc: GetBlockState); the
+/// question about the others is never answered here. The list is that of the policy URLBlocklist, which it reads from
+/// its data folder where no policy of the machine sets one (url_blocklist_manager.cc: GetPrefList). Not while it runs.
+pub fn bar_mail(data: str, name: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let folder = gasho.util.join(data, "Default")
+    let file = gasho.util.join(folder, "Preferences")
+    let all: gasho.json.Value = match try { std.sys.Fs.read(file)? } {
+        // One that is broken Chromium would not read either.
+        .Ok(b) => match try gasho.json.parse_bytes(b) { .Ok(v) => move v, .Err(_) => gasho.json.Value.Null }
+        .Err(e) => {
+            if !gasho.fsx.not_found(e) { return .Err(io_words(e)) }
+            gasho.json.Value.Null
+        }
+    }
+    let barred: gasho.json.Value = gasho.json.Value.Arr([gasho.json.text("mailto:*")])
+    if member(member(all, "policy"), "url_blocklist").same(barred) { return .Ok(false) }
+    if !gasho.json.is_object(all) { all = gasho.json.object_new() }
+    let policy = member(all, "policy")
+    if !gasho.json.is_object(policy) { policy = gasho.json.object_new() }
+    policy.set("url_blocklist", move barred)
+    all.set("policy", move policy)
+    if try { std.sys.Fs.make_dir_all(folder)? } is .Err(e) { return .Err(io_words(e)) }
+    match write_beside(file, gasho.json.write(all), name) {
+        .Ok(_) => .Ok(true)
+        .Err(e) => .Err(move e)
+    }
+}
+
+/// Writes `text` beside `file` (0600) and renames it over, so that a write that fails or is cut short leaves the file
+/// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use.)
+pub fn write_beside(file: str, text: str, name: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let new = gasho.util.join(gasho.util.parent(file), ".new-$name")
+    match try { gasho.fsx.replace(file, new, std.bytes.of_str(text), 0o600u32)? } {
+        .Ok(_) => .Ok(true)
+        .Err(e) => .Err(io_words(e))
+    }
+}
+
+/// Why it did not start, for the person, from what it wrote.
+pub fn why_not(said: Vec<str>, otherwise: str) -> str {
+    let loader = "error while loading shared libraries: "
+    for l in said {
+        let cut: Option<u64> = try l.find(loader)
+        if cut is .Some(at) {
+            let rest = l[(at + loader.len())..l.len()].clone()
+            let colon: Option<u64> = try rest.find(":")
+            let lib = match colon {
+                .Some(c) => rest[0..c].clone()
+                .None => rest.clone()
+            }
+            return "$START_FAILED。working server に $lib がありません。Chrome か Chromium を入れるか、足りないライブラリを入れてください。"
+        }
+    }
+    for l in said {
+        if l.contains("without --no-sandbox is not supported") {
+            return "$START_FAILED。root では動きません。gasho-daemon を、ふつうの利用者で動かしてください。"
+        }
+    }
+    for l in said {
+        if l.contains("No usable sandbox") || l.contains("SUID sandbox helper") { return INSTALL_ONE.clone() }
+    }
+    let i = said.len()
+    while i > 0u64 {
+        i -= 1
+        if !said[i].trim().is_empty() {
+            return "$START_FAILED：${chars(said[i], 300u64)}"
+        }
+    }
+    "$START_FAILED：$otherwise"
+}
+
+priv fn chars(s: str, most: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < b.len() && n < most {
+        at += 1
+        while at < b.len() && (b[at] & 192u8) == 128u8 { at += 1 }
+        n += 1
+    }
+    s[0..at].clone()
+}

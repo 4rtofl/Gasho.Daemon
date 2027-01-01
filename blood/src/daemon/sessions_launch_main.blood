@@ -98,7 +98,7 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
         if !d.sessions.managed.rekey(from[i], to[i]) { continue }
         d.sessions.pins.rekey(from[i], to[i])
         scheduled_rekey(mut d, from[i], to[i])
-        // unported: the browsers' rekey.
+        gasho.daemon.screen.rekey_browser(mut d, from[i], to[i])
         d.sessions.launch.following_new_ids = true
         if d.sessions.launch.settle_until.remove(from[i].clone()) is .Some(v) { let _ = d.sessions.launch.settle_until.put(to[i].clone(), v) }
         d.sessions.launch.probing.move_late_picker(from[i], to[i])

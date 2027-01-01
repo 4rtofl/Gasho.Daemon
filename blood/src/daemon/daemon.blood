@@ -149,15 +149,18 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 gasho.daemon.shells.on_fd(mut state.daemon, mut l, token)
                 gasho.daemon.sessions.on_fd(mut state.daemon, mut l, token)
                 let _ = gasho.daemon.plugins.on_fd(mut state.daemon, mut l, token)
+                gasho.daemon.screen.on_browser_fd(mut state.daemon, token)
             }
         }
         gasho.daemon.plugins.tell_folders(mut state.daemon, mut l)
         gasho.daemon.plugins.after_event(mut state.daemon, mut l)
+        gasho.daemon.screen.flush(mut state.daemon, mut l)
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
     }
     // The plugins' daemon parts run their `stop` before this process ends.
     gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
+    gasho.daemon.screen.stop_browsers(mut state.daemon)
     link.flush(mut state.daemon.hub)
     // The connection's thread writes what was just handed to it (what the parts answered as they stopped).
     std.sys.Clock.sleep(std.time.millis(200))

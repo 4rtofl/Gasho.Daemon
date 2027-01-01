@@ -599,7 +599,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         .PluginDataDir => .Text(.Some(d.cfg.plugin_data_dir.clone()))
         .Unpin(id) => {
             d.sessions.pins.set(id, false)
-            // unported: the browsers of the removed session.
+            gasho.daemon.screen.remove_browser(mut d, id)
             .Unit
         }
         .ScreenTargets { all, ids } => .Targets(screen_targets(mut d, Only { all: all, ids: move ids }))

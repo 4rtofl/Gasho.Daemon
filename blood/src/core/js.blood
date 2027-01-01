@@ -379,3 +379,15 @@ pub fn date_parse(s: str) -> Option<i64> needs { std.sys.Clock } {
     // The range of Date: ±8.64e15 ms.
     if t >= -8640000000000000 && t <= 8640000000000000 { .Some(t) } else { .None }
 }
+
+/// A string of digits only, as a number (Rust's `str::parse` of an unsigned number, without a sign).
+pub fn digits_of(s: str) -> Option<u64> {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0u64 || b.len() > 18u64 { return .None }
+    let n: u64 = 0
+    for c in b {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10u64 + (c - '0').to_u64()
+    }
+    .Some(n)
+}

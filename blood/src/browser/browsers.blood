@@ -1,0 +1,743 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser.rs. IntegratedBrowser (4rtofl/Gasho.Epic#1554): each session may have a Chromium without a window, whose
+// pages an app shows in a panel and operates. Gasho.Hub's docs/browser.md says how the messages go; docs/browser.md
+// says how this side is made.
+//
+// Browsers hands the messages of each view to the browser of its session (run.blood), which holds the Chromium
+// (process.blood, spoken to with cdp.blood), the tabs (tab.blood) and the views (view.blood). The browser is started
+// when a view opens and let go after a while without one. Its cookies are in a folder of the session's
+// (browser/profiles/), which goes with the session.
+//
+// All of it is on the main loop. What a caller is to do for it (watch a descriptor, set a timer, run a thread) is
+// queued in `wants`, what goes to the Gasho server in `out`, and the log lines in `logs`: the daemon takes them after
+// each call (daemon/screen_browser.blood; the tests do it themselves).
+
+namespace gasho.browser
+
+/// The Chromiums that may run on one working server at a time.
+const MAX_RUNNING: u64 = 8u64
+/// How long a session may be missing from the lists before its browser and its data go: a list that fails to be read
+/// for a while takes nothing away.
+pub const MISSING_MS: u64 = 600000u64
+/// How long the end of gasho-daemon waits for the Chromiums to end.
+const STOP_WAIT_MS: u64 = 6000u64
+
+const NO_SESSION: str = "セッションが見つかりません。"
+
+/// The file in a browser's folder that says whose it is.
+pub const SESSION_FILE: str = "session"
+
+/// Where Chromium comes from.
+pub struct Source {
+    /// The program that is there; `.Some(.None)`: none but the downloaded one. Without `fixed`, it is looked for (find_chromium).
+    pub fixed: Option<Option<str>>
+    pub download: Option<Download>
+    /// Whether this machine would not let a downloaded one have its sandbox; without it, /proc says.
+    pub barred: Option<bool>
+}
+
+pub fn source_of_this_machine() -> Source {
+    Source { fixed: .None, download: for_this_machine(), barred: .None }
+}
+
+fn source_find(s: Source, dir: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match s.fixed {
+        .Some(named) => match named {
+            .Some(p) => .Some(p.clone())
+            // Else the downloaded one, once it is in place.
+            .None => match s.download {
+                .Some(d) => downloaded(dir, d)
+                .None => .None
+            }
+        }
+        .None => find_chromium(dir)
+    }
+}
+
+fn source_barred(s: Source) -> bool needs { std.sys.Fs } {
+    match s.barred {
+        .Some(b) => b
+        .None => bars_sandbox("/proc")
+    }
+}
+
+/// What a browser tells the others.
+pub struct Slot {
+    pub key: u64
+    /// Its Chromium runs or starts.
+    pub live: bool
+    /// Run.in_use.
+    pub in_use: bool
+    pub used: u64
+    /// The number of its tabs, while it is ready.
+    pub tabs: Option<u64>
+    /// The process group of its Chromium.
+    pub group: Option<i32>
+}
+
+/// A Chromium that is asked to end, for the thread that waits.
+pub struct Ending {
+    pub pid: i32
+    pub group: i32
+    pub fd: i32
+    pub err_fd: i32
+    /// The ID of its Browser.close.
+    pub call: u64
+}
+
+/// What would block, run on a thread (do_job); what comes of it is a Came.
+pub enum Job {
+    End { key: u64, ending: Ending }
+    Wipe { key: u64, view_id: str, request_id: str, data: str }
+    Remove { key: u64, folder: str }
+    Install { key: u64, dir: str, download: Download, name: str, lock: u64 }
+    Ports { view_id: str, request_id: str, groups: Vec<i32> }
+}
+
+pub enum Came {
+    /// The Chromium is gone: the data folder is free.
+    Released { key: u64 }
+    Wiped { key: u64, view_id: str, request_id: str, error: Option<str> }
+    Removed { key: u64, error: Option<str> }
+    Progress { key: u64, received: u64 }
+    Installed { key: u64, error: Option<str> }
+    Ports { view_id: str, request_id: str, ports: Vec<gasho.proto.BrowserPort>, error: Option<str> }
+}
+
+/// What the caller is to do, in order.
+pub enum Want {
+    Watch { fd: i32 }
+    Unwatch { fd: i32 }
+    Close { fd: i32 }
+    /// A timer "screen.browser.…" that is told to on_timer once, after `ms`.
+    After { name: str, arg: str, ms: u64 }
+    Job(Job)
+}
+
+/// What the browsers have in common.
+pub struct Common {
+    /// The state folder's browser/.
+    pub dir: str
+    pub env: Vec<str>
+    pub source: Source
+    /// When this gasho-daemon started, for the IDs of the tabs.
+    pub made: str
+    pub pid: i32
+    pub slots: Vec<Slot>
+    /// The browser (its slot) of each view.
+    pub views: Map<str, u64>
+    pub out: Vec<gasho.proto.DaemonToHub>
+    pub wants: Vec<Want>
+    pub logs: Vec<str>
+    /// The bytes waiting to be written to the Gasho server.
+    pub pending: u64
+    /// What `info` gives has changed.
+    pub info_changed: bool
+    /// Browsers that are to let go of their Chromium for another.
+    pub rest: Vec<u64>
+    pub timers: u64
+    pub count: u64
+    pub install_lock: u64
+}
+
+pub struct Session {
+    pub id: str
+    pub folder: str
+    pub key: Option<u64>
+    pub missing_since: Option<u64>
+}
+
+pub struct Browsers {
+    pub c: Common
+    pub runs: Vec<Run>
+    /// By session.
+    pub sessions: Vec<Session>
+    /// The views being opened: one closed meanwhile is taken out, and then not opened.
+    pub opening: Vec<str>
+    keys: u64
+}
+
+/// `state_dir`: the browsers' files are in its browser/. `env`: what the Chromiums run with.
+pub fn browsers_new(state_dir: str, env: Vec<str>) -> Browsers needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    browsers_with(gasho.util.join(state_dir, "browser"), env, source_of_this_machine())
+}
+
+pub fn browsers_with(dir: str, env: Vec<str>, move source: Source) -> Browsers needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let sessions: Vec<Session> = []
+    let profiles = gasho.util.join(dir, "profiles")
+    if try { std.sys.Fs.list(profiles)? } is .Ok(entries) {
+        for e in entries {
+            let folder = gasho.util.join(profiles, e.name)
+            match try { std.sys.Fs.read(gasho.util.join(folder, SESSION_FILE))? } {
+                // Not text: left as it is.
+                .Ok(bytes) => match try std.text.from_utf8_slice(bytes) {
+                    .Ok(session) => sessions.push(Session { id: session.clone(), folder: move folder, key: .None, missing_since: .None })
+                    .Err(_) => {}
+                }
+                // Nobody's: its making or its removal was cut off.
+                .Err(x) => if gasho.fsx.not_found(x) { let _ = try std.sys.Fs.remove_tree(folder) }
+            }
+        }
+    }
+    let c = Common { dir: dir.clone(), env: env.clone(), source: move source, made: hex_of(gasho.time.now_ms().to_u64()), pid: gasho.c.C.getpid(), slots: Vec.new(), views: Map.new(), out: Vec.new(), wants: Vec.new(), logs: Vec.new(), pending: 0u64, info_changed: false, rest: Vec.new(), timers: 0u64, count: 0u64, install_lock: gasho.c.C.lock_new() }
+    Browsers { c: move c, runs: Vec.new(), sessions: move sessions, opening: Vec.new(), keys: 1u64 }
+}
+
+fn hex_of(n: u64) -> str {
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let out: Vec<u8> = []
+    let x = n
+    loop {
+        out.push(digits[x & 15u64])
+        x = x >> 4u64
+        if x == 0u64 { break }
+    }
+    let backwards: Vec<u8> = []
+    let i = out.len()
+    while i > 0u64 {
+        i -= 1
+        backwards.push(out[i])
+    }
+    std.text.from_utf8_lossy(backwards)
+}
+
+fn close_later(mut c: Common, fd: i32) {
+    c.wants.push(Want.Unwatch { fd: fd })
+    c.wants.push(Want.Close { fd: fd })
+}
+
+fn forget_view(mut c: Common, view_id: str) {
+    let _ = c.views.remove(view_id.clone())
+}
+
+fn opened_refused(view_id: str, reason: gasho.proto.BrowserRefusalReason, error: str) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.BrowserOpened(gasho.proto.DaemonToHubBrowserOpened { error: .Some(error.clone()), reason: .Some(reason), r#view: view_id.clone() })
+}
+
+fn slot_at(c: Common, key: u64) -> Option<u64> {
+    for i in 0..c.slots.len() {
+        if c.slots[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+/// Makes room for the browser `key` to run, if need be by letting go of the one that has not been used for the longest.
+/// False when all are in use.
+fn take_room(mut c: Common, key: u64) -> bool {
+    let mine = slot_at(c, key)
+    if mine is .Some(i) {
+        if c.slots[i].live { return true }
+    }
+    let live: u64 = 0
+    for s in c.slots {
+        if s.live { live += 1 }
+    }
+    if live >= MAX_RUNNING {
+        let oldest: Option<u64> = .None
+        for i in 0..c.slots.len() {
+            if !c.slots[i].live || c.slots[i].in_use { continue }
+            match oldest {
+                .Some(o) => if c.slots[i].used < c.slots[o].used { oldest = .Some(i) }
+                .None => { oldest = .Some(i) }
+            }
+        }
+        match oldest {
+            .Some(o) => {
+                c.slots[o].live = false
+                c.rest.push(c.slots[o].key)
+            }
+            .None => { return false }
+        }
+    }
+    if mine is .Some(i) { c.slots[i].live = true }
+    true
+}
+
+fn publish(mut c: Common, key: u64, live: bool, in_use: bool, tabs: Option<u64>, group: Option<i32>) needs { std.sys.Clock } {
+    let i = match slot_at(c, key) { .Some(x) => x, .None => { return } }
+    if in_use || c.slots[i].in_use { c.slots[i].used = std.sys.Clock.now() / 1000000 }
+    c.slots[i].live = live
+    c.slots[i].in_use = in_use
+    c.slots[i].group = group
+    if c.slots[i].tabs != tabs { c.info_changed = true }
+    c.slots[i].tabs = tabs
+}
+
+/// The view that a message is about.
+pub fn view_of(m: gasho.proto.HubToDaemon) -> Option<str> {
+    match m {
+        .BrowserClose(x) => .Some(x.r#view.clone())
+        .BrowserShow(x) => .Some(x.r#view.clone())
+        .BrowserResize(x) => .Some(x.r#view.clone())
+        .BrowserTabAdd(x) => .Some(x.r#view.clone())
+        .BrowserTabClose(x) => .Some(x.r#view.clone())
+        .BrowserTabSelect(x) => .Some(x.r#view.clone())
+        .BrowserNavigate(x) => .Some(x.r#view.clone())
+        .BrowserHistory(x) => .Some(x.r#view.clone())
+        .BrowserInput(x) => .Some(x.r#view.clone())
+        .BrowserFrameAck(x) => .Some(x.r#view.clone())
+        .BrowserElementGet(x) => .Some(x.r#view.clone())
+        .BrowserElementReveal(x) => .Some(x.r#view.clone())
+        .BrowserMarksSet(x) => .Some(x.r#view.clone())
+        .BrowserConsoleGet(x) => .Some(x.r#view.clone())
+        .BrowserSelectionGet(x) => .Some(x.r#view.clone())
+        .BrowserSelectChoose(x) => .Some(x.r#view.clone())
+        .BrowserPortsGet(x) => .Some(x.r#view.clone())
+        .BrowserDataClear(x) => .Some(x.r#view.clone())
+        .BrowserControl(x) => .Some(x.r#view.clone())
+        .BrowserInstall(x) => .Some(x.r#view.clone())
+        .BrowserRefused(x) => x.r#view.clone()
+        _ => .None
+    }
+}
+
+fn run_at(b: Browsers, key: u64) -> Option<u64> {
+    for i in 0..b.runs.len() {
+        if b.runs[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+fn session_at(b: Browsers, session: str) -> Option<u64> {
+    for i in 0..b.sessions.len() {
+        if b.sessions[i].id == session { return .Some(i) }
+    }
+    .None
+}
+
+/// browser.open, as soon as it comes: from now on a close finds the view, though its session is still to be looked for
+/// (then open_begun, or no_session).
+pub fn Browsers.begin(mut b: Browsers, view_id: str) {
+    b.opening.push(view_id.clone())
+}
+
+priv fn Browsers.take_opening(mut b: Browsers, view_id: str) -> bool {
+    for i in 0..b.opening.len() {
+        if b.opening[i] == view_id {
+            let _ = try b.opening.remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Opens a view of the session's browser, starting it if it does not run; answered with browser.opened. The caller has
+/// made sure that there is such a session. One closed meanwhile is not opened, and gets no answer.
+pub fn Browsers.open_begun(mut b: Browsers, view_id: str, session: str, width: i64, height: i64, scale: f64, url: Option<str>) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if !b.take_opening(view_id) { return }
+    let key = match b.key_of(session) {
+        .Ok(k) => k
+        .Err(e) => {
+            b.c.logs.push("browser: could not make a session's folder: $e")
+            b.c.out.push(opened_refused(view_id, .Failed, "ブラウザーのフォルダーを作れませんでした：$e"))
+            return
+        }
+    }
+    let _ = b.c.views.put(view_id.clone(), key)
+    let size = size_new(width, height, scale)
+    if run_at(b, key) is .Some(i) { b.runs[i].open(mut b.c, view_id, size, url) }
+    b.settle()
+}
+
+pub fn Browsers.no_session(mut b: Browsers, view_id: str) {
+    if b.take_opening(view_id) { b.c.out.push(opened_refused(view_id, .NoSession, NO_SESSION)) }
+}
+
+/// The browser of the session, made if there is none.
+priv fn Browsers.key_of(mut b: Browsers, session: str) -> Result<u64, str> needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.mem.Arena } {
+    let found = session_at(b, session)
+    let folder = "".clone()
+    match found {
+        .Some(i) => {
+            if b.sessions[i].key is .Some(k) { return .Ok(k) }
+            folder = b.sessions[i].folder.clone()
+        }
+        .None => match new_folder(b.c.dir, session) {
+            .Ok(f) => { folder = move f }
+            .Err(e) => { return .Err(move e) }
+        }
+    }
+    let key = b.keys
+    b.keys += 1
+    b.c.slots.push(Slot { key: key, live: false, in_use: false, used: std.sys.Clock.now() / 1000000, tabs: .None, group: .None })
+    b.runs.push(run_new(key, folder))
+    match found {
+        .Some(i) => {
+            b.sessions[i].key = .Some(key)
+            b.sessions[i].missing_since = .None
+        }
+        .None => b.sessions.push(Session { id: session.clone(), folder: move folder, key: .Some(key), missing_since: .None })
+    }
+    .Ok(key)
+}
+
+/// A message of the Gasho server about a view; one that is not is given back.
+pub fn Browsers.on_message(mut b: Browsers, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let view_id = match view_of(m) {
+        .Some(v) => move v
+        // A refusal of a message whose view the Gasho server could not read.
+        .None => { return if m is .BrowserRefused(_) { .None } else { .Some(move m) } }
+    }
+    let closes = m is .BrowserClose(_)
+    if closes { let _ = b.take_opening(view_id) }
+    let found: Option<u64> = if closes { b.c.views.remove(view_id.clone()) } else { try b.c.views.get(view_id.clone()) }
+    let key = match found { .Some(k) => k, .None => { return .None } }
+    match move m {
+        .BrowserPortsGet(x) => b.ports(view_id, x.request_id)
+        other => {
+            if run_at(b, key) is .Some(i) {
+                if !b.runs[i].ending { b.runs[i].on_hub(mut b.c, move other) }
+            }
+        }
+    }
+    b.settle()
+    .None
+}
+
+/// The ports the person's processes listen on, whether or not there is a Chromium.
+priv fn Browsers.ports(mut b: Browsers, view_id: str, request_id: str) {
+    let groups: Vec<i32> = []
+    for s in b.c.slots {
+        if s.group is .Some(g) { groups.push(g) }
+    }
+    b.c.wants.push(Want.Job(Job.Ports { view_id: view_id.clone(), request_id: request_id.clone(), groups: move groups }))
+}
+
+/// The connection to the Gasho server ended, and every view with it. The browsers go on.
+pub fn Browsers.close_views(mut b: Browsers) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    b.opening = Vec.new()
+    b.c.views = Map.new()
+    for i in 0..b.runs.len() {
+        if b.runs[i].ending { continue }
+        b.runs[i].views = Vec.new()
+        b.runs[i].close_lists(mut b.c, .All)
+        b.runs[i].unwatched(mut b.c)
+    }
+    b.settle()
+}
+
+/// SessionInfo.browser, while the session's browser runs.
+pub fn Browsers.info(b: Browsers, session: str) -> Option<gasho.proto.SessionBrowser> {
+    let s = match session_at(b, session) { .Some(x) => x, .None => { return .None } }
+    let key = match b.sessions[s].key { .Some(k) => k, .None => { return .None } }
+    let i = match slot_at(b.c, key) { .Some(x) => x, .None => { return .None } }
+    match b.c.slots[i].tabs {
+        .Some(n) => .Some(gasho.proto.SessionBrowser { agent: .None, tabs: n.to_i64() })
+        .None => .None
+    }
+}
+
+/// The session has another ID now.
+pub fn Browsers.rekey(mut b: Browsers, from: str, to: str) needs { std.sys.Fs, gasho.c.C } {
+    if session_at(b, to).is_some() { return }
+    let i = match session_at(b, from) { .Some(x) => x, .None => { return } }
+    b.c.count += 1
+    let file = gasho.util.join(b.sessions[i].folder, SESSION_FILE)
+    match write_beside(file, to, "${b.c.pid}-${b.c.made}-${b.c.count}") {
+        .Ok(_) => {}
+        .Err(e) => b.c.logs.push("browser: could not write whose a folder is: $e")
+    }
+    b.sessions[i].id = to.clone()
+}
+
+/// The sessions that have a browser or its data.
+pub fn Browsers.session_ids(b: Browsers) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in b.sessions { out.push(s.id.clone()) }
+    out
+}
+
+/// Tells whether a session of `session_ids` is still in the lists. One that is not for MISSING_MS is over.
+pub fn Browsers.seen(mut b: Browsers, session: str, there: bool) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let i = match session_at(b, session) { .Some(x) => x, .None => { return } }
+    let now = std.sys.Clock.now() / 1000000
+    if there {
+        b.sessions[i].missing_since = .None
+    } else if b.sessions[i].missing_since.is_none() {
+        b.sessions[i].missing_since = .Some(now)
+    }
+    let over = match b.sessions[i].missing_since {
+        .Some(t) => now >= t + MISSING_MS
+        .None => false
+    }
+    if over { b.remove(session) }
+}
+
+/// The session is over: its Chromium ends, and its data goes.
+pub fn Browsers.remove(mut b: Browsers, session: str) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let i = match session_at(b, session) { .Some(x) => x, .None => { return } }
+    let folder = b.sessions[i].folder.clone()
+    let key = b.sessions[i].key
+    let _ = try b.sessions.remove(i)
+    match key {
+        .None => b.c.wants.push(Want.Job(Job.Remove { key: 0u64, folder: move folder }))
+        .Some(k) => {
+            if run_at(b, k) is .Some(r) { b.runs[r].quit(mut b.c, true) }
+        }
+    }
+    b.settle()
+}
+
+/// A timer of the browsers fired.
+pub fn Browsers.on_timer(mut b: Browsers, name: str, arg: str) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let cut: Option<u64> = try arg.find(":")
+    let key_text = match cut { .Some(c) => arg[0..c].clone(), .None => arg.clone() }
+    let rest = match cut { .Some(c) => arg[(c + 1)..arg.len()].clone(), .None => "".clone() }
+    let key: Option<u64> = try std.num.parse_u64(key_text)
+    if key is .Some(k) {
+        if run_at(b, k) is .Some(i) { b.runs[i].on_timer(mut b.c, name, rest) }
+    }
+    b.settle()
+}
+
+/// A watched descriptor can be read. True when it was one of the browsers'.
+pub fn Browsers.on_fd(mut b: Browsers, fd: i32) -> bool needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    for i in 0..b.runs.len() {
+        if b.runs[i].on_fd(mut b.c, fd) {
+            b.settle()
+            return true
+        }
+    }
+    false
+}
+
+/// What a job came to.
+pub fn Browsers.on_came(mut b: Browsers, move came: Came) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    match move came {
+        .Released { key } => {
+            if run_at(b, key) is .Some(i) { b.runs[i].release(mut b.c) }
+        }
+        .Wiped { key, view_id, request_id, error } => {
+            let words: Option<str> = match move error {
+                .Some(e) => .Some("cookie と保存したデータを消せませんでした：$e")
+                .None => .None
+            }
+            b.c.out.push(gasho.proto.DaemonToHub.BrowserDataCleared(gasho.proto.DaemonToHubBrowserDataCleared { error: move words, request_id: move request_id, r#view: move view_id }))
+            if run_at(b, key) is .Some(i) { b.runs[i].release(mut b.c) }
+        }
+        .Removed { key, error } => {
+            if error is .Some(e) { b.c.logs.push("browser: could not remove a session's data folder: $e") }
+            if run_at(b, key) is .Some(i) { b.runs[i].release(mut b.c) }
+        }
+        .Progress { key, received } => {
+            if run_at(b, key) is .Some(i) { b.runs[i].progress(mut b.c, received) }
+        }
+        .Installed { key, error } => {
+            if run_at(b, key) is .Some(i) {
+                if !b.runs[i].ending { b.runs[i].installed(mut b.c, error) }
+            }
+        }
+        .Ports { view_id, request_id, ports, error } => {
+            b.c.out.push(gasho.proto.DaemonToHub.BrowserPorts(gasho.proto.DaemonToHubBrowserPorts { error: move error, ports: move ports, request_id: move request_id, r#view: move view_id }))
+        }
+    }
+    b.settle()
+}
+
+/// After each call: the browsers that are to rest do, every run tells what others see of it, and the runs that are over
+/// go.
+pub fn Browsers.settle(mut b: Browsers) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    while b.c.rest.len() > 0u64 {
+        let key = b.c.rest[0]
+        let _ = try b.c.rest.remove(0)
+        if run_at(b, key) is .Some(i) {
+            if !b.runs[i].in_use() { b.runs[i].rest(mut b.c) }
+        }
+    }
+    for i in 0..b.runs.len() { b.runs[i].settle(mut b.c) }
+    let at: u64 = 0
+    while at < b.runs.len() {
+        if b.runs[at].ending && !b.runs[at].holding && b.runs[at].held.len() == 0u64 {
+            let key = b.runs[at].key
+            let _ = try b.runs.remove(at)
+            if slot_at(b.c, key) is .Some(s) { let _ = try b.c.slots.remove(s) }
+            let gone: Vec<str> = []
+            let keys = b.c.views.keys_view()
+            for k in keys {
+                if (b.c.views.get(k.clone()) ?? 0u64) == key { gone.push(k.clone()) }
+            }
+            for g in gone { let _ = b.c.views.remove(g) }
+        } else {
+            at += 1
+        }
+    }
+}
+
+/// gasho-daemon ends: no Chromium stays. (One whose gasho-daemon was killed ends by itself, as its pipes close.)
+pub fn Browsers.stop_all(mut b: Browsers) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let until = std.sys.Clock.now() / 1000000 + STOP_WAIT_MS
+    for i in 0..b.runs.len() { b.runs[i].quit(mut b.c, false) }
+    // The Chromiums that were asked to end, waited for one after the other, all in STOP_WAIT_MS.
+    let endings: Vec<Ending> = []
+    let rest: Vec<Want> = []
+    let n = b.c.wants.len()
+    for i in 0..n {
+        let _ = i
+        let w = b.c.wants[0].clone()
+        let _ = try b.c.wants.remove(0)
+        match move w {
+            .Job(j) => match move j {
+                .End { key: _, ending } => endings.push(move ending)
+                other => rest.push(Want.Job(move other))
+            }
+            other => rest.push(move other)
+        }
+    }
+    b.c.wants = move rest
+    for e in move endings { end_chromium(move e, until) }
+}
+
+// --- The jobs ---
+
+/// Runs a job on its thread: tells what came of it.
+pub fn do_job(move job: Job, tell: (Came) -> ()) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move job {
+        .End { key, ending } => {
+            end_chromium(ending, std.sys.Clock.now() / 1000000 + 60000u64)
+            tell(Came.Released { key: key })
+        }
+        .Wipe { key, view_id, request_id, data } => {
+            let error = remove_folder(data)
+            tell(Came.Wiped { key: key, view_id: move view_id, request_id: move request_id, error: move error })
+        }
+        .Remove { key, folder } => {
+            let error = remove_folder(folder)
+            tell(Came.Removed { key: key, error: move error })
+        }
+        .Install { key, dir, download, name, lock } => {
+            // One at a time: the next finds it there.
+            gasho.c.C.lock(lock)
+            let last = std.sys.Clock.now() / 1000000
+            let r = fetch(dir, download, name, { received =>
+                let now = std.sys.Clock.now() / 1000000
+                if now >= last + PROGRESS_MS {
+                    last = now
+                    tell(Came.Progress { key: key, received: received })
+                }
+            })
+            gasho.c.C.unlock(lock)
+            let error: Option<str> = match move r {
+                .Ok(_) => .None
+                .Err(e) => .Some(move e)
+            }
+            tell(Came.Installed { key: key, error: move error })
+        }
+        .Ports { view_id, request_id, groups } => {
+            let ports: Vec<gasho.proto.BrowserPort> = []
+            let error: Option<str> = .None
+            match listening(groups) {
+                .Ok(p) => { ports = move p }
+                .Err(e) => { error = .Some(move e) }
+            }
+            tell(Came.Ports { view_id: move view_id, request_id: move request_id, ports: move ports, error: move error })
+        }
+    }
+}
+
+/// How often the progress of the download is told.
+const PROGRESS_MS: u64 = 200u64
+
+priv fn nap(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+/// Removes a folder; one that is not there is fine. What a process that just ended still wrote is waited for.
+fn remove_folder(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let last: Option<str> = .None
+    for _ in 0..20u64 {
+        match try { std.sys.Fs.remove_tree(dir)? } {
+            .Ok(_) => { return .None }
+            .Err(e) => {
+                if gasho.fsx.not_found(e) && !gasho.fsx.exists(dir) { return .None }
+                last = .Some(io_words(e))
+                nap(100i64)
+            }
+        }
+    }
+    last
+}
+
+/// Asked to end (Browser.close is written): waits for the answer a second at most, then for the process, ends what is
+/// left, and waits until none of its group runs. `until` (monotonic ms) bounds the whole.
+fn end_chromium(move e: Ending, until: u64) needs { std.sys.Clock, gasho.c.C } {
+    let buf = Vec.filled<u8>(65536u64, 0u8)
+    let now = std.sys.Clock.now() / 1000000
+    let answer_by = if now + 1000u64 < until { now + 1000u64 } else { until }
+    let pipe = cdp_over(e.fd)
+    let answered = e.call == 0u64 || e.fd < 0
+    while !answered && std.sys.Clock.now() / 1000000 < answer_by {
+        let n = gasho.c.C.fd_read(e.fd, mut buf)
+        if n > 0 {
+            for m in cdp_feed(mut pipe, buf[0..n.to_u64()]) {
+                match try gasho.json.parse(m) {
+                    .Ok(v) => if v.get("id") is .Some(id) {
+                        if id.as_u64() == .Some(e.call) { answered = true }
+                    }
+                    .Err(_) => {}
+                }
+            }
+            continue
+        }
+        if n == 0 || !gasho.tn.is_would_block(n) { break }
+        drain_fd(e.err_fd)
+        let events = Vec.filled<i32>(1u64, 0i32)
+        let _ = gasho.c.C.poll([e.fd, 1i32], mut events, 20i64)
+    }
+    if e.fd >= 0 { gasho.c.C.fd_close(e.fd) }
+    let now2 = std.sys.Clock.now() / 1000000
+    let end_by = if now2 + END_WAIT_MS < until { now2 + END_WAIT_MS } else { until }
+    let gone = false
+    while !gone && std.sys.Clock.now() / 1000000 < end_by {
+        if e.pid <= 1i32 || gasho.c.C.waitpid(e.pid, 0u8) != -2i64 {
+            gone = true
+        } else {
+            drain_fd(e.err_fd)
+            nap(20i64)
+        }
+    }
+    if e.group > 1i32 { let _ = gasho.c.C.kill(0i32 - e.group, 9i32) }
+    if !gone && e.pid > 1i32 {
+        while gasho.c.C.waitpid(e.pid, 0u8) == -2i64 { nap(5i64) }
+    }
+    // The others of the group are not ours to wait for: they are gone when the group is.
+    for _ in 0..50u64 {
+        if e.group <= 1i32 || gasho.c.C.kill(0i32 - e.group, 0i32) != 0i32 { break }
+        nap(20i64)
+    }
+    if e.err_fd >= 0 { gasho.c.C.fd_close(e.err_fd) }
+}
+
+priv fn drain_fd(fd: i32) needs { gasho.c.C } {
+    if fd < 0 { return }
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    for _ in 0..64u64 {
+        if gasho.c.C.fd_read(fd, mut buf) <= 0i64 { return }
+    }
+}
+
+/// Makes a browser's folder, which only this user may read: a session's cookies are in it.
+pub fn new_folder(dir: str, session: str) -> Result<str, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let profiles = gasho.util.join(dir, "profiles")
+    if try { gasho.fsx.make_dirs(profiles, 0o700u32)? } is .Err(e) { return .Err(io_words(e)) }
+    let hash = std.crypto.sha256(std.bytes.of_str(session))
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let name: Vec<u8> = []
+    for i in 0..8u64 {
+        name.push(digits[(hash[i] >> 4u8).to_u64()])
+        name.push(digits[(hash[i] & 15u8).to_u64()])
+    }
+    let base = gasho.util.join(profiles, std.text.from_utf8_lossy(name))
+    // A session that had this ID before may have kept its folder under another (rekey).
+    let folder = base.clone()
+    let n: u64 = 0
+    while gasho.fsx.exists(folder) && n < 1000u64 {
+        n += 1
+        folder = "$base-$n"
+    }
+    if try { std.sys.Fs.create_dir_mode(folder, 0o700u32)? } is .Err(e) { return .Err(io_words(e)) }
+    if try { std.sys.Fs.write(gasho.util.join(folder, SESSION_FILE), std.bytes.of_str(session))? } is .Err(e) { return .Err(io_words(e)) }
+    .Ok(move folder)
+}

@@ -1,0 +1,309 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/chromium.rs: the Chromium that draws the pages: one the working server has (Chrome, Chromium or Edge), else
+// one that gasho-daemon downloaded, which it does only when the person asks for it. The downloaded one is
+// chrome-headless-shell of Chrome for Testing, of one version named here with its size and SHA-256: nothing is unpacked
+// before both match, and it is put in place whole, by a rename.
+
+namespace gasho.browser
+
+/// Names the program to use, before every other.
+pub const BIN_ENV: str = "GASHO_BROWSER_BIN"
+
+/// The version of Chrome for Testing that is downloaded.
+const CHROMIUM_VERSION: str = "159.0.8154.112"
+const CHROMIUM_DOWNLOADS: str = "https://storage.googleapis.com/chrome-for-testing-public"
+const CHROMIUM_PROGRAM: str = "chrome-headless-shell"
+
+/// What to download, and where it is put.
+pub struct Download {
+    pub url: str
+    pub file: str
+    pub sha256: str
+    pub size: u64
+    /// The folder's name: the version.
+    pub version: str
+}
+
+priv fn download_of(platform: str, sha256: str, size: u64) -> Download {
+    let file = "$CHROMIUM_PROGRAM-$platform.zip"
+    Download { url: "$CHROMIUM_DOWNLOADS/$CHROMIUM_VERSION/$platform/$file", file: file, sha256: sha256.clone(), size: size, version: CHROMIUM_VERSION.clone() }
+}
+
+/// The download for this machine; None where Chrome for Testing has none that gasho-daemon knows.
+pub fn for_this_machine() -> Option<Download> {
+    let arch = match std.os.host_arch_raw() { .Some(a) => a, .None => { return .None } }
+    let mac = std.os.target() is .MacOs
+    if !mac && std.os.target() is .Linux && arch is .X86_64 {
+        return .Some(download_of("linux64", "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802", 131970436u64))
+    }
+    if mac && arch is .Aarch64 {
+        return .Some(download_of("mac-arm64", "8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54", 105866992u64))
+    }
+    .None
+}
+
+pub fn is_program(p: str) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !gasho.fsx.is_file(p) { return false }
+    let path = std.ffi.CStr.from_str(p) catch { _ => { return false } }
+    gasho.c.C.access(path, 1i32) == 0
+}
+
+priv fn has_component(p: str, name: str) -> bool {
+    for c in p.split("/") {
+        if c == name { return true }
+    }
+    false
+}
+
+priv fn of_a_snap(p: str) -> bool needs { std.sys.Fs } {
+    if has_component(p, "snap") { return true }
+    let real: Option<str> = try std.sys.Fs.resolve(p)
+    if real is .Some(r) {
+        if has_component(r, "snap") { return true }
+    }
+    // Ubuntu's /usr/bin/chromium-browser is a script that runs the snap.
+    let small = match try std.sys.Fs.stat(p) { .Ok(s) => s.len < 65536u64, .Err(_) => false }
+    small && (match gasho.fsx.read_text(p) { .Some(t) => t.contains("/snap/bin/"), .None => false })
+}
+
+/// Chrome, Chromium or Edge as this machine has it. `path` is PATH. The programs themselves come before their wrappers
+/// in PATH, which add processes of their own that hold the pipes. One from a snap is left out: it may not read the
+/// state folder nor take the pipes.
+pub fn installed(path: str, home: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let mac = std.os.target() is .MacOs
+    let fixed: Vec<str> = if mac {
+        ["Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Applications/Chromium.app/Contents/MacOS/Chromium", "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    } else {
+        ["opt/google/chrome/chrome", "usr/lib/chromium/chromium", "usr/lib64/chromium-browser/chromium-browser", "opt/microsoft/msedge/msedge"]
+    }
+    let candidates: Vec<str> = []
+    for p in fixed { candidates.push("/$p") }
+    if mac {
+        for p in fixed { candidates.push(gasho.util.join(home, p)) }
+    }
+    for name in ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge"] {
+        for d in path.split(":") {
+            if d.starts_with("/") { candidates.push(gasho.util.join(d.clone(), name)) }
+        }
+    }
+    for p in candidates {
+        if is_program(p) && !of_a_snap(p) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The program to draw with. `dir` is where the downloaded one is put.
+pub fn find_chromium(dir: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if gasho.c.env_non_empty(BIN_ENV) is .Some(named) { return .Some(move named) }
+    match installed(gasho.c.env("PATH") ?? "".clone(), gasho.util.home_dir()) {
+        .Some(p) => .Some(move p)
+        .None => match for_this_machine() {
+            .Some(d) => downloaded(dir, d)
+            .None => .None
+        }
+    }
+}
+
+priv fn sysctl_is(proc: str, name: str, value: str) -> bool needs { std.sys.Fs } {
+    match gasho.fsx.read_text(gasho.util.join(gasho.util.join(proc, "sys"), name)) {
+        .Some(v) => v.trim() == value
+        .None => false
+    }
+}
+
+/// Whether this machine keeps a program that no package put there from the namespaces that Chromium's sandbox is made
+/// of: Ubuntu does from 23.10 on, unless an AppArmor profile names the program, as a package's does. A downloaded one
+/// would not start, so it is not downloaded. `proc` is /proc.
+pub fn bars_sandbox(proc: str) -> bool needs { std.sys.Fs } {
+    sysctl_is(proc, "kernel/apparmor_restrict_unprivileged_userns", "1")
+        || sysctl_is(proc, "kernel/unprivileged_userns_clone", "0")
+        || sysctl_is(proc, "user/max_user_namespaces", "0")
+}
+
+/// The downloaded program of `d`, once it is in place.
+pub fn downloaded(dir: str, d: Download) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let p = gasho.util.join(gasho.util.join(dir, d.version), CHROMIUM_PROGRAM)
+    if is_program(p) { .Some(move p) } else { .None }
+}
+
+priv fn chromium_io(e: std.sys.IoError) -> str {
+    "Chromium を置けませんでした：${io_words(e)}"
+}
+
+/// An io error in the words of std::io::Error, for the ones that can happen here.
+pub fn io_words(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        .Exists => "File exists (os error 17)".clone()
+        .Other { code } => "os error $code"
+        _ => "the file system failed".clone()
+    }
+}
+
+/// Downloads `d` into `dir`, and removes the versions before it. What does not match its size and SHA-256 is removed,
+/// unpacked by nobody. `told` hears how many bytes have come. `name` makes the temporary folder's name its own.
+pub fn fetch(dir: str, d: Download, name: str, told: (u64) -> ()) -> Result<str, str> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if downloaded(dir, d) is .Some(p) { return .Ok(move p) }
+    if try { std.sys.Fs.make_dir_all(dir)? } is .Err(e) { return .Err(chromium_io(e)) }
+    // A name of its own, removed with all it holds whatever happens.
+    let tmp = gasho.util.join(dir, ".download-$name")
+    if try { std.sys.Fs.create_dir(tmp)? } is .Err(e) { return .Err(chromium_io(e)) }
+    let done = fetch_into(dir, d, tmp, told)
+    let _ = try std.sys.Fs.remove_tree(tmp)
+    if done.is_ok() {
+        if try { std.sys.Fs.list(dir)? } is .Ok(entries) {
+            for e in entries {
+                if e.name != d.version { let _ = try std.sys.Fs.remove_tree(gasho.util.join(dir, e.name)) }
+            }
+        }
+    }
+    done
+}
+
+priv fn fetch_into(dir: str, d: Download, tmp: str, told: (u64) -> ()) -> Result<str, str> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let zip = gasho.util.join(tmp, "chromium.zip")
+    // Its words are of a release, whose hashes are in a manifest.json; these are in this file.
+    match download_telling(d.url, d.sha256, d.size, zip, told) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e.replace("manifest.json ", "決めてある値")) }
+    }
+    let into = gasho.util.join(tmp, "chromium")
+    match unzip(zip, into) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("Chromium を展開できませんでした：$e") }
+    }
+    if !is_program(gasho.util.join(into, CHROMIUM_PROGRAM)) {
+        return .Err("取ってきた Chromium に $CHROMIUM_PROGRAM がありません。")
+    }
+    let to = gasho.util.join(dir, d.version)
+    // What is there has no program that runs (downloaded, above).
+    let _ = try std.sys.Fs.remove_tree(to)
+    if try { std.sys.Fs.rename(into, to)? } is .Err(e) { return .Err(chromium_io(e)) }
+    .Ok(gasho.util.join(to, CHROMIUM_PROGRAM))
+}
+
+priv fn zip_bad(what: str) -> str {
+    "zip の形が正しくありません（$what）"
+}
+
+priv fn le16(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8u64)
+}
+
+priv fn le32(b: [u8], at: u64) -> u64 {
+    le16(b, at) | (le16(b, at + 2) << 16u64)
+}
+
+priv fn plain_name(name: str) -> bool {
+    if name.starts_with("/") || name.contains("\\") { return false }
+    for c in name.split("/") {
+        if c == ".." || c == "." { return false }
+    }
+    true
+}
+
+priv fn read_part(fd: std.os.Fd, at: u64, len: u64) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    if len == 0u64 { return .Ok(Vec.new()) }
+    match try { std.sys.Fs.read_exact_at(fd, at, len)? } {
+        .Ok(b) => .Ok(move b)
+        .Err(e) => .Err(io_words(e))
+    }
+}
+
+/// Unpacks `zip` into `into` (made here), without the one folder everything in it is in. For the archives named above,
+/// whose bytes were checked: files stored or deflated, no links, no zip64, no encryption; anything else is refused.
+pub fn unzip(zip: str, into: str) -> Result<bool, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let len = match try { std.sys.Fs.stat(zip)? } { .Ok(s) => s.len, .Err(e) => { return .Err(io_words(e)) } }
+    let fd = match try { std.sys.Fs.open_os(std.path.OsPath.from_str(zip), .Read)? } { .Ok(f) => f, .Err(e) => { return .Err(io_words(e)) } }
+    let out = unzip_from(fd, len, into)
+    std.sys.Fs.close_quiet(move fd)
+    out
+}
+
+priv fn unzip_from(fd: std.os.Fd, len: u64, into: str) -> Result<bool, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // The end record: 22 bytes and a comment of at most 64 KiB.
+    let tail_len = if len < 65557u64 { len } else { 65557u64 }
+    let tail = match read_part(fd, len - tail_len, tail_len) { .Ok(t) => move t, .Err(e) => { return .Err(e) } }
+    let found: Option<u64> = .None
+    let i = tail.len()
+    while i >= 4u64 {
+        i -= 1
+        if i + 4 <= tail.len() && tail[i] == 'P' && tail[i + 1] == 'K' && tail[i + 2] == 5u8 && tail[i + 3] == 6u8 {
+            found = .Some(i)
+            break
+        }
+    }
+    let end = match found {
+        .Some(at) => if at + 22 <= tail.len() { at } else { return .Err(zip_bad("終わりの記録")) }
+        .None => { return .Err(zip_bad("終わりの記録")) }
+    }
+    let count = le16(tail, end + 10)
+    let size = le32(tail, end + 12)
+    let start = le32(tail, end + 16)
+    if start + size > len { return .Err(zip_bad("一覧の場所")) }
+    let list = match read_part(fd, start, size) { .Ok(t) => move t, .Err(e) => { return .Err(e) } }
+    if try { std.sys.Fs.create_dir(into)? } is .Err(e) { return .Err(io_words(e)) }
+    let at: u64 = 0
+    for _ in 0..count {
+        if at + 46 > list.len() || !(list[at] == 'P' && list[at + 1] == 'K' && list[at + 2] == 1u8 && list[at + 3] == 2u8) {
+            return .Err(zip_bad("一覧"))
+        }
+        let flags = le16(list, at + 8)
+        let method = le16(list, at + 10)
+        let packed = le32(list, at + 20)
+        let unpacked = le32(list, at + 24)
+        let name_len = le16(list, at + 28)
+        let extra = le16(list, at + 30)
+        let comment = le16(list, at + 32)
+        let mode = le32(list, at + 38) >> 16u64
+        let local = le32(list, at + 42)
+        if at + 46 + name_len > list.len() { return .Err(zip_bad("名前")) }
+        let name = match try std.text.from_utf8_slice(list[(at + 46)..(at + 46 + name_len)]) {
+            .Ok(n) => n
+            .Err(_) => { return .Err(zip_bad("名前")) }
+        }
+        at += 46 + name_len + extra + comment
+        if !plain_name(name) { return .Err(zip_bad("名前")) }
+        // Without the archive's one folder.
+        let cut: Option<u64> = try name.find("/")
+        let inner = match cut {
+            .Some(c) => name[(c + 1)..name.len()].clone()
+            .None => { return .Err(zip_bad("フォルダー")) }
+        }
+        let to = gasho.util.join(into, inner)
+        if name.ends_with("/") {
+            if try { std.sys.Fs.make_dir_all(to)? } is .Err(e) { return .Err(io_words(e)) }
+            continue
+        }
+        let kind = mode & 61440u64
+        if (flags & 1u64) != 0u64 || (method != 0u64 && method != 8u64) || (kind != 0u64 && kind != 32768u64) {
+            return .Err(zip_bad("種類"))
+        }
+        let lh = match read_part(fd, local, 30u64) { .Ok(h) => move h, .Err(e) => { return .Err(e) } }
+        if !(lh[0] == 'P' && lh[1] == 'K' && lh[2] == 3u8 && lh[3] == 4u8) { return .Err(zip_bad("ファイルの頭")) }
+        let skip = le16(lh, 26) + le16(lh, 28)
+        let data_at = local + 30 + skip
+        if data_at + packed > len { return .Err("failed to fill whole buffer".clone()) }
+        let body = match read_part(fd, data_at, packed) { .Ok(b) => move b, .Err(e) => { return .Err(e) } }
+        let bytes: Vec<u8> = if method == 0u64 {
+            move body
+        } else {
+            // One byte more than it says would be seen.
+            match try std.compress.deflate.inflate_raw(body, unpacked + 1) {
+                .Ok(v) => move v
+                .Err(_) => { return .Err(zip_bad("大きさ")) }
+            }
+        }
+        if bytes.len() != unpacked { return .Err(zip_bad("大きさ")) }
+        if try { std.sys.Fs.make_dir_all(gasho.util.parent(to))? } is .Err(e) { return .Err(io_words(e)) }
+        let exec: u32 = if (mode & 73u64) != 0u64 { 0o755u32 } else { 0o644u32 }
+        if try { gasho.fsx.write_new(to, bytes, exec)? } is .Err(e) { return .Err(io_words(e)) }
+        let path = std.ffi.CStr.from_str(to) catch { _ => { return .Err(zip_bad("名前")) } }
+        let _ = gasho.c.C.chmod(path, exec)
+    }
+    .Ok(true)
+}

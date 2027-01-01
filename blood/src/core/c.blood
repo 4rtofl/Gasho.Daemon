@@ -44,6 +44,8 @@ pub shareable extern service C {
     fn pty_spawn(spec: [u8], cols: u64, rows: u64, mut pid: i32) -> i64 = "gn_pty_spawn"
     fn pty_resize(fd: i32, cols: u64, rows: u64) = "gn_pty_resize"
     fn spawn(spec: [u8], stdin: i32, stdout: i32, stderr: i32, session: u8) -> i64 = "gn_spawn"
+    fn spawn_cdp(spec: [u8], wire: i32, stderr: i32) -> i64 = "gn_spawn_cdp"
+    fn getpgid(pid: i32) -> i32 = "getpgid"
     fn waitpid(pid: i32, hang: u8) -> i64 = "gn_waitpid"
     fn reap_later(pid: i32) = "gn_reap_later"
     fn signal_pipe(mask: u64) -> i64 = "gn_signal_pipe"

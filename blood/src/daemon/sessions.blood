@@ -135,6 +135,8 @@ pub enum Waiter {
     List { id: u64, fresh: bool }
     /// A flow waits for a refresh to end (refresh_wait).
     Ticket(u64)
+    /// browser.open, whose session is not known yet.
+    BrowserOpen { view_id: str, session_id: str, width: i64, height: i64, scale: f64, url: Option<str> }
     /// Nothing is left to do (the start of a clean-up, a test).
     Nothing
 }
@@ -366,7 +368,8 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let gasho.sessions.chat.Loaded { folders, warning } = move chats
     if warning is .Some(w) { gasho.util.log(w) }
     d.sessions.launch.chat_folders = .Some(move folders)
-    note_unported(mut d, "automations, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
+    gasho.daemon.screen.start_sweep(mut d, mut l)
+    note_unported(mut d, "automations and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
     start_scheduled(mut d, mut l)
     provide { std.mem.Arena } { start_copies(mut d, mut l) }
     refresh_folders(mut d, mut l)
@@ -427,7 +430,7 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    note_unported(mut d, "automations_on_ready and the browsers' views on connection")
+    note_unported(mut d, "automations_on_ready")
     launch_on_ready(mut d)
     scheduled_on_ready(mut d)
     d.sessions.sent.forget()
@@ -591,4 +594,9 @@ pub fn tracked_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
         if d.sessions.tracked[i].session_id == id { return .Some(i) }
     }
     .None
+}
+
+/// Whether there is such a session, of Claude Code, Codex or an agent over ACP (plugin_session of daemon.rs).
+pub fn knows_session(d: gasho.daemon.Daemon, id: str) -> bool {
+    tracked_index(d, id).is_some() || codex_has(d, id) || acp_has(d, id)
 }

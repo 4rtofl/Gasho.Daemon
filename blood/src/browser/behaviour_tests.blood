@@ -1,0 +1,626 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/tests.rs with the fake Chromium (rig_tests.blood): the conditions of 4rtofl/Gasho.Daemon#429.
+
+namespace gasho.browser
+
+fn ready(r: Rig) -> bool {
+    r.status() == "ready" && (r.shown().str_at("url") ?? "".clone()).starts_with("http") && r.shown().get("loading").is_none()
+}
+
+fn pictured(r: Rig) -> bool {
+    r.of("browser.frame").len() > 0
+}
+
+// Rust: a_page_is_shown_and_changes_as_it_is_clicked_and_typed_in
+test "a page is shown and changes as it is clicked and typed in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        let opened = r.last("browser.opened")
+        assert opened.str_at("view") == .Some("v".clone()) && opened.get("error").is_none()
+        assert r.shown().str_at("url") == .Some("http://localhost/a".clone())
+        let frame = r.last("browser.frame")
+        assert frame.str_at("mime") == .Some("image/jpeg".clone()) && frame.i64_at("width") == .Some(800i64) && frame.i64_at("seq") == .Some(1i64)
+        let tab = r.tab()
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"mouse\",\"action\":\"down\",\"x\":5,\"y\":6,\"button\":\"left\"}")
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"text\",\"text\":\"ひら\"}")
+        r.run(300u64)
+        let log = r.log()
+        assert log.contains("\"type\":\"mousePressed\"") && log.contains("\"method\":\"Input.insertText\",\"params\":{\"text\":\"ひら\"}")
+        // What Chromium was told of the tab before anything else.
+        assert log.contains("\"method\":\"Runtime.runIfWaitingForDebugger\"") && log.contains("file:*") && log.contains("Page.addScriptToEvaluateOnNewDocument")
+        assert log.contains("\"method\":\"Target.setAutoAttach\"") && log.contains("\"behavior\":\"deny\"")
+        // The title that page.js tells.
+        r.fake_sends("{\"method\":\"Runtime.bindingCalled\",\"sessionId\":\"S1\",\"params\":{\"name\":\"gashoTell\",\"executionContextId\":7,\"payload\":\"{\\\"title\\\":\\\"hello\\\"}\"}}")
+        r.run(200u64)
+        assert r.shown().str_at("title") == .Some("hello".clone())
+        r.close()
+    }
+}
+
+// Rust: nothing_is_sent_while_nobody_watches_nor_while_nothing_changes
+test "nothing is sent while nobody watches nor while nothing changes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        r.run(700u64)
+        let before = r.got.len()
+        r.run(700u64)
+        assert r.got.len() == before
+        r.ask("v", "show", ",\"shown\":false")
+        r.run(300u64)
+        let frames = r.of("browser.frame").len()
+        r.fake_sends("{\"method\":\"Page.screencastFrame\",\"sessionId\":\"S1\",\"params\":{\"sessionId\":2,\"data\":\"/9g=\",\"metadata\":{}}}")
+        r.run(300u64)
+        assert r.of("browser.frame").len() == frames
+        assert r.log().contains("Page.stopScreencast")
+        r.close()
+    }
+}
+
+fn frame_event(r: Rig, n: u64) -> str {
+    // A JPEG head of 800 by 600, as the fake's.
+    "{\"method\":\"Page.screencastFrame\",\"sessionId\":\"S1\",\"params\":{\"sessionId\":$n,\"data\":\"${jpeg_of(800u64, 600u64, n)}\",\"metadata\":{\"deviceWidth\":800,\"deviceHeight\":600}}}"
+}
+
+fn jpeg_of(w: u64, h: u64, n: u64) -> str {
+    let b: Vec<u8> = [255u8, 216u8, 255u8, 224u8, 0u8, 4u8, 9u8, 9u8, 255u8, 192u8, 0u8, 17u8, 8u8, (h / 256u64).to_u8(), (h % 256u64).to_u8(), (w / 256u64).to_u8(), (w % 256u64).to_u8()]
+    for _ in 0..(20u64 + n) { b.push(0u8) }
+    std.enc.base64_str(b, .Standard)
+}
+
+// Rust: late_acknowledgements_thin_the_pictures_and_the_last_one_arrives
+test "late acknowledgements thin the pictures and the last one arrives" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.acks = false
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        for n in 1..9u64 {
+            r.fake_sends(frame_event(r, n))
+            r.run(30u64)
+        }
+        r.run(300u64)
+        assert r.of("browser.frame").len() == 3
+        r.ask("v", "frame.ack", ",\"seq\":3")
+        r.run(300u64)
+        let frames = r.of("browser.frame")
+        assert frames.len() == 4
+        assert frames[3].str_at("data") == .Some(jpeg_of(800u64, 600u64, 8u64))
+        // Each picture is acknowledged to Chromium at once.
+        assert count_of(r.log(), "Page.screencastFrameAck") == 9u64
+        r.close()
+    }
+}
+
+// Rust: the_picture_has_the_size_and_the_fineness_asked_for
+test "the picture has the size and the fineness asked for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        assert r.log().contains("\"quality\":80,\"maxWidth\":800,\"maxHeight\":600")
+        r.ask("v", "resize", ",\"width\":400,\"height\":300,\"scale\":3")
+        r.run(300u64)
+        assert r.log().contains("\"width\":400,\"height\":300,\"deviceScaleFactor\":0")
+        // Finer than Chromium draws is not asked.
+        assert r.log().contains("\"quality\":80,\"maxWidth\":800,\"maxHeight\":600}")
+        r.close()
+    }
+}
+
+// Rust: the_element_at_a_place_is_told_by_its_name_and_its_rectangle
+test "the element at a place is told by its name and its rectangle" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        r.ask("v", "element.get", ",\"requestId\":\"e\",\"tab\":\"$tab\",\"x\":10,\"y\":20.5")
+        assert r.until({ x => x.of("browser.element").len() > 0 })
+        let e = member(r.last("browser.element"), "element")
+        assert e.str_at("name") == .Some("Go on".clone()) && e.str_at("role") == .Some("link".clone()) && e.str_at("url") == .Some("http://localhost/a".clone())
+        assert gasho.json.write(member(e, "rect")).contains("\"x\":1.0")
+        r.run(100u64)
+        assert r.log().contains("gasho.at(10, 20.5)") && r.log().contains("Runtime.releaseObject")
+        // No such tab.
+        r.ask("v", "element.get", ",\"requestId\":\"f\",\"tab\":\"none\",\"x\":1,\"y\":2")
+        r.run(100u64)
+        assert r.last("browser.element").str_at("error") == .Some("そのタブは、もうありません。".clone())
+        r.close()
+    }
+}
+
+// Rust: addresses_that_are_not_of_the_web_do_not_open_however_they_are_asked_for
+test "addresses that are not of the web do not open however they are asked for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "file:///etc/hosts")
+        r.run(100u64)
+        assert r.last("browser.opened").str_at("reason") == .Some("invalid".clone())
+        assert r.last("browser.opened").str_at("error") == .Some(ONLY_WEB.clone())
+        r.open("v", "s", "http://localhost/")
+        assert r.until(ready)
+        let tab = r.tab()
+        for url in ["file:///etc/hosts", "chrome://version/", "about:blank", "data:text/html,x"] {
+            let before = r.of("browser.refused").len()
+            r.ask("v", "navigate", ",\"tab\":\"$tab\",\"url\":\"$url\"")
+            r.run(30u64)
+            let all = r.of("browser.refused")
+            assert all.len() == before + 1
+            assert all[before].str_at("message") == .Some("browser.navigate".clone()) && all[before].str_at("error") == .Some(ONLY_WEB.clone())
+        }
+        r.ask("v", "tab.add", ",\"url\":\"javascript:alert(1)\"")
+        r.run(30u64)
+        assert r.last("browser.refused").str_at("message") == .Some("browser.tab.add".clone())
+        // A page that goes by itself to what may not be shown is put back.
+        r.fake_sends("{\"method\":\"Page.frameNavigated\",\"sessionId\":\"S1\",\"params\":{\"frame\":{\"id\":\"T1\",\"loaderId\":\"M\",\"url\":\"blob:http://localhost/1\"}}}")
+        r.run(300u64)
+        assert r.log().contains("\"url\":\"about:blank\"") && r.shown().str_at("url") == .Some("".clone())
+        assert member(r.shown(), "error").str_at("kind") == .Some("blocked".clone())
+        // A request for one is failed.
+        r.fake_sends("{\"method\":\"Fetch.requestPaused\",\"sessionId\":\"S1\",\"params\":{\"requestId\":\"R1\"}}")
+        r.run(200u64)
+        assert r.log().contains("\"requestId\":\"R1\",\"errorReason\":\"BlockedByClient\"")
+        r.close()
+    }
+}
+
+// Rust: a_page_that_asks_in_a_window_of_its_own_goes_on
+test "a page that asks in a window of its own goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        r.fake_sends("{\"method\":\"Page.javascriptDialogOpening\",\"sessionId\":\"S1\",\"params\":{\"type\":\"alert\",\"message\":\"hello\"}}")
+        r.fake_sends("{\"method\":\"Page.javascriptDialogOpening\",\"sessionId\":\"other\",\"params\":{\"type\":\"confirm\",\"message\":\"sure?\"}}")
+        r.run(300u64)
+        assert r.log().contains("\"method\":\"Page.handleJavaScriptDialog\",\"params\":{\"accept\":true},\"sessionId\":\"S1\"")
+        assert r.log().contains("\"params\":{\"accept\":false},\"sessionId\":\"other\"")
+        let tab = r.tab()
+        r.ask("v", "console.get", ",\"requestId\":\"c\",\"tab\":\"$tab\"")
+        r.run(100u64)
+        assert gasho.json.write(r.last("browser.console")).contains("\"text\":\"hello\"")
+        r.close()
+    }
+}
+
+// Rust: clearing_the_data_forgets_the_login_of_this_session_alone
+// Rust: the_pictures_go_on_when_the_data_is_cleared_while_marks_are_measured
+test "clearing the data forgets this session alone and the pictures go on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        let data = "${r.b.sessions[0].folder}/data"
+        try { std.sys.Fs.write("$data/cookies", std.bytes.of_str("x"))? } catch { _ => {} }
+        // The marks are not answered: a picture waits for them while the data is cleared.
+        try { std.sys.Fs.write("${r.dir}/mute-Runtime.evaluate", std.bytes.of_str(""))? } catch { _ => {} }
+        r.ask("v", "marks.set", ",\"tab\":\"$tab\",\"marks\":[{\"id\":\"m\",\"selector\":[\"a\"],\"url\":\"http://localhost/a\"}]")
+        r.run(100u64)
+        assert r.b.runs[0].views[0].v.measuring
+        let frames = r.of("browser.frame").len()
+        try { std.sys.Fs.remove("${r.dir}/mute-Runtime.evaluate")? } catch { _ => {} }
+        r.ask("v", "data.clear", ",\"requestId\":\"d\"")
+        assert r.until({ x => x.of("browser.data.cleared").len() > 0 })
+        assert r.last("browser.data.cleared").get("error").is_none()
+        assert !gasho.fsx.exists("$data/cookies")
+        assert r.until(ready)
+        assert r.until({ x => x.of("browser.frame").len() > frames })
+        // With the marks of it, in the page that is there again (the fake's screen does not change by itself).
+        r.run(300u64)
+        r.fake_sends(frame_event(r, 5u64))
+        assert r.until({ x => gasho.json.write(x.last("browser.frame")).contains("\"marks\":[{\"id\":\"m\",\"rect\":{\"height\":4.0,\"width\":3.0,\"x\":1.0,\"y\":") })
+        r.close()
+    }
+}
+
+// Rust: what_a_page_makes_very_long_is_told_in_messages_the_gasho_server_passes_on
+test "a picture too large to pass on is made smaller" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        // The Gasho server says that a picture was too large.
+        r.ask("v", "refused", ",\"message\":\"browser.frame\",\"error\":\"too large\",\"seq\":1")
+        r.run(300u64)
+        assert r.log().contains("\"quality\":55,\"maxWidth\":800,\"maxHeight\":600")
+        r.ask("v", "refused", ",\"message\":\"browser.state\",\"error\":\"x\"")
+        assert r.logs.len() == 0
+        r.run(30u64)
+        assert r.logs.len() == 1 && r.logs[0] == "browser: the Gasho server refused a message of a view"
+        r.close()
+    }
+}
+
+// Rust: the_text_selected_is_told_but_not_a_passwords
+test "the text selected is told" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        r.ask("v", "selection.get", ",\"requestId\":\"s\",\"tab\":\"$tab\"")
+        assert r.until({ x => x.of("browser.selection").len() > 0 })
+        let s = r.last("browser.selection")
+        assert s.str_at("text") == .Some("abc".clone()) && s.bool_at("truncated") == .Some(true)
+        r.run(30u64)
+        assert r.log().contains("gasho.selection(100000)")
+        r.close()
+    }
+}
+
+// Rust: the_marks_stay_on_their_elements_as_the_page_scrolls
+test "the marks stay on their elements as the page scrolls" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        r.ask("v", "marks.set", ",\"tab\":\"$tab\",\"marks\":[{\"id\":\"m\",\"selector\":[\"a\"],\"url\":\"http://localhost/a\"},{\"id\":\"n\",\"selector\":[\"b\"],\"url\":\"http://localhost/a\"}]")
+        assert r.until({ x => gasho.json.write(x.last("browser.frame")).contains("\"marks\":") })
+        // The picture was taken at a scroll of 10, measured at 12: moved by 2. One without an element has no place.
+        assert gasho.json.write(r.last("browser.frame")).contains("\"marks\":[{\"id\":\"m\",\"rect\":{\"height\":4.0,\"width\":3.0,\"x\":1.0,\"y\":4.0}},{\"id\":\"n\"}]")
+        r.close()
+    }
+}
+
+// Rust: a_select_tells_its_choices_and_takes_the_one_chosen
+test "a select tells its choices and takes the one chosen" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"mouse\",\"action\":\"down\",\"x\":5,\"y\":6,\"button\":\"left\"}")
+        let list = "{\"method\":\"Runtime.bindingCalled\",\"sessionId\":\"S1\",\"params\":{\"name\":\"gashoTell\",\"executionContextId\":7,\"payload\":\"{\\\"select\\\":{\\\"n\\\":4,\\\"list\\\":{\\\"multiple\\\":false,\\\"options\\\":[{\\\"label\\\":\\\"a\\\",\\\"disabled\\\":false},{\\\"label\\\":\\\"b\\\",\\\"disabled\\\":true}],\\\"rect\\\":{\\\"x\\\":1,\\\"y\\\":1,\\\"width\\\":1,\\\"height\\\":1},\\\"selected\\\":[0],\\\"truncated\\\":false}}}\"}}"
+        r.fake_sends(list)
+        assert r.until({ x => x.of("browser.select").len() > 0 })
+        let s = r.last("browser.select")
+        let id = s.str_at("id") ?? "".clone()
+        assert s.get("list").is_some() && s.str_at("view") == .Some("v".clone())
+        // One that cannot be chosen.
+        r.ask("v", "select.choose", ",\"tab\":\"$tab\",\"id\":\"$id\",\"selected\":[1]")
+        assert r.until({ x => x.of("browser.refused").len() > 0 })
+        assert r.last("browser.refused").str_at("message") == .Some("browser.select.choose".clone())
+        r.run(30u64)
+        assert r.log().contains("gasho.choose(4, null)")
+        // Again, and one that can.
+        r.fake_sends(list)
+        assert r.until({ x => x.of("browser.select").len() > 1 })
+        let id2 = r.last("browser.select").str_at("id") ?? "".clone()
+        r.ask("v", "select.choose", ",\"tab\":\"$tab\",\"id\":\"$id2\",\"selected\":[0]")
+        r.run(200u64)
+        assert r.log().contains("gasho.choose(4, 0)") && r.of("browser.refused").len() == 1
+        // Closed when the view is hidden.
+        r.fake_sends(list)
+        assert r.until({ x => x.of("browser.select").len() > 2 })
+        r.ask("v", "show", ",\"shown\":false")
+        r.run(100u64)
+        assert r.last("browser.select").get("list").is_none()
+        r.close()
+    }
+}
+
+// Rust: the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_page_alone
+test "the editing keys are sent with their commands" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let tab = r.tab()
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"key\",\"action\":\"down\",\"key\":\"ArrowLeft\",\"code\":\"ArrowLeft\",\"modifiers\":[\"meta\"]}")
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"key\",\"action\":\"up\",\"key\":\"ArrowLeft\",\"code\":\"ArrowLeft\"}")
+        r.run(300u64)
+        assert r.log().contains("\"commands\":[\"moveToLeftEndOfLine\"]") && r.log().contains("\"type\":\"keyUp\"")
+        r.close()
+    }
+}
+
+// Rust: fields_that_choose_in_a_window_of_their_own_take_keys_and_hold_nothing_up
+test "a field that takes the focus is told, and one that does not answer holds nothing up" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.log().contains("Page.setInterceptFileChooserDialog")
+        r.fake_sends("{\"method\":\"Runtime.bindingCalled\",\"sessionId\":\"S1\",\"params\":{\"name\":\"gashoTell\",\"executionContextId\":7,\"payload\":\"{\\\"editable\\\":true,\\\"rect\\\":{\\\"x\\\":1,\\\"y\\\":2,\\\"width\\\":3,\\\"height\\\":4}}\"}}")
+        assert r.until({ x => x.of("browser.focus").len() > 0 })
+        assert r.last("browser.focus").bool_at("editable") == .Some(true)
+        // Keys that are not answered: the next goes after a second.
+        try { std.sys.Fs.write("${r.dir}/mute-Input.dispatchKeyEvent", std.bytes.of_str(""))? } catch { _ => {} }
+        let tab = r.tab()
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"key\",\"action\":\"down\",\"key\":\"a\",\"code\":\"KeyA\"}")
+        r.ask("v", "input", ",\"tab\":\"$tab\",\"input\":{\"type\":\"text\",\"text\":\"z\"}")
+        r.run(300u64)
+        assert !r.log().contains("Input.insertText")
+        r.run(1000u64)
+        assert r.log().contains("Input.insertText")
+        r.close()
+    }
+}
+
+// Rust: tabs_are_opened_by_links_closed_and_gone_through
+test "tabs are opened by links closed and gone through" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let first = r.tab()
+        // Pressed, and a window of the page's comes: who pressed looks at it.
+        r.ask("v", "input", ",\"tab\":\"$first\",\"input\":{\"type\":\"mouse\",\"action\":\"down\",\"x\":5,\"y\":6,\"button\":\"left\"}")
+        r.fake_sends("{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S9\",\"targetInfo\":{\"targetId\":\"T9\",\"openerId\":\"T1\",\"type\":\"page\"}}}")
+        r.run(300u64)
+        assert r.tabs().len() == 2 && r.tab() != first
+        let second = r.tab()
+        r.ask("v", "tab.select", ",\"tab\":\"$first\"")
+        r.run(200u64)
+        assert r.tab() == first
+        r.ask("v", "history", ",\"tab\":\"$first\",\"action\":\"back\"")
+        r.run(300u64)
+        assert r.log().contains("\"method\":\"Page.navigateToHistoryEntry\",\"params\":{\"entryId\":1}")
+        r.ask("v", "history", ",\"tab\":\"$first\",\"action\":\"reload\"")
+        r.ask("v", "history", ",\"tab\":\"$first\",\"action\":\"stop\"")
+        r.run(100u64)
+        assert r.log().contains("Page.reload") && r.log().contains("Page.stopLoading")
+        // The page closes itself.
+        r.fake_sends("{\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":\"S9\"}}")
+        r.run(300u64)
+        assert r.tabs().len() == 1
+        r.ask("v", "tab.close", ",\"tab\":\"$first\"")
+        r.run(300u64)
+        assert r.tabs().len() == 0 && r.log().contains("\"method\":\"Target.closeTarget\",\"params\":{\"targetId\":\"T1\"}")
+        r.ask("v", "tab.select", ",\"tab\":\"$second\"")
+        r.run(100u64)
+        assert r.last("browser.refused").str_at("error") == .Some("そのタブは、もうありません。".clone())
+        // Twenty at most.
+        for _ in 0..20u64 { r.ask("v", "tab.add", "") }
+        r.run(100u64)
+        r.ask("v", "tab.add", "")
+        r.run(200u64)
+        assert r.tabs().len() == 20 && r.last("browser.refused").str_at("error") == .Some("1 つのセッションで開けるタブは 20 までです。".clone())
+        r.close()
+    }
+}
+
+// Rust: the_browser_unused_for_the_longest_makes_room
+test "the browser unused for the longest makes room" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        for i in 0..8u64 {
+            r.open("v$i", "s$i", "")
+            r.run(100u64)
+        }
+        r.run(300u64)
+        // All are watched: there is no room.
+        r.open("x", "x", "")
+        r.run(100u64)
+        assert r.last("browser.opened").str_at("reason") == .Some("limit".clone())
+        r.ask("v3", "show", ",\"shown\":false")
+        r.run(50u64)
+        r.ask("v5", "show", ",\"shown\":false")
+        r.run(50u64)
+        r.open("y", "y", "")
+        r.run(500u64)
+        assert r.last("browser.opened").str_at("view") == .Some("y".clone()) && r.last("browser.opened").get("error").is_none()
+        // The one that was used longest ago rests.
+        assert r.b.runs[3].status is .Resting
+        assert !(r.b.runs[5].status is .Resting)
+        r.close()
+    }
+}
+
+// Rust: a_chromium_that_is_missing_or_does_not_start_is_told_with_the_reason
+test "a chromium that is missing or does not start is told with the reason" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = rig(dir.path(), .None, .None, false)
+        r.open("v", "s", "http://localhost:9/")
+        assert r.until({ x => x.status() == "missing" })
+        assert r.last("browser.state").get("error").is_some()
+        assert r.shown().str_at("url") == .Some("http://localhost:9/".clone())
+        assert r.b.info("s").is_none()
+        // The ports are told all the same.
+        r.ask("v", "ports.get", ",\"requestId\":\"p\"")
+        assert r.until({ x => x.of("browser.ports").len() > 0 })
+        assert r.last("browser.ports").get("error").is_none()
+        r.b.c.source.fixed = .Some(.Some(fake_program(dir.path(), "#!/bin/sh\necho 'it is broken' >&2\nexit 1\n")))
+        r.ask("v", "close", "")
+        r.open("v", "s", "")
+        assert r.until({ x => x.status() == "failed" })
+        assert (r.last("browser.state").str_at("error") ?? "".clone()) == "Chromium を起動できませんでした：it is broken"
+        assert r.logs.len() > 0
+        r.close()
+    }
+}
+
+/// Speaks as a busy Chromium does, for one tab: its first document takes a while to answer and the page's process ends
+/// if it is told to go before that, and the history is refused twice after a page has come. (browser/tests.rs: BUSY.)
+const BUSY: str = "#!/usr/bin/perl\nuse strict;\nopen(my $$in, \"<&=3\") or die;\nopen(my $$out, \">&=4\") or die;\nmy ($$buf, $$answered, $$asked) = (\"\", 0, 0);\nsub tell_of { my $$m = shift; $$m .= \"\\0\"; syswrite($$out, $$m); }\nsub event { tell_of(qq({\"method\":\"$$_[0]\",\"sessionId\":\"S\",\"params\":$$_[1]})); }\nwhile (1) {\n  while ($$buf !~ /\\0/) { sysread($$in, $$buf, 65536, length $$buf) or exit; }\n  $$buf =~ s/^([^\\0]*)\\0//;\n  my $$m = $$1;\n  my ($$id) = $$m =~ /\"id\":(\\d+)/;\n  my ($$method) = $$m =~ /\"method\":\"([^\"]+)\"/;\n  my $$answer = \"{}\";\n  if ($$method eq \"Target.getTargets\") {\n    $$answer = '{\"targetInfos\":[]}';\n  } elsif ($$method eq \"Target.createTarget\") {\n    tell_of('{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S\",\"targetInfo\":{\"targetId\":\"T\",\"type\":\"page\"}}}');\n    $$answer = '{\"targetId\":\"T\"}';\n  } elsif ($$method eq \"Runtime.evaluate\" && !$$answered) {\n    select(undef, undef, undef, 0.5);\n    my $$bits = \"\";\n    vec($$bits, fileno($$in), 1) = 1;\n    sysread($$in, $$buf, 65536, length $$buf) if select($$bits, undef, undef, 0);\n    exit 1 if $$buf =~ /\"Page.navigate\"/;\n    $$answered = 1;\n  } elsif ($$method eq \"Page.navigate\") {\n    exit 1 unless $$answered;\n    my ($$url) = $$m =~ /\"url\":\"([^\"]+)\"/;\n    event(\"Page.frameNavigated\", qq({\"frame\":{\"id\":\"T\",\"loaderId\":\"L\",\"url\":\"$$url\"}}));\n    event(\"Runtime.executionContextCreated\", '{\"context\":{\"id\":7,\"name\":\"gasho\",\"auxData\":{\"frameId\":\"T\"}}}');\n    event(\"Runtime.bindingCalled\", '{\"name\":\"gashoTell\",\"executionContextId\":7,\"payload\":\"{\\\\\"title\\\\\":\\\\\"' . substr($$url, -1) . '\\\\\"}\"}');\n    $$asked = 0;\n  } elsif ($$method eq \"Page.getNavigationHistory\") {\n    if ($$asked++ < 2) {\n      tell_of(qq({\"id\":$$id,\"error\":{\"code\":-32000,\"message\":\"Not attached to an active page\"}}));\n      next;\n    }\n    $$answer = '{\"currentIndex\":1,\"entries\":[{\"id\":1,\"url\":\"http://localhost/\"},{\"id\":2,\"url\":\"http://localhost/b\"}]}';\n  }\n  tell_of(qq({\"id\":$$id,\"result\":$$answer}));\n  exit if $$method eq \"Browser.close\";\n}\n"
+
+// Rust: a_busy_chromium_is_told_to_go_once_it_answers_and_asked_again_for_the_history
+test "a busy chromium is told to go once it answers and asked again for the history" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let busy = fake_program(dir.path(), BUSY)
+        let r = rig(dir.path(), .Some(move busy), .None, false)
+        r.open("v", "s", "http://localhost/a")
+        assert r.until({ x => !x.tab().is_empty() })
+        // Told to go elsewhere before it could go at all.
+        let tab = r.tab()
+        r.ask("v", "navigate", ",\"tab\":\"$tab\",\"url\":\"http://localhost/b\"")
+        assert r.until({ x => x.shown().str_at("title") == .Some("b".clone()) && x.shown().get("canBack").is_some() })
+        assert r.status() == "ready" && r.shown().str_at("url") == .Some("http://localhost/b".clone())
+        r.close()
+    }
+}
+
+// Rust: a_chromium_that_ends_is_told_and_opened_again_where_it_was
+test "a chromium that ends is told and opened again where it was" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        match r.b.info("s") {
+            .Some(i) => { assert i.tabs == 1i64 }
+            .None => { assert false }
+        }
+        let group = r.b.runs[0].group ?? 0i32
+        assert group > 1i32
+        let _ = gasho.c.C.kill(0i32 - group, 9i32)
+        assert r.until({ x => x.status() == "failed" })
+        assert r.last("browser.state").str_at("error") == .Some("Chromium が途中で終わりました。開き直してください。".clone())
+        assert r.shown().str_at("url") == .Some("http://localhost/a".clone())
+        assert r.logs[0] == "browser: a session's Chromium ended by itself"
+        r.ask("v", "close", "")
+        r.got = Vec.new()
+        r.open("v", "s", "")
+        assert r.until(ready)
+        assert r.tabs().len() == 1 && r.shown().str_at("url") == .Some("http://localhost/a".clone())
+        assert r.until(pictured)
+        assert (r.b.runs[0].group ?? 0i32) != group
+        r.close()
+    }
+}
+
+// Rust: nothing_is_downloaded_where_it_could_not_have_its_sandbox
+test "nothing is downloaded where it could not have its sandbox" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let d = Download { url: "http://127.0.0.1:1/c.zip".clone(), file: "c.zip".clone(), sha256: "0".repeat(64u64), size: 1u64, version: "9.9".clone() }
+        let r = rig(dir.path(), .None, .Some(move d), true)
+        r.open("v", "s", "")
+        assert r.until({ x => x.status() == "failed" })
+        assert (r.last("browser.state").str_at("error") ?? "".clone()).contains("パッケージで入れて")
+        r.ask("v", "install", "")
+        r.run(200u64)
+        assert r.status() == "failed" && !gasho.fsx.exists("${dir.path()}/browser/chromium")
+        r.close()
+    }
+}
+
+fn runs(group: i32) -> bool needs { gasho.c.C } {
+    gasho.c.C.kill(0i32 - group, 0i32) == 0i32
+}
+
+// Rust: a_session_that_is_over_takes_its_chromium_and_its_data_with_it
+test "a session that is over takes its chromium and its data with it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        let group = r.b.runs[0].group ?? 0i32
+        let folder = r.b.sessions[0].folder.clone()
+        assert runs(group) && gasho.fsx.exists("$folder/data")
+        r.b.rekey("s", "t")
+        assert r.b.session_ids().len() == 1 && r.b.session_ids()[0] == "t"
+        assert gasho.fsx.read_text("$folder/session") == .Some("t".clone())
+        r.b.remove("t")
+        assert r.until({ x => x.of("browser.closed").len() > 0 })
+        r.run(200u64)
+        assert !runs(group) && !gasho.fsx.exists(folder)
+        assert r.last("browser.closed").str_at("error") == .Some("セッションが終わりました。".clone())
+        assert r.b.runs.len() == 0
+
+        // gasho-daemon ends: the Chromium does, and the data stays for the next, which knows whose it is.
+        r.open("w", "u", "http://localhost/a")
+        assert r.until(ready)
+        let group2 = r.b.runs[0].group ?? 0i32
+        let folder2 = r.b.sessions[0].folder.clone()
+        r.close()
+        assert !runs(group2) && gasho.fsx.exists("$folder2/data")
+        try { std.sys.Fs.create_dir("${dir.path()}/browser/profiles/cut-off")? } catch { _ => {} }
+        let next = rig(dir.path(), .None, .None, false)
+        assert next.b.session_ids().len() == 1 && next.b.session_ids()[0] == "u"
+        assert !gasho.fsx.exists("${dir.path()}/browser/profiles/cut-off")
+        next.b.remove("u")
+        next.run(200u64)
+        assert !gasho.fsx.exists(folder2)
+    }
+}
+
+// Rust: whose_a_folder_is_stays_told_when_the_new_id_cannot_be_written
+test "whose a folder is stays told when the new id cannot be written" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let folder = new_folder("${dir.path()}/browser", "before")
+        let f = match folder {
+            .Ok(x) => x.clone()
+            .Err(_) => "".clone()
+        }
+        assert gasho.fsx.exists("$f/session")
+        // The folder takes no new file: nothing of the new ID can be written.
+        let path = std.ffi.CStr.from_str(f) catch { _ => { return } }
+        let _ = gasho.c.C.chmod(path, 0o500u32)
+        let r = rig(dir.path(), .None, .None, false)
+        r.b.rekey("before", "after")
+        r.run(30u64)
+        let _ = gasho.c.C.chmod(path, 0o700u32)
+        assert r.logs.len() == 1 && r.logs[0].starts_with("browser: could not write whose a folder is: ")
+        assert gasho.fsx.read_text("$f/session") == .Some("before".clone())
+        // A session with an ID that a folder has: another folder.
+        match new_folder("${dir.path()}/browser", "before") {
+            .Ok(x) => { assert x == "$f-1" }
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+// Rust: a_chromium_listens_on_no_port
+test "a chromium is spoken to over descriptors and listens on no port" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        assert chromium_args()[1] == "--remote-debugging-pipe"
+        for a in chromium_args() { assert !a.starts_with("--remote-debugging-port") }
+    }
+}

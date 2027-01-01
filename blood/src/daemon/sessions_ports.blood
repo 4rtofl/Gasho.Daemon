@@ -21,7 +21,7 @@ pub fn reroutes_refused(mut d: gasho.daemon.Daemon, session_id: str, at: i64) {
 
 /// orchestration: the sessions that are gone (reroutes, handoffs, subtasks).
 pub fn sessions_gone(mut d: gasho.daemon.Daemon, gone: Vec<str>) {
-    note_unported(mut d, "sessions_gone (daemon/orchestration, screen, browsers)")
+    note_unported(mut d, "sessions_gone (daemon/orchestration, screen)")
 }
 
 // ---- accounts ---------------------------------------------------------------------------------------------------
@@ -83,8 +83,7 @@ pub fn with_orchestration(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.pr
 
 pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
     gasho.daemon.screen.with_screen(mut d, mut sessions)
-    // unported: with_browsers (browser.rs).
-    note_unported(mut d, "with_browsers")
+    gasho.daemon.screen.with_browsers(d, mut sessions)
 }
 
 pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {

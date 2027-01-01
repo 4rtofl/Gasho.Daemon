@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The browsers with a fake Chromium, as an app uses them: messages in, messages out. The fake (Perl) speaks the
+// DevTools Protocol on descriptors 3 and 4, writes what it is told to `log`, and sends what the test writes to `ctl`.
+// browser/tests.rs uses a real Chromium; these check gasho-daemon's side of the same conditions.
+
+namespace gasho.browser
+
+const FAKE_CHROMIUM: str = "#!/usr/bin/perl\nuse strict;\nopen(my $$in, '<&=3') or die;\nopen(my $$out, '>&=4') or die;\nmy $$dir = $$0;\n$$dir =~ s{/[^/]*$$}{};\nmy ($$buf, $$pos, $$n) = ('', 0, 0);\nsub tell_of { my $$m = shift; $$m .= \"\\0\"; syswrite($$out, $$m); }\nsub event { tell_of(qq({\"method\":\"$$_[0]\",\"sessionId\":\"$$_[1]\",\"params\":$$_[2]})); }\nsub jpeg { my $$b = pack('C*', 255, 216, 255, 224, 0, 4, 9, 9, 255, 192, 0, 17, 8, 2, 88, 3, 32) . (\"\\0\" x 30); my @a = ('A'..'Z', 'a'..'z', '0'..'9', '+', '/'); my $$s = ''; my $$bits = unpack('B*', $$b); $$bits .= '0' x ((6 - length($$bits) % 6) % 6); $$s .= $$a[oct(\"0b$$_\")] for unpack('(A6)*', $$bits); $$s .= '=' while length($$s) % 4; return $$s; }\nsub handle {\n  my $$m = shift;\n  open(my $$log, '>>', \"$$dir/log\"); print $$log \"$$m\\n\"; close $$log;\n  my ($$id) = $$m =~ /^\\{\"id\":(\\d+)/;\n  my ($$method) = $$m =~ /\"method\":\"([^\"]+)\"/;\n  my ($$s) = $$m =~ /\"sessionId\":\"([^\"]+)\"\\}$$/;\n  return if -e \"$$dir/mute-$$method\";\n  my $$a = '{}';\n  if ($$method eq 'Target.getTargets') { $$a = '{\"targetInfos\":[{\"targetId\":\"first\"}]}'; }\n  elsif ($$method eq 'Target.createTarget') {\n    $$n++;\n    tell_of(qq({\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S$$n\",\"targetInfo\":{\"targetId\":\"T$$n\",\"type\":\"page\"}}}));\n    $$a = qq({\"targetId\":\"T$$n\"});\n  } elsif ($$method eq 'Page.navigate') {\n    my ($$url) = $$m =~ /\"url\":\"([^\"]+)\"/;\n    (my $$t = $$s) =~ s/S/T/;\n    event('Page.frameNavigated', $$s, qq({\"frame\":{\"id\":\"$$t\",\"loaderId\":\"L\",\"url\":\"$$url\"}}));\n    event('Runtime.executionContextCreated', $$s, qq({\"context\":{\"id\":7,\"name\":\"gasho\",\"auxData\":{\"frameId\":\"$$t\"}}}));\n    event('Page.frameStoppedLoading', $$s, qq({\"frameId\":\"$$t\"}));\n  } elsif ($$method eq 'Page.startScreencast') {\n    tell_of(qq({\"id\":$$id,\"result\":{}}));\n    event('Page.screencastFrame', $$s, '{\"sessionId\":1,\"data\":\"' . jpeg() . '\",\"metadata\":{\"deviceWidth\":800,\"deviceHeight\":600,\"scrollOffsetX\":0,\"scrollOffsetY\":10}}');\n    return;\n  } elsif ($$method eq 'Runtime.evaluate') {\n    if ($$m =~ /gasho\\.at\\(/) { $$a = '{\"result\":{\"objectId\":\"O\"}}'; }\n    elsif ($$m =~ /gasho\\.selection/) { $$a = '{\"result\":{\"value\":{\"text\":\"abc\",\"truncated\":true}}}'; }\n    elsif ($$m =~ /gasho\\.rects/) { $$a = '{\"result\":{\"value\":{\"x\":0,\"y\":12,\"rects\":[{\"rect\":{\"x\":1,\"y\":2,\"width\":3,\"height\":4}},{}]}}}'; }\n    elsif ($$m =~ /gasho\\.choose/) { $$a = '{\"result\":{\"value\":true}}'; }\n    else { $$a = '{\"result\":{\"value\":1}}'; }\n  } elsif ($$method eq 'Runtime.callFunctionOn') {\n    $$a = '{\"result\":{\"value\":{\"named\":true,\"name\":\"Go\",\"label\":\"\",\"selector\":[\"a\"],\"rect\":{\"x\":1,\"y\":2,\"width\":3,\"height\":4}}}}';\n  } elsif ($$method eq 'Accessibility.getPartialAXTree') {\n    $$a = '{\"nodes\":[{\"role\":{\"value\":\"link\"},\"name\":{\"value\":\"Go on\"}}]}';\n  } elsif ($$method eq 'Page.getNavigationHistory') {\n    $$a = '{\"currentIndex\":1,\"entries\":[{\"id\":1,\"url\":\"http://localhost/\"},{\"id\":2,\"url\":\"http://localhost/b\"}]}';\n  }\n  tell_of(qq({\"id\":$$id,\"result\":$$a}));\n  exit if $$method eq 'Browser.close';\n}\nwhile (1) {\n  my $$r = '';\n  vec($$r, fileno($$in), 1) = 1;\n  if (select($$r, undef, undef, 0.01)) { sysread($$in, $$buf, 65536, length $$buf) or exit; }\n  while ($$buf =~ s/^([^\\0]*)\\0//) { handle($$1); }\n  if (open(my $$c, '<', \"$$dir/ctl\")) { seek($$c, $$pos, 0); while (my $$l = <$$c>) { last unless $$l =~ /\\n$$/; $$pos = tell($$c); chomp $$l; tell_of($$l); } close $$c; }\n}\n"
+
+struct Timer {
+    due: u64
+    name: str
+    arg: str
+}
+
+/// The browsers, and an app that opens views on them. It acknowledges each picture unless told not to.
+pub struct Rig {
+    pub b: Browsers
+    pub dir: str
+    timers: Vec<Timer>
+    watched: Vec<i32>
+    /// Every message sent, as its JSON.
+    pub got: Vec<gasho.json.Value>
+    pub acks: bool
+    pub logs: Vec<str>
+}
+
+pub fn fake_program(dir: str, body: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = "$dir/fake"
+    try { std.sys.Fs.write(file, std.bytes.of_str(body))? } catch { _ => {} }
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return file } }
+    let _ = gasho.c.C.chmod(c, 0o755u32)
+    file
+}
+
+pub fn rig(dir: str, program: Option<str>, move download: Option<Download>, barred: bool) -> Rig needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let env: Vec<str> = []
+    for e in gasho.c.environment() {
+        if e.starts_with("PATH=") || e.starts_with("HOME=") || e.starts_with("TMPDIR=") { env.push(e.clone()) }
+    }
+    let source = Source { fixed: .Some(program.clone()), download: move download, barred: .Some(barred) }
+    let b = browsers_with("$dir/browser", env, move source)
+    Rig { b: move b, dir: dir.clone(), timers: Vec.new(), watched: Vec.new(), got: Vec.new(), acks: true, logs: Vec.new() }
+}
+
+/// A rig whose Chromium is the fake.
+pub fn fake_rig(dir: str) -> Rig needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let program = fake_program(dir, FAKE_CHROMIUM)
+    rig(dir, .Some(move program), .None, false)
+}
+
+priv fn Rig.carry(mut r: Rig) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    loop {
+        let sent = std.mem.replace(mut r.b.c.out, [])
+        for m in move sent {
+            let v = gasho.proto.DaemonToHub.write(m)
+            if r.acks && v.str_at("type") == .Some("browser.frame".clone()) {
+                let ack = "{\"type\":\"browser.frame.ack\",\"view\":\"${v.str_at("view") ?? "".clone()}\",\"seq\":${v.i64_at("seq") ?? 0i64}}"
+                r.got.push(move v)
+                r.message(ack)
+            } else {
+                r.got.push(move v)
+            }
+        }
+        for l in std.mem.replace(mut r.b.c.logs, []) { r.logs.push(l.clone()) }
+        let wants = std.mem.replace(mut r.b.c.wants, [])
+        if wants.len() == 0u64 { break }
+        for w in move wants {
+            match move w {
+                .Watch { fd } => r.watched.push(fd)
+                .Unwatch { fd } => {
+                    let i: u64 = 0
+                    while i < r.watched.len() {
+                        if r.watched[i] == fd { let _ = try r.watched.remove(i) } else { i += 1 }
+                    }
+                }
+                .Close { fd } => gasho.c.C.fd_close(fd)
+                .After { name, arg, ms } => r.timers.push(Timer { due: std.sys.Clock.now() + ms * 1000000u64, name: move name, arg: move arg })
+                .Job(job) => {
+                    let came: Vec<Came> = []
+                    do_job(move job, { x => came.push(x.clone()) })
+                    for x in move came { r.b.on_came(move x) }
+                }
+            }
+        }
+    }
+}
+
+/// One turn of the loop, waiting at most 5 ms.
+pub fn Rig.step(mut r: Rig) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    r.carry()
+    let events = Vec.filled<i32>(r.watched.len(), 1i32)
+    let _ = gasho.c.C.poll(r.watched, mut events, 5i64)
+    let ready: Vec<i32> = []
+    for i in 0..r.watched.len() {
+        if events[i] != 0i32 { ready.push(r.watched[i]) }
+    }
+    for fd in ready { let _ = r.b.on_fd(fd) }
+    let now = std.sys.Clock.now()
+    let due: Vec<Timer> = []
+    let i: u64 = 0
+    while i < r.timers.len() {
+        if r.timers[i].due <= now {
+            due.push(Timer { due: 0u64, name: r.timers[i].name.clone(), arg: r.timers[i].arg.clone() })
+            let _ = try r.timers.remove(i)
+        } else {
+            i += 1
+        }
+    }
+    for t in due { r.b.on_timer(t.name, t.arg) }
+    r.carry()
+}
+
+/// Runs the loop for `ms`.
+pub fn Rig.run(mut r: Rig, ms: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let end = std.sys.Clock.now() + ms * 1000000u64
+    while std.sys.Clock.now() < end { r.step() }
+}
+
+/// Runs until `done` or 10 s; whether it was.
+pub fn Rig.until(mut r: Rig, done: (Rig) -> bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let end = std.sys.Clock.now() + 10000000000u64
+    r.carry()
+    while !done(r) {
+        if std.sys.Clock.now() > end { return false }
+        r.step()
+    }
+    true
+}
+
+/// A message of the Gasho server.
+pub fn Rig.message(mut r: Rig, text: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Unix, gasho.c.C, std.mem.Arena } {
+    let v = gasho.json.parse(text) catch { _ => { gasho.json.Value.Null } }
+    match try gasho.proto.HubToDaemon.read(move v) {
+        .Ok(m) => {
+            match move m {
+                .BrowserOpen(o) => {
+                    r.b.begin(o.r#view)
+                    r.b.open_begun(o.r#view, o.session_id, o.width, o.height, o.scale, o.url.clone())
+                }
+                other => { let _ = r.b.on_message(move other) }
+            }
+        }
+        .Err(_) => r.logs.push("bad message: $text")
+    }
+}
+
+/// `browser.<kind>` of the view, with `more` (", "key": value").
+pub fn Rig.ask(mut r: Rig, view: str, kind: str, more: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Unix, gasho.c.C, std.mem.Arena } {
+    r.message("{\"type\":\"browser.$kind\",\"view\":\"$view\"$more}")
+}
+
+pub fn Rig.open(mut r: Rig, view: str, session: str, url: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Unix, gasho.c.C, std.mem.Arena } {
+    let u = if url.is_empty() { "".clone() } else { ",\"url\":\"$url\"" }
+    r.ask(view, "open", ",\"sessionId\":\"$session\",\"width\":800,\"height\":600,\"scale\":1$u")
+}
+
+/// The messages of a type.
+pub fn Rig.of(r: Rig, kind: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for m in r.got {
+        if m.str_at("type") == .Some(kind.clone()) { out.push(m.clone()) }
+    }
+    out
+}
+
+/// The last of a type (Null when none).
+pub fn Rig.last(r: Rig, kind: str) -> gasho.json.Value {
+    let all = r.of(kind)
+    if all.len() == 0u64 { gasho.json.Value.Null } else { all[all.len() - 1].clone() }
+}
+
+pub fn Rig.status(r: Rig) -> str {
+    r.last("browser.state").str_at("status") ?? "".clone()
+}
+
+/// The ID of the tab the view shows.
+pub fn Rig.tab(r: Rig) -> str {
+    r.last("browser.state").str_at("tab") ?? "".clone()
+}
+
+pub fn Rig.tabs(r: Rig) -> Vec<gasho.json.Value> {
+    match member(r.last("browser.state"), "tabs") {
+        .Arr(a) => a.clone()
+        _ => Vec.new()
+    }
+}
+
+/// The tab the view shows.
+pub fn Rig.shown(r: Rig) -> gasho.json.Value {
+    let id = r.tab()
+    for t in r.tabs() {
+        if t.str_at("id") == .Some(id.clone()) { return t.clone() }
+    }
+    gasho.json.Value.Null
+}
+
+/// What the fake was told.
+pub fn Rig.log(r: Rig) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text("${r.dir}/log") ?? "".clone()
+}
+
+pub fn count_of(s: str, part: str) -> u64 {
+    s.split(part).len() - 1u64
+}
+
+/// Has the fake send `line`.
+pub fn Rig.fake_sends(r: Rig, line: str) needs { std.sys.Fs } {
+    let before = gasho.fsx.read_text("${r.dir}/ctl") ?? "".clone()
+    try { std.sys.Fs.write("${r.dir}/ctl", std.bytes.of_str("$before$line\n"))? } catch { _ => {} }
+}
+
+/// Ends it all: every Chromium.
+pub fn Rig.close(mut r: Rig) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    r.b.stop_all()
+    r.carry()
+}

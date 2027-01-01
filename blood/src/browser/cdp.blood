@@ -1,0 +1,161 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/cdp.rs: the DevTools Protocol over --remote-debugging-pipe: JSON messages, each ended by a NUL, on the
+// socket that only Chromium and gasho-daemon hold (Chromium's descriptors 3 and 4). No port is opened. The connection is
+// read and written by the main loop, never blocking; who asked is kept here, by the ID of the call.
+
+namespace gasho.browser
+
+/// How long an answer may take. A page that shows a dialog, or computes without end, answers nothing.
+pub const CALL_WAIT_MS: u64 = 10000u64
+
+pub const ENDED: str = "Chromium との接続が切れました。"
+
+/// What Chromium tells without being asked; `session` is the target it is about.
+pub struct CdpEvent {
+    pub session: Option<str>
+    pub method: str
+    pub params: gasho.json.Value
+}
+
+/// One call that waits for its answer.
+pub struct Pending {
+    pub method: str
+    pub then: Then
+    /// The Chromium it was asked of (Run.epoch).
+    pub epoch: u64
+}
+
+/// An answer to a call, or its failure (an error names the method, never what was sent: it may be what a person typed).
+pub struct Finished {
+    pub key: u64
+    pub id: u64
+    pub pending: Pending
+    pub result: Result<gasho.json.Value, str>
+}
+
+pub struct Cdp {
+    /// The socket; -1 once the connection has ended.
+    pub fd: i32
+    pub token: u64
+    rx: std.bytes.Bytes
+    /// What could not be written yet.
+    pub tx: std.bytes.Bytes
+    pub next_id: u64
+    pub waiting: Map<str, Pending>
+}
+
+pub fn cdp_closed() -> Cdp {
+    Cdp { fd: -1i32, token: 0u64, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), next_id: 1u64, waiting: Map.new() }
+}
+
+/// A connection over `fd`, which must be nonblocking.
+pub fn cdp_over(fd: i32) -> Cdp {
+    let c = cdp_closed()
+    c.fd = fd
+    c
+}
+
+pub fn cdp_is_open(c: Cdp) -> bool {
+    c.fd >= 0
+}
+
+/// The bytes of one message, NUL-ended.
+pub fn cdp_encode(id: u64, session: Option<str>, method: str, move params: gasho.json.Value) -> str {
+    let m = gasho.json.object_new()
+    m.set("id", gasho.json.Value.UInt(id))
+    m.set("method", gasho.json.text(method))
+    m.set("params", move params)
+    if session is .Some(s) { m.set("sessionId", gasho.json.text(s)) }
+    gasho.json.write(m)
+}
+
+/// Writes what is left; a connection that is gone is told by its reading side.
+pub fn cdp_flush(mut c: Cdp) needs { gasho.c.C } {
+    if c.fd < 0 || c.tx.len() == 0 { return }
+    loop {
+        let view = c.tx.view_of()
+        if view.len() == 0 { return }
+        let n = gasho.c.C.fd_write(c.fd, view)
+        if n > 0 {
+            let rest = std.slice.to_vec(view[n.to_u64()..view.len()])
+            c.tx.clear()
+            c.tx.push_bytes(rest)
+        } else {
+            if !gasho.tn.is_would_block(n) { c.tx.clear() }
+            return
+        }
+    }
+}
+
+/// Queues a message and writes what it can; gives its ID, or None once the connection has ended.
+pub fn cdp_send(mut c: Cdp, session: Option<str>, method: str, move params: gasho.json.Value) -> Option<u64> needs { gasho.c.C } {
+    let id = c.next_id
+    c.next_id += 1
+    if c.fd < 0 { return .None }
+    let text = cdp_encode(id, session, method, move params)
+    c.tx.push_str(text)
+    c.tx.push_byte(0u8)
+    cdp_flush(mut c)
+    .Some(id)
+}
+
+/// Asks without waiting for the answer, in the order it is called.
+pub fn cdp_tell(mut c: Cdp, session: Option<str>, method: str, move params: gasho.json.Value) needs { gasho.c.C } {
+    let _ = cdp_send(mut c, session, method, move params)
+}
+
+/// Takes the bytes that came: the whole messages among what is here, as the text of each.
+pub fn cdp_feed(mut c: Cdp, data: [u8]) -> Vec<str> {
+    c.rx.push_bytes(data)
+    let out: Vec<str> = []
+    let all = std.slice.to_vec(c.rx.view_of())
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(all, from, all.len(), '\0')
+        if end == all.len() { break }
+        out.push(std.text.from_utf8_lossy(all[from..end]))
+        from = end + 1
+    }
+    c.rx.clear()
+    c.rx.push_bytes(all[from..all.len()])
+    out
+}
+
+/// An answer goes to who asked (pushed to `answers`, with the run's `key`); an event is given back.
+pub fn cdp_message(mut c: Cdp, key: u64, text: str, mut answers: Vec<Finished>) -> Option<CdpEvent> {
+    let m = match try gasho.json.parse(text) { .Ok(m) => m, .Err(_) => { return .None } }
+    if m.get("id") is .Some(idv) {
+        if idv.as_u64() is .Some(id) {
+            let pending = match c.waiting.remove("$id") { .Some(p) => move p, .None => { return .None } }
+            let result: Result<gasho.json.Value, str> = .Ok(gasho.json.Value.Null)
+            match m.get("error") {
+                .Some(e) => {
+                    let why = e.str_at("message") ?? "DevTools Protocol error".clone()
+                    result = .Err("${pending.method}: $why")
+                }
+                .None => { result = .Ok(m.get("result") ?? gasho.json.Value.Null) }
+            }
+            answers.push(Finished { key: key, id: id, pending: move pending, result: move result })
+            return .None
+        }
+    }
+    let method = match m.str_at("method") { .Some(x) => move x, .None => { return .None } }
+    .Some(CdpEvent { session: m.str_at("sessionId"), method: move method, params: m.get("params") ?? gasho.json.Value.Null })
+}
+
+/// Ends the connection's calls: those who wait are told. The descriptor is the caller's to close.
+pub fn cdp_end(mut c: Cdp, key: u64, mut answers: Vec<Finished>) {
+    c.fd = -1i32
+    c.tx.clear()
+    let ids: Vec<str> = []
+    for k in c.waiting.keys_view() { ids.push(k.clone()) }
+    for id in ids {
+        if c.waiting.remove(id.clone()) is .Some(p) {
+            let n = std.num.parse_u64(id) catch { _ => { 0u64 } }
+            answers.push(Finished { key: key, id: n, pending: move p, result: .Err(ENDED.clone()) })
+        }
+    }
+}

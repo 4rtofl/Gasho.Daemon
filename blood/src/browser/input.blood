@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/input.rs: what is done to a tab with the mouse and the keys, in the DevTools Protocol's words. Each tab has a
+// queue that is taken one after the other, so that everything reaches the page in the order it was sent. While the page
+// is slow, the moves of the mouse and the scrolls that wait in a row become one.
+
+namespace gasho.browser
+
+/// How long a page may take over one input before the next is sent after it all the same.
+pub const INPUT_WAIT_MS: u64 = 1000u64
+
+pub struct Command {
+    pub method: str
+    pub params: gasho.json.Value
+}
+
+/// The buttons that are down, which each event of the mouse tells.
+pub struct Hand {
+    pub down: u8
+}
+
+priv fn input_same_modifiers(a: Option<Vec<gasho.proto.BrowserModifier>>, b: Option<Vec<gasho.proto.BrowserModifier>>) -> bool {
+    let x = match a {
+        .Some(v) => {
+            let s = "["
+            for m in v { s = "$s,${gasho.proto.BrowserModifier.name(m)}" }
+            s
+        }
+        .None => "".clone()
+    }
+    let y = match b {
+        .Some(v) => {
+            let s = "["
+            for m in v { s = "$s,${gasho.proto.BrowserModifier.name(m)}" }
+            s
+        }
+        .None => "".clone()
+    }
+    x == y
+}
+
+/// Puts `new` at the end of the queue, as one with a move or a scroll that already waits there.
+pub fn input_add(mut waiting: Vec<gasho.proto.BrowserInput>, move new: gasho.proto.BrowserInput) {
+    if waiting.len() > 0 {
+        let at = waiting.len() - 1
+        let replace = match waiting[at] {
+            .Mouse(a) => match new {
+                .Mouse(b) => a.action == gasho.proto.BrowserInputAction.Move && b.action == gasho.proto.BrowserInputAction.Move
+                _ => false
+            }
+            _ => false
+        }
+        if replace {
+            waiting[at] = move new
+            return
+        }
+        let merged: Option<gasho.proto.BrowserInput> = match waiting[at] {
+            .Wheel(a) => match new {
+                .Wheel(b) => if input_same_modifiers(a.modifiers, b.modifiers) {
+                    .Some(gasho.proto.BrowserInput.Wheel(gasho.proto.BrowserInputWheel { dx: a.dx + b.dx, dy: a.dy + b.dy, modifiers: a.modifiers.clone(), x: b.x, y: b.y }))
+                } else { .None }
+                _ => .None
+            }
+            _ => .None
+        }
+        if move merged is .Some(w) {
+            waiting[at] = move w
+            return
+        }
+    }
+    waiting.push(move new)
+}
+
+/// The bits of the modifiers, as the protocol has them.
+priv fn input_bits(held: Option<Vec<gasho.proto.BrowserModifier>>) -> u8 {
+    let b: u8 = 0
+    if held is .Some(v) {
+        for m in v {
+            b = b | match m {
+                .Alt => 1u8
+                .Ctrl => 2u8
+                .Meta => 4u8
+                .Shift => 8u8
+                .Unrecognized => 0u8
+            }
+        }
+    }
+    b
+}
+
+priv fn command(method: str, move params: gasho.json.Value) -> Command {
+    Command { method: method.clone(), params: move params }
+}
+
+/// The commands of one input, which also keeps which buttons are down.
+pub fn Hand.commands(mut hand: Hand, move input: gasho.proto.BrowserInput) -> Vec<Command> {
+    match move input {
+        .Mouse(m) => {
+            let clicks = m.clicks ?? 1i64
+            mouse_command(mut hand, m.action, m.button, clicks, input_bits(m.modifiers), m.x, m.y)
+        }
+        .Wheel(w) => {
+            let p = gasho.json.object_new()
+            p.set("type", gasho.json.text("mouseWheel"))
+            p.set("x", gasho.json.Value.Float(w.x))
+            p.set("y", gasho.json.Value.Float(w.y))
+            p.set("deltaX", gasho.json.Value.Float(w.dx))
+            p.set("deltaY", gasho.json.Value.Float(w.dy))
+            p.set("buttons", gasho.json.Value.UInt(hand.down.to_u64()))
+            p.set("modifiers", gasho.json.Value.UInt(input_bits(w.modifiers).to_u64()))
+            [command("Input.dispatchMouseEvent", move p)]
+        }
+        .Key(k) => {
+            let held = input_bits(k.modifiers)
+            match k.action {
+                .Down => key_down(k.key, k.code, k.text, k.repeat == .Some(true), held)
+                .Up => [command("Input.dispatchKeyEvent", key_event("keyUp", k.key, k.code, held))]
+                _ => Vec.new()
+            }
+        }
+        .Text(t) => {
+            let p = gasho.json.object_new()
+            p.set("text", gasho.json.text(t.text))
+            [command("Input.insertText", move p)]
+        }
+        .Compose(c) => {
+            let p = gasho.json.object_new()
+            p.set("text", gasho.json.text(c.text))
+            p.set("selectionStart", gasho.json.num(c.selection_start))
+            p.set("selectionEnd", gasho.json.num(c.selection_end))
+            [command("Input.imeSetComposition", move p)]
+        }
+        .Unrecognized => Vec.new()
+    }
+}
+
+priv fn mouse_command(mut hand: Hand, action: gasho.proto.BrowserInputAction, button: Option<gasho.proto.MouseButton>, clicks: i64, held: u8, x: f64, y: f64) -> Vec<Command> {
+    let name = "left".clone()
+    let bit: u8 = 1
+    if button is .Some(b) {
+        match b {
+            .Right => {
+                name = "right".clone()
+                bit = 2
+            }
+            .Middle => {
+                name = "middle".clone()
+                bit = 4
+            }
+            _ => {}
+        }
+    }
+    // The one a drag is made with.
+    let dragging = if (hand.down & 1u8) != 0u8 { "left".clone() } else if (hand.down & 2u8) != 0u8 { "right".clone() } else if (hand.down & 4u8) != 0u8 { "middle".clone() } else { "none".clone() }
+    let count = if clicks < 1i64 { 1i64 } else if clicks > 3i64 { 3i64 } else { clicks }
+    let kind = "".clone()
+    let shown = name.clone()
+    let px = x
+    let py = y
+    match action {
+        .Down => {
+            hand.down = hand.down | bit
+            kind = "mousePressed".clone()
+        }
+        .Up => {
+            hand.down = hand.down & (255u8 - bit)
+            kind = "mouseReleased".clone()
+        }
+        .Move => {
+            kind = "mouseMoved".clone()
+            shown = dragging.clone()
+            count = 0i64
+        }
+        // Out of the page: what is under the mouse is told that it left.
+        .Leave => {
+            kind = "mouseMoved".clone()
+            shown = dragging.clone()
+            count = 0i64
+            px = 0.0 - 1.0
+            py = 0.0 - 1.0
+        }
+        .Unrecognized => { return Vec.new() }
+    }
+    let p = gasho.json.object_new()
+    p.set("type", gasho.json.text(kind))
+    p.set("x", gasho.json.Value.Float(px))
+    p.set("y", gasho.json.Value.Float(py))
+    p.set("button", gasho.json.text(shown))
+    p.set("buttons", gasho.json.Value.UInt(hand.down.to_u64()))
+    p.set("clickCount", gasho.json.num(count))
+    p.set("modifiers", gasho.json.Value.UInt(held.to_u64()))
+    p.set("pointerType", gasho.json.text("mouse"))
+    [command("Input.dispatchMouseEvent", move p)]
+}
+
+priv fn key_event(kind: str, key: str, code: str, held: u8) -> gasho.json.Value {
+    let vk = key_code(key, code)
+    let location: u64 = if code.starts_with("Numpad") {
+        3u64
+    } else if code.ends_with("Left") && !code.starts_with("Arrow") && !code.starts_with("Bracket") {
+        1u64
+    } else if code.ends_with("Right") && !code.starts_with("Arrow") && !code.starts_with("Bracket") {
+        2u64
+    } else {
+        0u64
+    }
+    // Without nativeVirtualKeyCode: with it, what the page leaves goes on to Chromium's own shortcuts, and Ctrl+W ends it.
+    let p = gasho.json.object_new()
+    p.set("type", gasho.json.text(kind))
+    p.set("key", gasho.json.text(key))
+    p.set("code", gasho.json.text(code))
+    p.set("windowsVirtualKeyCode", gasho.json.Value.UInt(vk))
+    p.set("modifiers", gasho.json.Value.UInt(held.to_u64()))
+    p.set("location", gasho.json.Value.UInt(location))
+    p.set("isKeypad", gasho.json.Value.Bool(location == 3u64))
+    p
+}
+
+priv fn key_down(key: str, code: str, text: Option<str>, repeat: bool, held: u8) -> Vec<Command> {
+    let shortcut = (held & 6u8) != 0u8
+    // A form is sent, and a line broken, by a carriage return.
+    let sent = if key == "Enter" && !shortcut {
+        "\r".clone()
+    } else {
+        text ?? "".clone()
+    }
+    // One key's text holds three UTF-16 units at most; more goes as text.
+    let of_key = gasho.js.utf16_len(sent) <= 3
+    let e = key_event(if sent.is_empty() || !of_key { "rawKeyDown" } else { "keyDown" }, key, code, held)
+    e.set("autoRepeat", gasho.json.Value.Bool(repeat))
+    if !sent.is_empty() && of_key { e.set("text", gasho.json.text(sent)) }
+    if editing(key, held, std.os.target() is .MacOs) is .Some(c) {
+        let list: Vec<gasho.json.Value> = [gasho.json.text(c)]
+        e.set("commands", gasho.json.Value.Arr(move list))
+    }
+    let out: Vec<Command> = [command("Input.dispatchKeyEvent", move e)]
+    if !of_key {
+        let p = gasho.json.object_new()
+        p.set("text", gasho.json.text(sent))
+        out.push(command("Input.insertText", move p))
+    }
+    out
+}
+
+/// The editing command of a shortcut that Chromium does not do by itself on the system it runs on, as the app may be on
+/// another: a Mac's keys everywhere, and those with Ctrl on a Mac (`mac`). Chromium does one only where text is
+/// edited; elsewhere the key does what it does without. Pasting is not one: the app sends what is pasted as text.
+pub fn editing(key: str, held: u8, mac: bool) -> Option<str> {
+    let alt: u8 = 1
+    let ctrl: u8 = 2
+    let meta: u8 = 4
+    let shift = (held & 8u8) != 0u8
+    let with = held & 247u8
+    if with == meta || (mac && with == ctrl) {
+        let low = gasho.config.lower(key)
+        if !shift && low == "a" { return .Some("selectAll".clone()) }
+        if !shift && low == "c" { return .Some("copy".clone()) }
+        if !shift && low == "x" { return .Some("cut".clone()) }
+        if !shift && low == "z" { return .Some("undo".clone()) }
+        if (shift && low == "z") || (!shift && low == "y") { return .Some("redo".clone()) }
+    }
+    let goes = "".clone()
+    let selects = "".clone()
+    if with == meta && key == "ArrowLeft" {
+        goes = "moveToLeftEndOfLine".clone()
+        selects = "moveToLeftEndOfLineAndModifySelection".clone()
+    } else if with == meta && key == "ArrowRight" {
+        goes = "moveToRightEndOfLine".clone()
+        selects = "moveToRightEndOfLineAndModifySelection".clone()
+    } else if with == meta && key == "ArrowUp" {
+        goes = "moveToBeginningOfDocument".clone()
+        selects = "moveToBeginningOfDocumentAndModifySelection".clone()
+    } else if with == meta && key == "ArrowDown" {
+        goes = "moveToEndOfDocument".clone()
+        selects = "moveToEndOfDocumentAndModifySelection".clone()
+    } else if with == meta && key == "Backspace" {
+        goes = "deleteToBeginningOfLine".clone()
+        selects = goes.clone()
+    } else if with == meta && key == "Delete" {
+        goes = "deleteToEndOfLine".clone()
+        selects = goes.clone()
+    } else if with == ctrl && key == "Home" && mac {
+        goes = "moveToBeginningOfDocument".clone()
+        selects = "moveToBeginningOfDocumentAndModifySelection".clone()
+    } else if with == ctrl && key == "End" && mac {
+        goes = "moveToEndOfDocument".clone()
+        selects = "moveToEndOfDocumentAndModifySelection".clone()
+    } else if (with == alt || with == ctrl) && (with == alt || mac) {
+        if key == "ArrowLeft" {
+            goes = "moveWordLeft".clone()
+            selects = "moveWordLeftAndModifySelection".clone()
+        } else if key == "ArrowRight" {
+            goes = "moveWordRight".clone()
+            selects = "moveWordRightAndModifySelection".clone()
+        } else if key == "Backspace" {
+            goes = "deleteWordBackward".clone()
+            selects = goes.clone()
+        } else if key == "Delete" {
+            goes = "deleteWordForward".clone()
+            selects = goes.clone()
+        } else {
+            return .None
+        }
+    } else {
+        return .None
+    }
+    .Some(if shift { move selects } else { move goes })
+}
+
+priv fn named_key(key: str, code: str) -> u64 {
+    match key {
+        "Backspace" => 8u64
+        "Tab" => 9u64
+        "Clear" => 12u64
+        "Enter" => 13u64
+        "Shift" => 16u64
+        "Control" => 17u64
+        "Alt" => 18u64
+        "Pause" => 19u64
+        "CapsLock" => 20u64
+        "Escape" => 27u64
+        "Convert" => 28u64
+        "NonConvert" => 29u64
+        " " => 32u64
+        "PageUp" => 33u64
+        "PageDown" => 34u64
+        "End" => 35u64
+        "Home" => 36u64
+        "ArrowLeft" => 37u64
+        "ArrowUp" => 38u64
+        "ArrowRight" => 39u64
+        "ArrowDown" => 40u64
+        "PrintScreen" => 44u64
+        "Insert" => 45u64
+        "Delete" => 46u64
+        "Meta" => if code == "MetaRight" { 92u64 } else { 91u64 }
+        "ContextMenu" => 93u64
+        "NumLock" => 144u64
+        "ScrollLock" => 145u64
+        _ => 0u64
+    }
+}
+
+/// Rust's `str::parse::<u32>`.
+priv fn small_number(s: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n
+}
+
+/// The Windows virtual key code of a key: KeyboardEvent.keyCode, which pages still read.
+priv fn key_code(key: str, code: str) -> u64 {
+    let named = named_key(key, code)
+    if named != 0u64 { return named }
+    if key.starts_with("F") {
+        if small_number(key[1..key.len()].clone()) is .Some(n) {
+            if n >= 1u64 && n <= 24u64 { return 111u64 + n }
+        }
+    }
+    // By its place on the keyboard: a letter is the same key with Shift and in another layout's script.
+    if code.starts_with("Key") && code.len() > 3 { return std.bytes.of_str(code)[3].to_u64() }
+    if code.starts_with("Digit") && code.len() > 5 { return std.bytes.of_str(code)[5].to_u64() }
+    match code {
+        "Semicolon" => 186u64
+        "Equal" => 187u64
+        "Comma" => 188u64
+        "Minus" => 189u64
+        "Period" => 190u64
+        "Slash" => 191u64
+        "Backquote" => 192u64
+        "BracketLeft" => 219u64
+        "Backslash" => 220u64
+        "BracketRight" => 221u64
+        "Quote" => 222u64
+        "IntlBackslash" | "IntlRo" => 226u64
+        "NumpadMultiply" => 106u64
+        "NumpadAdd" => 107u64
+        "NumpadSubtract" => 109u64
+        "NumpadDecimal" => 110u64
+        "NumpadDivide" => 111u64
+        _ => {
+            if code.starts_with("Numpad") {
+                if small_number(code[6..code.len()].clone()) is .Some(n) {
+                    if n <= 9u64 { return 96u64 + n }
+                }
+            }
+            0u64
+        }
+    }
+}

@@ -31,6 +31,7 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         .Skills { request_id, session_id } => answer_skills(mut d, request_id, session_id)
         .List { id, fresh } => answer_list(mut d, mut l, id, fresh)
         .Ticket(t) => { let _ = d.sessions.launch.waited.insert(t) }
+        .BrowserOpen { view_id, session_id, width, height, scale, url } => gasho.daemon.screen.open_found(mut d, gasho.daemon.screen.Opened { view_id: move view_id, session_id: move session_id, width: width, height: height, scale: scale, url: move url })
         .Nothing => {}
     }
 }
