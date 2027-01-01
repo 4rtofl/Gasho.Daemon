@@ -4142,9 +4142,9 @@ mod tests {
             (trusted, drawn)
         };
         // What gasho-daemon presses to trust it, and everything else.
-        assert_eq!(told(b"\x1b[B\r").0, true);
+        assert!(told(b"\x1b[B\r").0);
         for no in [&b"\r"[..], b"\x1b[B\x1b[A\r", b"\x03", b""] {
-            assert_eq!(told(no).0, false, "{no:?}");
+            assert!(!told(no).0, "{no:?}");
         }
         assert!(told(b"\x1b[B").1 > 1, "the cursor is drawn where it went");
     }

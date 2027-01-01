@@ -308,6 +308,14 @@
       ],
       "type": "object"
     },
+    "AppFeature": {
+      "description": "What an app takes beyond what every one does (features): \"machine.sessions\" (only the sessions that changed, rather than the whole machine), \"session.trustFolder\" (it shows SessionInfo.trustRequests, and sends what the person answers).",
+      "enum": [
+        "machine.sessions",
+        "session.trustFolder"
+      ],
+      "type": "string"
+    },
     "AskedOption": {
       "additionalProperties": false,
       "properties": {
@@ -3557,6 +3565,39 @@
             "sessionId": {
               "type": "string"
             },
+            "trust": {
+              "type": "boolean"
+            },
+            "trustRequest": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.trustFolder",
+              "type": "string"
+            }
+          },
+          "required": [
+            "machine",
+            "requestId",
+            "sessionId",
+            "trust",
+            "trustRequest",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
             "type": {
               "const": "session.remove",
               "type": "string"
@@ -4803,8 +4844,7 @@
             },
             "features": {
               "items": {
-                "const": "machine.sessions",
-                "type": "string"
+                "$ref": "#/definitions/AppFeature"
               },
               "type": "array"
             },
@@ -5226,7 +5266,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
         },
         "skills": {
@@ -14917,6 +14957,13 @@
           "$ref": "#/definitions/TokenUsage",
           "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it."
         },
+        "trustRequests": {
+          "description": "A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted: what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a gasho-daemon before it was added.",
+          "items": {
+            "$ref": "#/definitions/TrustRequest"
+          },
+          "type": "array"
+        },
         "ultracode": {
           "type": "boolean"
         },
@@ -15361,6 +15408,43 @@
         "index",
         "uuid",
         "prompt"
+      ],
+      "type": "object"
+    },
+    "TrustRequest": {
+      "additionalProperties": false,
+      "description": "Whether to trust a folder in Claude Code and start the subtask that was given in it.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When the person was first asked (ms since the epoch)."
+        },
+        "folder": {
+          "description": "The folder, by its real path.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name of the subtask's session.",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of the sort.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "folder",
+        "warnings",
+        "at"
       ],
       "type": "object"
     },

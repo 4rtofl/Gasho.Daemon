@@ -265,6 +265,13 @@ export interface SessionInfo {
    */
   handoff?: SessionHandoff;
   /**
+   * A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted:
+   * what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is
+   * gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a
+   * gasho-daemon before it was added.
+   */
+  trustRequests?: TrustRequest[];
+  /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
@@ -1076,6 +1083,24 @@ export interface SessionHandoff {
   limit: OrchestrationLimit;
   /** The models that can take the work on now, the one to suggest first; none may be left. */
   candidates: OrchestrationModel[];
+}
+
+/** Whether to trust a folder in Claude Code and start the subtask that was given in it. */
+export interface TrustRequest {
+  /** Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes. */
+  id: string;
+  /** The name of the subtask's session. */
+  name: string;
+  /** The folder, by its real path. */
+  folder: string;
+  /**
+   * What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the
+   * repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of
+   * the sort.
+   */
+  warnings: string[];
+  /** When the person was first asked (ms since the epoch). */
+  at: Int;
 }
 
 /**
@@ -3693,6 +3718,12 @@ export type PluginCaller = "app" | "hub" | "daemon" | "automation";
 /** What a Gasho server takes beyond what every one does (hub.features). */
 export type HubFeature = "sessions.changed" | "plugin.hub";
 
+/**
+ * What an app takes beyond what every one does (features): "machine.sessions" (only the sessions that changed, rather
+ * than the whole machine), "session.trustFolder" (it shows SessionInfo.trustRequests, and sends what the person answers).
+ */
+export type AppFeature = "machine.sessions" | "session.trustFolder";
+
 /** A hub part to run (plugin.start). */
 export interface HubPartStart {
   plugin: string;
@@ -4448,6 +4479,13 @@ export type HubToDaemon =
    * this, and an older Gasho server does not send it, so it gets the whole list (sessions). 4rtofl/Gasho.Epic#927.
    */
   | { type: "hub.features"; features: HubFeature[] }
+  /**
+   * What the apps connected to the Gasho server take (features), each that any of them takes: sent after welcome, and
+   * whenever it changes as they connect, say it and leave. Without "session.trustFolder" no subtask waits for the
+   * person to trust its folder: it fails. gasho-daemon forgets it at each welcome; an older one ignores this, and an
+   * older Gasho server does not send it. 4rtofl/Gasho.Epic#2185.
+   */
+  | { type: "app.features"; features: AppFeature[] }
   /** Sends the whole list of sessions again (sessions): a Gasho server that could not apply a sessions.changed. */
   | { type: "sessions.get" }
   /**
@@ -4866,11 +4904,11 @@ export type ClientToHub =
    */
   | { type: "presence"; visible: boolean }
   /**
-   * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
-   * changed, rather than the whole machine). An older Gasho server ignores it. `beta`: the Beta features an app of
+   * What this page takes beyond what every page does, said when it connects. An older Gasho server ignores it, and a
+   * feature it does not know. `beta`: the Beta features an app of
    * before knows, which the Gasho server answers with beta; a new one does not say it.
    */
-  | { type: "features"; features: "machine.sessions"[]; beta?: string[] }
+  | { type: "features"; features: AppFeature[]; beta?: string[] }
   /** Sends the working server again with machine (a page that missed a machine.sessions). */
   | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
@@ -5127,6 +5165,13 @@ export type SessionCommand =
    */
   | { type: "session.handoff"; sessionId: string; handoff: string; to?: OrchestrationModel }
   /**
+   * The person's answer to one of a session's `trustRequests` (its id), taken once. With `trust`, Claude Code is told
+   * that they trust the folder and the subtask starts there, as it was given; when Claude Code points out something
+   * else of the folder by then, nothing is trusted, and they are asked again under another id. Without, it does not
+   * start, and the folder stays as it is. Only the person's press of a button sends this.
+   */
+  | { type: "session.trustFolder"; sessionId: string; trustRequest: string; trust: boolean }
+  /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
    * operations log.
@@ -5321,7 +5366,8 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create,
+   * session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the
+   * new session. automation.create,
    * automation.chat: the session of the automation's conversation; automation.run: the session started. session.input:
    * whether the input waits for the session to become idle; session.rename: whether `/rename` does.
    */

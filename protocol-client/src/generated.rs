@@ -857,6 +857,73 @@ impl ::std::convert::From<&AntigravityUsageGroup> for AntigravityUsageGroup {
         value.clone()
     }
 }
+///What an app takes beyond what every one does (features): "machine.sessions" (only the sessions that changed, rather than the whole machine), "session.trustFolder" (it shows SessionInfo.trustRequests, and sends what the person answers).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What an app takes beyond what every one does (features): \"machine.sessions\" (only the sessions that changed, rather than the whole machine), \"session.trustFolder\" (it shows SessionInfo.trustRequests, and sends what the person answers).",
+///  "type": "string",
+///  "enum": [
+///    "machine.sessions",
+///    "session.trustFolder"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AppFeature {
+    #[serde(rename = "machine.sessions")]
+    MachineSessions,
+    #[serde(rename = "session.trustFolder")]
+    SessionTrustFolder,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AppFeature {
+    fn from(value: &AppFeature) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AppFeature {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::MachineSessions => f.write_str("machine.sessions"),
+            Self::SessionTrustFolder => f.write_str("session.trustFolder"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AppFeature {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "machine.sessions" => Ok(Self::MachineSessions),
+            "session.trustFolder" => Ok(Self::SessionTrustFolder),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AppFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AppFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AppFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`AskedOption`
 ///
 /// <details><summary>JSON schema</summary>
@@ -5586,6 +5653,39 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///        "machine",
 ///        "requestId",
 ///        "sessionId",
+///        "trust",
+///        "trustRequest",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "trust": {
+///          "type": "boolean"
+///        },
+///        "trustRequest": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.trustFolder"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "requestId",
+///        "sessionId",
 ///        "type"
 ///      ],
 ///      "properties": {
@@ -6843,8 +6943,7 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///        "features": {
 ///          "type": "array",
 ///          "items": {
-///            "type": "string",
-///            "const": "machine.sessions"
+///            "$ref": "#/definitions/AppFeature"
 ///          }
 ///        },
 ///        "type": {
@@ -7581,6 +7680,17 @@ pub enum ClientToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         to: ::std::option::Option<OrchestrationModel>,
     },
+    #[serde(rename = "session.trustFolder")]
+    SessionTrustFolder {
+        machine: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        trust: bool,
+        #[serde(rename = "trustRequest")]
+        trust_request: ::std::string::String,
+    },
     #[serde(rename = "session.remove")]
     SessionRemove {
         machine: ::std::string::String,
@@ -8003,7 +8113,7 @@ pub enum ClientToHub {
     Features {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         beta: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-        features: ::std::vec::Vec<::std::string::String>,
+        features: ::std::vec::Vec<AppFeature>,
     },
     #[serde(rename = "machine.get")]
     MachineGet { machine: ::std::string::String },
@@ -8562,7 +8672,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -8695,7 +8805,7 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub scheduled_id: ::std::option::Option<::std::string::String>,
-    ///session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -29948,6 +30058,13 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.",
 ///      "$ref": "#/definitions/TokenUsage"
 ///    },
+///    "trustRequests": {
+///      "description": "A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted: what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a gasho-daemon before it was added.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/TrustRequest"
+///      }
+///    },
 ///    "ultracode": {
 ///      "type": "boolean"
 ///    },
@@ -30172,6 +30289,13 @@ pub struct SessionInfo {
     ///Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tokens: ::std::option::Option<TokenUsage>,
+    ///A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted: what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a gasho-daemon before it was added.
+    #[serde(
+        rename = "trustRequests",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub trust_requests: ::std::option::Option<::std::vec::Vec<TrustRequest>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub ultracode: ::std::option::Option<bool>,
     #[serde(
@@ -31447,6 +31571,68 @@ pub struct TranscriptTurn {
 }
 impl ::std::convert::From<&TranscriptTurn> for TranscriptTurn {
     fn from(value: &TranscriptTurn) -> Self {
+        value.clone()
+    }
+}
+///Whether to trust a folder in Claude Code and start the subtask that was given in it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether to trust a folder in Claude Code and start the subtask that was given in it.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "folder",
+///    "id",
+///    "name",
+///    "warnings"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When the person was first asked (ms since the epoch).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "folder": {
+///      "description": "The folder, by its real path.",
+///      "type": "string"
+///    },
+///    "id": {
+///      "description": "Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes.",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "The name of the subtask's session.",
+///      "type": "string"
+///    },
+///    "warnings": {
+///      "description": "What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of the sort.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct TrustRequest {
+    ///When the person was first asked (ms since the epoch).
+    pub at: crate::int::Int,
+    ///The folder, by its real path.
+    pub folder: ::std::string::String,
+    ///Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes.
+    pub id: ::std::string::String,
+    ///The name of the subtask's session.
+    pub name: ::std::string::String,
+    ///What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of the sort.
+    pub warnings: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&TrustRequest> for TrustRequest {
+    fn from(value: &TrustRequest) -> Self {
         value.clone()
     }
 }
