@@ -6,10 +6,8 @@ use std::fs;
 
 use gasho_log::{Level, Limits, Log, Options, Sweep};
 
-#[cfg(unix)]
-use crate::common::output;
 use crate::common::{
-    At, DAY, NOW, again, child, ended, lines, names, options, quiet, start, tempdir, text, texts, until,
+    At, DAY, NOW, again, child, ended, lines, names, options, output, quiet, start, tempdir, text, texts, until,
 };
 
 #[test]
@@ -64,6 +62,37 @@ fn a_segment_gone_on_with_is_kept_from_others_even_in_a_folder_that_is_not() {
     Log::open(options(tmp.path(), &At::new(NOW))).write(Level::Info, "x", "one");
     assert_eq!(texts(tmp.path(), "20270102-000.jsonl"), ["one"]);
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+// 完了の条件 7 of 4rtofl/Gasho.Daemon#638: where what is made lets everybody in.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_gone_is_made_again_for_this_user_alone() {
+    use gasho_os::fs::is_private;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut icacls = std::process::Command::new("icacls.exe");
+    let everyone = output(icacls.arg(tmp.path()).args(["/grant", "*S-1-1-0:(OI)(CI)F"]));
+    assert!(everyone.status.success(), "{everyone:?}");
+    let _quiet = quiet();
+    let beside = tmp.path().join("beside");
+    fs::create_dir(&beside).unwrap();
+    assert!(!is_private(&beside).unwrap());
+
+    let dir = tmp.path().join("state").join("logs");
+    let clock = At::new(NOW);
+    let log = Log::open(options(&dir, &clock));
+    for text in ["one", "two", "three"] {
+        log.write(Level::Info, "x", text);
+        assert_eq!(texts(&dir, "20270102-000.jsonl"), [text]);
+        assert!(is_private(&dir).unwrap(), "{text}");
+        for file in fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap().path();
+            assert!(is_private(&file).unwrap(), "{text}: {}", file.display());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        // It looks every 30 seconds whether its file is still there.
+        clock.add(30_000);
+    }
 }
 
 #[test]

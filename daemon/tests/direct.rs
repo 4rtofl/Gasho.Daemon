@@ -639,6 +639,58 @@ fn a_screen_connected_directly_starts_a_session_reads_its_reply_and_answers_what
     assert_eq!(refused["ok"], json!(false));
 }
 
+// 4rtofl/Gasho.Daemon#638: the log that gasho-daemon writes while it is read. Were the reading in it, a screen that shows
+// it would fill it.
+#[test]
+fn a_screen_reads_the_log_to_its_start_and_nothing_of_that_is_in_it() {
+    let home = Home::new("read-log");
+    home.enable();
+    let _d = home.run();
+    home.opened();
+    let mut s = Screen::open(&home);
+    s.machine_is("the log", |m| m["canReadLogs"] == json!(true));
+    let machine = s.id();
+    let mut read = |id: &str, mut q: Value| {
+        q["type"] = "log.get".into();
+        q["requestId"] = id.into();
+        s.say(q);
+        s.wait("the page", |m| m["type"] == "log.page" && m["requestId"] == *id)
+    };
+    let mut q = json!({ "target": "daemon", "machine": machine, "limit": 3 });
+    let mut lines: Vec<Value> = Vec::new();
+    loop {
+        let page = read("page-of-this-test", q.clone());
+        assert!(page.get("reason").is_none() && page.get("machine").is_none(), "{page}");
+        lines.extend(page["lines"].as_array().unwrap().iter().cloned());
+        match page.get("cursor") {
+            Some(next) => q["cursor"] = next.clone(),
+            None => break,
+        }
+    }
+    lines.reverse();
+    assert_eq!(lines[0]["source"], "start");
+    for refused in [
+        json!({ "target": "hub", "limit": 1 }),
+        json!({ "target": "daemon", "machine": machine, "limit": 1, "cursor": "none" }),
+    ] {
+        assert!(read("refused-in-this-test", refused)["reason"].is_string());
+    }
+
+    let kept = home.kept();
+    for (l, k) in lines.iter().zip(&kept) {
+        assert_eq!(l["text"], k.text);
+        assert_eq!(l["at"], json!(k.at_ms().unwrap()));
+    }
+    assert!(lines.len() <= kept.len());
+    for k in &kept {
+        assert!(
+            !k.text.contains("of-this-test") && !k.text.contains("in-this-test"),
+            "{k:?}"
+        );
+        assert!(!k.text.contains("log.get") && !k.text.contains("log.page"), "{k:?}");
+    }
+}
+
 // 4rtofl/Gasho.Daemon#639: as the Gasho server does, for the screens that show the hardware monitor.
 #[test]
 fn a_screen_that_shows_the_hardware_monitor_and_no_other_is_told_what_is_read() {

@@ -7,6 +7,7 @@
 #![cfg(not(target_family = "wasm"))]
 mod common;
 mod mirror;
+mod pages;
 mod panic;
 mod read;
 mod sweep;

@@ -289,3 +289,121 @@ fn as_the_direct_way_closes_the_monitor_ends_and_the_screens_that_show_it_are_to
     r.shows(c, "own".into());
     assert_eq!(r.sets(), [true]);
 }
+
+/// What a screen was sent of the logs since the last time.
+fn pages(to: &mut mpsc::UnboundedReceiver<Out>) -> Vec<Value> {
+    let mut all = Vec::new();
+    while let Ok(Out::Text(text)) = to.try_recv() {
+        let m: Value = serde_json::from_str(&text).unwrap();
+        if m["type"] == "log.page" {
+            all.push(m);
+        }
+    }
+    all
+}
+
+/// What gasho-daemon was told since the last time.
+fn told(r: &mut Between) -> Vec<Value> {
+    let mut all = Vec::new();
+    while let Ok(e) = r.told.try_recv() {
+        if let HubEvent::Message(m) = e {
+            all.push(serde_json::to_value(&*m).unwrap());
+        }
+    }
+    all
+}
+
+// Reading a log (4rtofl/Gasho.Daemon#638).
+#[tokio::test]
+async fn a_screen_reads_the_log_of_this_gasho_daemon() {
+    let mut r = Between::open();
+    r.says(json!({ "type": "capabilities", "canReadLogs": true }));
+    let ((a, mut to_a), (_, mut to_b)) = (r.screen(), r.screen());
+    told(&mut r);
+    let mut ask = json!({
+        "type": "log.get", "requestId": "s1", "target": "daemon", "machine": "own", "cursor": "20270102-003:1",
+        "since": 1, "until": 2, "level": "warn", "text": "x", "limit": 7,
+    });
+    r.relay.on_screen(a, ask.clone());
+    let passed = told(&mut r);
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    let rid = passed[0]["requestId"].clone();
+    assert_ne!(rid, "s1", "the ids of two screens may be the same");
+    let parts = ask.as_object_mut().unwrap();
+    parts.remove("target");
+    parts.remove("machine");
+    parts.insert("requestId".into(), rid.clone());
+    assert_eq!(passed[0], ask);
+
+    let mut page = json!({
+        "type": "log.page", "requestId": rid, "lines": [{ "at": 1, "level": "warn", "source": "hub", "text": "x" }],
+        "cursor": "20270102-002:0", "skipped": 1,
+    });
+    r.says(page.clone());
+    r.says(page.clone());
+    page["requestId"] = "s1".into();
+    assert_eq!(pages(&mut to_a), [page], "once, and as it came");
+    assert!(pages(&mut to_b).is_empty());
+}
+
+#[tokio::test]
+async fn a_log_that_is_not_here_or_asked_for_in_no_way_there_is_is_refused_and_gasho_daemon_is_not_asked() {
+    let mut r = Between::open();
+    r.says(json!({ "type": "capabilities", "canReadLogs": true }));
+    let (a, mut to_a) = r.screen();
+    told(&mut r);
+    for (ask, reason) in [
+        (json!({ "target": "hub", "limit": 1 }), "unsupported"),
+        (json!({ "target": "senju", "device": "d1", "limit": 1 }), "unsupported"),
+        (
+            json!({ "target": "daemon", "machine": "another", "limit": 1 }),
+            "invalid",
+        ),
+        (json!({ "target": "daemon", "limit": 1 }), "invalid"),
+        (json!({ "target": "machine", "machine": "own", "limit": 1 }), "invalid"),
+        (json!({ "machine": "own", "limit": 1 }), "invalid"),
+        (json!({ "target": "daemon", "machine": "own" }), "invalid"),
+        (
+            json!({ "target": "daemon", "machine": "own", "limit": 1, "path": "/etc" }),
+            "invalid",
+        ),
+    ] {
+        let mut m = ask.clone();
+        m["type"] = "log.get".into();
+        // What has no id has no answer.
+        r.relay.on_screen(a, m.clone());
+        assert!(pages(&mut to_a).is_empty());
+        m["requestId"] = "s1".into();
+        r.relay.on_screen(a, m);
+        let mut said = pages(&mut to_a);
+        assert_eq!(said.len(), 1, "{ask}");
+        let error = said[0].as_object_mut().unwrap().remove("error").unwrap();
+        assert_eq!(
+            said[0],
+            json!({ "type": "log.page", "requestId": "s1", "lines": [], "reason": reason }),
+            "{ask}"
+        );
+        let hub = error.as_str().unwrap().contains("中継サーバーに登録すると使えます");
+        assert_eq!(hub, reason == "unsupported", "{error}");
+    }
+    assert!(told(&mut r).is_empty());
+}
+
+#[test]
+fn a_machine_says_that_its_log_can_be_read_and_the_server_that_is_not_there_does_not() {
+    for (said, want) in [
+        (json!(true), Some(json!(true))),
+        (json!("yes"), None),
+        (Value::Null, None),
+    ] {
+        let mut r = Between::open();
+        r.says(json!({ "type": "capabilities", "canReadLogs": said }));
+        let (_, mut to) = r.screen();
+        let Ok(Out::Text(snapshot)) = to.try_recv() else {
+            panic!("no snapshot")
+        };
+        let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(snapshot["machines"][0].get("canReadLogs").cloned(), want);
+        assert_eq!(snapshot["server"].get("canReadLogs"), None);
+    }
+}

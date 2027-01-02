@@ -13,7 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gasho_log::{Level, Line, Query, Reader};
+use gasho_log::{Level, Line, Query, Reader, line_text};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 /// As Claude Code titles a conversation after its first message.
@@ -282,4 +282,72 @@ fn why_it_cannot_start_is_left() {
     let why = line(&home.logs(), "cannot start: ");
     assert_eq!(why.level, Level::Error);
     assert!(why.text.contains("daemon.json is incomplete"), "{}", why.text);
+}
+
+/// What `gasho-daemon logs` prints in Japan, and what it says on stderr.
+fn logs(home: &Home, args: &[&str]) -> (String, String) {
+    let mut c = home.command(&[&["logs"][..], args].concat());
+    let o = c.env("TZ", "JST-9").output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let text = |b| String::from_utf8(b).unwrap();
+    (text(o.stdout), text(o.stderr))
+}
+
+// 完了の条件 6 of 4rtofl/Gasho.Daemon#638.
+#[test]
+fn the_log_is_printed_while_gasho_daemon_runs_and_once_it_has_stopped() {
+    let home = Home::new("command");
+    let mut daemon = home.run(|_| {});
+    line(&home.logs(), "hub: cannot connect to ");
+    assert!(logs(&home, &[]).0.contains(" info start: gasho-daemon "));
+    daemon.stop();
+
+    let all = lines(&home.logs());
+    let printed = |l: &Line| line_text(l.at_ms().unwrap(), 9 * 3_600_000, l.level, &l.from, &l.text) + "\n";
+    let want: String = all.iter().map(printed).collect();
+    assert_eq!(logs(&home, &["--limit", "0"]), (want, String::new()));
+    let want: String = all.iter().map(|l| l.to_json() + "\n").collect();
+    assert_eq!(logs(&home, &["--limit", "0", "--json"]), (want, String::new()));
+    let why = logs(&home, &["--level", "warn", "--grep", "CANNOT CONNECT", "--limit", "1"]).0;
+    assert!(why.contains(" warn hub_client: hub: cannot connect to "), "{why}");
+    let (none, said) = logs(&home, &["--since", "9999-01-01"]);
+    assert_eq!(none, "");
+    assert!(!said.is_empty());
+    assert_eq!(lines(&home.logs()), all, "the command writes none");
+
+    let wrong = home.command(&["logs", "--follow"]).output().unwrap();
+    assert!(!wrong.status.success());
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(said.contains("--follow") && said.contains("--since"), "{said}");
+}
+
+#[test]
+fn the_command_reads_where_gasho_daemon_writes_and_says_when_nothing_is_there() {
+    let home = Home::new("command-folder");
+    let (none, said) = logs(&home, &[]);
+    assert_eq!(none, "");
+    assert!(said.contains(home.logs().to_str().unwrap()), "{said}");
+    assert!(!home.logs().exists());
+
+    let there = home.0.join("elsewhere");
+    std::fs::create_dir(&there).unwrap();
+    let line = r#"{"at":"2027-01-02T03:04:05.678Z","level":"info","from":"x","text":"one"}"#;
+    std::fs::write(there.join("20270102-000.jsonl"), format!("{line}\n").repeat(5000)).unwrap();
+    let env = home.0.join("gasho/daemon.env");
+    std::fs::write(&env, format!("GASHO_DAEMON_RUNLOG={}\n", there.display())).unwrap();
+    let (all, said) = logs(&home, &["--limit", "0"]);
+    assert_eq!(all, "2027-01-02 12:04:05.678 info x: one\n".repeat(5000));
+    assert_eq!(said, "");
+
+    // As `| head`, which reads no more.
+    let mut c = home.command(&["logs", "--limit", "0"]);
+    let mut c = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(c.stdout.take());
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+
+    std::fs::write(&env, "GASHO_DAEMON_RUNLOG=off\n").unwrap();
+    let (none, said) = logs(&home, &[]);
+    assert_eq!(none, "");
+    assert!(said.contains("turned off"), "{said}");
 }
