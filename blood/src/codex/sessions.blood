@@ -82,6 +82,8 @@ pub struct AccountCommand {
     pub start: Vec<str>
     pub stop: Vec<str>
     pub env: Vec<str>
+    /// "home"'s folder and the account's, linked again before each start (accounts.prepare). None for "home".
+    pub link: Option<(str, str)> = .None
 }
 
 /// What the Rust version asks its callbacks for, which the daemon keeps up to date.
@@ -102,6 +104,10 @@ pub struct Host {
     pub starter: Starter
     /// Where the app-servers started are kept (StartedServers).
     pub kept_file: Option<str> = .None
+    /// One change of that file at a time.
+    pub kept_lock: Option<u64> = .None
+    /// The app-server is started in a systemd scope of its own, where these terminals get one.
+    pub scopes: Option<gasho.terminals.Terminals> = .None
     /// The accounts whose app-server an earlier gasho-daemon started.
     pub started_before: Vec<str> = Vec.new()
     pub describing: Describing = .Git

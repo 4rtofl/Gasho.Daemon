@@ -45,8 +45,11 @@ priv fn Sessions.start_server(s: Sessions, account: str) -> gasho.codex.server.C
     let command: Vec<str> = Vec.new()
     let env: Vec<str> = Vec.new()
     let found = false
+    let link: Option<(str, str)> = .None
+    let scopes: Option<gasho.terminals.Terminals> = .None
     s.host.with_mutex { mut h =>
         h.calls.push("start $account")
+        scopes = h.scopes.clone()
         match h.starter {
             .Fixed { socket, started, refuse } => {
                 match refuse {
@@ -68,6 +71,7 @@ priv fn Sessions.start_server(s: Sessions, account: str) -> gasho.codex.server.C
                     if c.account == account {
                         command = c.start.clone()
                         env = c.env.clone()
+                        link = c.link.clone()
                         found = true
                     }
                 }
@@ -77,12 +81,25 @@ priv fn Sessions.start_server(s: Sessions, account: str) -> gasho.codex.server.C
     if refused is .Some(why) { fail gasho.codex.rpc.other(why) }
     if fixed is .Some(f) { return f.clone() }
     if !found { fail gasho.codex.rpc.other("no command to start Codex's app-server") }
-    let server = gasho.codex.server.start_codex_server(command, env)?
+    if link is .Some(l) {
+        provide { std.mem.Arena } { gasho.accounts.link_codex_home(l.0, l.1) }
+    }
+    // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
+    let uuid = gasho.managed.random_uuid()
+    let name = "gasho-codex-app-server-${uuid[0..8]}"
+    let run = match scopes {
+        .Some(t) => t.in_own_scope(name, command)
+        .None => command.clone()
+    }
+    let in_scope = !run.is_empty() && run[0] == "systemd-run"
+    let server = gasho.codex.server.start_codex_server(run, env)?
     if server.started {
-        let kept: Option<str> = s.host.with_mutex { mut h => h.kept_file.clone() }
+        let (kept, lock) = s.kept()
         if kept is .Some(file) {
+            if lock is .Some(l) { gasho.c.C.lock(l) }
             let started = gasho.codex.server.StartedServers.load(file)
-            started.add(account, server.socket, .None)
+            started.add(account, server.socket, if in_scope { .Some(name.clone()) } else { .None })
+            if lock is .Some(l) { gasho.c.C.unlock(l) }
         }
     }
     server
@@ -94,10 +111,8 @@ pub fn Sessions.stop_server(s: Sessions, account: str) needs { std.sys.Fs, std.s
     let command: Vec<str> = Vec.new()
     let env: Vec<str> = Vec.new()
     let real = false
-    let kept: Option<str> = .None
     s.host.with_mutex { mut h =>
         h.calls.push("stop $account")
-        kept = h.kept_file.clone()
         if h.starter is .Commands(list) {
             for c in list {
                 if c.account == account {
@@ -109,19 +124,41 @@ pub fn Sessions.stop_server(s: Sessions, account: str) needs { std.sys.Fs, std.s
         }
     }
     if !real { return }
+    let (kept, lock) = s.kept()
     if kept is .Some(file) {
+        if lock is .Some(l) { gasho.c.C.lock(l) }
         let started = gasho.codex.server.StartedServers.load(file)
-        match started.take(account) {
-            .Some(server) => {
-                if !server.runs() { return }
-                match try gasho.codex.server.stop_codex_server(command, env) {
+        let taken = started.take(account)
+        if lock is .Some(l) { gasho.c.C.unlock(l) }
+        if taken is .Some(server) {
+            if !server.runs() {
+                gasho.util.log("Codex's app-server that gasho-daemon started runs no more; one started since is left")
+                return
+            }
+            // `codex app-server daemon stop` leaves a process in the scope it was started in: the scope is stopped too.
+            match try gasho.codex.server.stop_codex_server(command, env) {
+                .Ok(_) => {}
+                .Err(e) => gasho.util.log("could not stop Codex's app-server ${e.message}")
+            }
+            if server.scope() is .Some(scope) {
+                let unit = "$scope.scope"
+                match try gasho.proc.run("systemctl", ["--user", "stop", unit.clone()], gasho.proc.Run {}) {
                     .Ok(_) => {}
-                    .Err(e) => gasho.util.log("could not stop the app-server of Codex's account $account ${e.message}")
+                    .Err(e) => gasho.util.log("could not stop $unit ${e.message}")
                 }
             }
-            .None => {}
         }
     }
+}
+
+priv fn Sessions.kept(s: Sessions) -> (Option<str>, Option<u64>) {
+    let file: Option<str> = .None
+    let lock: Option<u64> = .None
+    s.host.with_mutex { mut h =>
+        file = h.kept_file.clone()
+        lock = h.kept_lock
+    }
+    (file, lock)
 }
 
 /// The connection to the app-server of `account`, opened (and the app-server started) if need be.

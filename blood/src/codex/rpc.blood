@@ -282,6 +282,8 @@ struct Pending {
 
 priv linear struct Start {
     path: str
+    /// The socket as given, which errors name (path may be the link's target).
+    socket: str
     hear: Hear
     cmd: std.sync.Channel<Cmd>
     wake: std.os.Fd
@@ -315,7 +317,7 @@ pub fn connect(socket: str, version: str, move hear: Hear) -> Connected needs { 
     let handle = Rpc { cmd: sink, wake: raw, state: state }
     let ready = std.sync.Channel.unbounded<str>()
     let ready_sink = ready.sink()
-    let start = Start { path: reachable(socket), hear: move hear, cmd: ch, wake: rx, me: handle.share(), ready: move ready_sink }
+    let start = Start { path: reachable(socket), socket: socket.clone(), hear: move hear, cmd: ch, wake: rx, me: handle.share(), ready: move ready_sink }
     let thread = match std.sys.Thread.spawn(move start, std.sys.Thread.Options {}, run_connection) {
         .Ok(t) => move t
         .Err(e) => {
@@ -376,7 +378,7 @@ priv fn release_hear(move h: Hear) needs { std.sys.Threads } {
 }
 
 priv fn lost_start(move s: Start) needs { std.sys.Net, std.sys.Threads, gasho.c.C } {
-    let Start { path: _, hear, cmd, wake, me, ready } = move s
+    let Start { path: _, socket: _, hear, cmd, wake, me, ready } = move s
     release_hear(move hear)
     cmd.close_drain({ move c => release_cmd(move c) })
     std.sys.Net.close_quiet(move wake)
@@ -397,7 +399,7 @@ priv fn say(ready: std.sync.Sink<str>, why: str) {
 }
 
 priv fn run_connection(move s: Start) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
-    let Start { path, hear, cmd, wake, me, ready } = move s
+    let Start { path, socket, hear, cmd, wake, me, ready } = move s
     match try gasho.ws.open_unix(path, CONNECT_WITHIN_MS, gasho.net.after_ms(CONNECT_WITHIN_MS)) {
         .Ok(ws) => {
             say(ready, "")
@@ -405,7 +407,7 @@ priv fn run_connection(move s: Start) needs { std.sys.Fs, std.sys.Threads, std.s
             serve(move ws, move hear, cmd, wake, me)
         }
         .Err(e) => {
-            say(ready, "connect $path: ${e.message}")
+            say(ready, "connect $socket: ${e.message}")
             ready.release()
             release_hear(move hear)
             cmd.close_drain({ move c => release_cmd(move c) })

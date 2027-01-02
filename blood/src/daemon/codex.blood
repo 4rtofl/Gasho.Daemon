@@ -13,7 +13,7 @@ namespace gasho.daemon.codex
 /// How often the repository, branch and worktree of Codex's sessions are read again, and idle app-servers stopped.
 const CODEX_DETAILS_MS: u64 = 15000
 /// How often Codex is looked for again.
-const CODEX_DETECT_MS: u64 = 60000
+const CODEX_DETECT_MS: u64 = 300000
 /// How long a folder's past conversations wait for Codex's threads when the app-server is connected.
 const CODEX_HISTORY_WAIT_MS: u64 = 2000
 const MAX_INPUT: u64 = 20000
@@ -223,7 +223,8 @@ priv fn keep_accounts(mut d: gasho.daemon.Daemon, c: Codex) needs { std.sys.Fs, 
         let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), d.accounts.book.prepare(.Codex, id))
         let start: Vec<str> = [d.cfg.codex_bin.clone(), "app-server".clone(), "daemon".clone(), "start".clone()]
         let stop: Vec<str> = [d.cfg.codex_bin.clone(), "app-server".clone(), "daemon".clone(), "stop".clone()]
-        commands.push(gasho.codex.sessions.AccountCommand { account: id.clone(), start: move start, stop: move stop, env: move env })
+        let link: Option<(str, str)> = if id == gasho.accounts.HOME { .None } else { .Some((d.accounts.book.home_dir(.Codex), d.accounts.book.dir(.Codex, id))) }
+        commands.push(gasho.codex.sessions.AccountCommand { account: id.clone(), start: move start, stop: move stop, env: move env, link: move link })
     }
     c.sessions.set_accounts(move commands, default)
 }
@@ -314,6 +315,8 @@ pub fn open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
         plugin_dir: gasho.session_args.plugin_dir(),
         starter: .Commands(Vec.new()),
         kept_file: .Some(kept.clone()),
+        kept_lock: .Some(gasho.c.C.lock_new()),
+        scopes: .Some(gasho.terminals.Terminals.new(d.cfg.state_dir, gasho.terminals.own_clean_env(), gasho.terminals.native_host(), true)),
         started_before: started.accounts(),
     }
     let heard = std.sync.Channel.unbounded<gasho.codex.sessions.Happened>()
@@ -349,7 +352,8 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let due: Vec<str> = Vec.new()
     while d.codex.due.try_pop() is .Some(n) { due.push(move n) }
     for name in due {
-        if name == "codex.models" { run_job(mut d, mut l, c, .Models) }
+        // Only while they are not known (read_codex_models).
+        if name == "codex.models" && d.codex.models.is_none() { run_job(mut d, mut l, c, .Models) }
         if name == "codex.details" { run_job(mut d, mut l, c, .Details) }
         if name == "codex.detect" {
             let env = default_env(mut d)
@@ -777,6 +781,9 @@ priv fn request_of(work: Work) -> Option<str> {
         .Interrupt { request_id, session_id: _ } => .Some(request_id.clone())
         .ModelsFor(request_id) => .Some(request_id.clone())
         .Read { request_id, session_id: _ } => .Some(request_id.clone())
+        .Fork { request_id, session_id: _, name: _, account: _ } => .Some(request_id.clone())
+        .Resume { request_id, thread_id: _, account: _, folders: _ } => .Some(request_id.clone())
+        .History { request_id, folder: _, subfolders: _ } => .Some(request_id.clone())
         _ => .None
     }
 }
@@ -830,7 +837,7 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             let status = if info == .Some(gasho.proto.AgentStatus.Available) {
                 info
             } else {
-                let found = detect(bin, env)
+                let found = detect(bin.clone(), env.clone())
                 let status: Option<gasho.proto.AgentStatus> = match found { .Some(i) => .Some(i.status), .None => .None }
                 tell(post, Event.Detected(move found))
                 status
@@ -853,10 +860,13 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                     if chat { tell(post, Event.ChatFolder(dir.clone())) }
                     tell(post, .Loaded)
                     result_of(post, request_id, gasho.proto.CommandResult { ok: true, session_id: .Some(t.thread_id.clone()), warning: t.warning.clone() })
+                    tell(post, .Folders)
                 }
                 .Err(e) => {
                     gasho.util.log("could not start a session of Codex ${e.message}")
                     result_of(post, request_id, failure("Codex のセッションを起動できませんでした：${e.message}"))
+                    // It may have been removed or logged out since it was last looked for.
+                    tell(post, Event.Detected(detect(bin, env)))
                 }
             }
         }
@@ -875,13 +885,19 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
         }
         .Rename { request_id, session_id, name } => result_of(post, request_id, s.rename(session_id, name))
         .Interrupt { request_id, session_id } => result_of(post, request_id, s.interrupt(session_id))
-        .Fork { request_id, session_id, name, account } => result_of(post, request_id, fork(s, session_id, name, account))
+        .Fork { request_id, session_id, name, account } => {
+            let forked = fork(s, session_id, name, account)
+            let ok = forked.ok
+            result_of(post, request_id, move forked)
+            if ok { tell(post, .Folders) }
+        }
         .Resume { request_id, thread_id, account, folders } => {
             match try s.reopen(thread_id, folders, account) {
                 .Ok(id) => {
                     gasho.util.log("opened Codex's thread $id again")
                     tell(post, .Loaded)
                     result_of(post, request_id, success(.Some(id.clone())))
+                    tell(post, .Folders)
                 }
                 .Err(e) => {
                     gasho.util.log("could not open Codex's thread $thread_id again ${e.message}")
@@ -1088,6 +1104,8 @@ pub enum Event {
     Page(gasho.proto.DaemonToHubTranscriptPage)
     /// The sessions may have changed.
     Loaded
+    /// A session was started or opened again: its folder is among those told.
+    Folders
     ModelsRead
     Read { session_id: str, said: Conversation }
     PlanLimits { account: str, result: Result<gasho.proto.CodexLimits, str> }
@@ -1117,6 +1135,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: p.request_id.clone(), session_id: p.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
         }
         .Loaded => d.codex.changed = true
+        .Folders => gasho.daemon.sessions.refresh_folders(mut d, mut l)
         .ModelsRead => d.codex.models_changed = true
         .Detected(info) => {
             let same = match d.codex.info {
