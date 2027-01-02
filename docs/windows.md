@@ -21,7 +21,7 @@ irm https://gasho.4rtofl.org/daemon/install.ps1 | iex
 
 - 引数は install.sh と同じです（[install.md](install.md)）。登録コードは `$env:GASHO_CODE` でも渡せます
 - install.ps1 は、`gasho-daemon-windows-x64.tar.gz` を一時フォルダーに取り、書き込まれた SHA-256 と合うかを確かめてから、中の `gasho-daemon install` を流します。使うのは Windows にある `curl.exe` と `tar.exe` だけです（Windows 10 1803 から）
-- git と、使うエージェント（Claude Code・Codex）は、先に入れておきます。Claude Code は Git for Windows の bash を使うので、gasho-daemon も同じ所を見ます（`CLAUDE_CODE_GIT_BASH_PATH`、git の横、Git for Windows の既定の場所）
+- エージェント（Claude Code・Codex・Antigravity CLI・Qwen Code）・Git・GitHub CLI は、画面から頼めば、管理者の権限なしで gasho-daemon が入れます（[tools.md](tools.md) の「Windows」）。先に入れてあれば、それを使います。Claude Code は Git for Windows の bash を使うので、gasho-daemon も同じ所を見ます（`CLAUDE_CODE_GIT_BASH_PATH`、git の横、Git for Windows の既定の場所）
 
 | もの | 場所 |
 |---|---|
@@ -79,6 +79,6 @@ state のフォルダーにほかの利用者が入れるとき、gasho-daemon �
 
 - **画面内のブラウザー**と、**`daemon.js` のプラグイン**（Node.js で動く古い形）は、まだ使えません。子のプロセスに fd 3 から先を渡す作りのためです。wasm のプラグインは使えます
 - **ハードウェアモニタ**は、CPU とメモリだけが出ます。GPU・ディスク・ネットワークは、まだ読みません（[monitor.md](monitor.md)）
-- **Antigravity** は、Windows で動くかを確かめていません
+- **Antigravity** と **Qwen Code** は、入れて版を読めることまでを確かめました。セッションが動くかは確かめていません
 - 1 台で Claude Code などの**アカウントを複数使うとき**、開発者モードでないと、アカウントのあいだで分け合う設定のファイルはハードリンクになります。ファイルを置き換えて書くプログラムが設定を変えると、そこから先は分け合われません。開発者モードを有効にすると、ほかの OS と同じになります
 - Claude Code のフックは、シェルを通さずに gasho-daemon を直接起動する形（`args` を付けた形）で入れます

@@ -453,13 +453,16 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.light != 'true' && github.event_name == 'pull_request' }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
     steps:
       - run: git config --global core.autocrlf false
+      # With main, which the merge commit is compared with below.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -491,9 +494,13 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           native\windows-x64\gasho-plugin-host.exe check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
+      # Where the agents, Git and the GitHub CLI are installed from their makers (scripts/check-windows-tools.ts): about
+      # 1 GB, and it fails when one of them is out of reach. So only when a pull request changes how that is done.
       - name: install, update and uninstall, as a user without rights
-        timeout-minutes: 15
-        run: ./scripts/check-windows-as.ps1
+        timeout-minutes: 25
+        run: |
+          $tools = @(git diff --name-only HEAD^1 HEAD) -match '^(daemon/src/(daemon/)?tools|scripts/(check-windows|direct-screen))'
+          ./scripts/check-windows-as.ps1 -Tools:([bool]$tools)
 
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with

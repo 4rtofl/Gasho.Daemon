@@ -28,7 +28,7 @@ gasho-daemon は、画面から頼まれたときに、working server へエー�
 
 ## 入れ方
 
-公式の入れ方に従います。どれも `~/.local/bin` に入り、管理者の権限は要りません。
+公式の入れ方に従います。macOS と Linux では、どれも `~/.local/bin` に入り、管理者の権限は要りません（Windows は下の「Windows」）。
 
 | ソフト | 入れ方 | 公式の文書 |
 |---|---|---|
@@ -37,12 +37,32 @@ gasho-daemon は、画面から頼まれたときに、working server へエー�
 | Antigravity CLI | `https://antigravity.google/cli/install.sh` を `bash` で流す | https://antigravity.google/docs/getting-started?tab=cli |
 | Qwen Code | `install-qwen-standalone.sh` を `bash` で流す | https://github.com/QwenLM/qwen-code |
 | GitHub CLI | GitHub Releases の最新の版を落とし、リリースの SHA-256 の一覧と照らして、`~/.local/bin/gh` に置く | https://github.com/cli/cli#installation |
-| Git | 入れない。利用者が実行するコマンドを返す | https://git-scm.com/install/linux ・ https://git-scm.com/install/mac |
+| Git | 入れない（Windows のほか）。利用者が実行するコマンドを返す | https://git-scm.com/install/linux ・ https://git-scm.com/install/mac |
 
 - スクリプトは、端末の無いプロセスとして流し、stdin は空にする。パスワードや確認を求めるスクリプトは、答えを待たずに失敗する。30 分で終わらなければ止める
 - スクリプトには `curl`（か `wget`）と `tar` が要る。無いときと Git のときは、始めずに断り、`manualCommand` に、そのマシンのパッケージの道具に合わせたコマンド（`sudo apt-get update && sudo apt-get install -y git` など）を入れる。gasho-daemon が `sudo` を使うことはない
 - 入れたものが、gasho-daemon の PATH に無い `~/.local/bin` にあるときは、`<state のフォルダー>/tools/bin` にリンクを置く。このフォルダーは、gasho-daemon が起動するときに PATH の最後へ足す。Gasho から何か入れるまで、フォルダーは無い。PATH のほかの場所にあるものが先に使われる
 - `GASHO_CLAUDE_BIN` などで場所を指定していると、導入のあとにその場所で見つからなければ、失敗として知らせる
+
+### Windows
+
+6 つとも、管理者の権限なしで入れます。先に入れておくものはありません。Windows に初めからある PowerShell 5.1 と `tar.exe` を使います。
+
+| ソフト | 入れ方 | 入る場所 |
+|---|---|---|
+| Claude Code | `https://claude.ai/install.ps1` | `%USERPROFILE%\.local\bin` |
+| Codex | `https://chatgpt.com/codex/install.ps1` | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` |
+| Antigravity CLI | `https://antigravity.google/cli/install.ps1` | `%LOCALAPPDATA%\agy\bin` |
+| Qwen Code | `install-qwen-standalone.ps1` | `%LOCALAPPDATA%\qwen-code\bin` |
+| GitHub CLI | GitHub Releases の最新の版の zip を落とし、リリースの SHA-256 の一覧と照らす | `%USERPROFILE%\.local\bin` |
+| Git | Git for Windows の最新の版の PortableGit（展開するだけで使える公式の形。レジストリに書かない）を落とし、GitHub の API が言う SHA-256 と照らして展開する | `<state のフォルダー>\tools\git` |
+
+- エージェントのスクリプトは、公式の案内（`irm <URL> | iex`）と同じ形で流す。スクリプトが落とすものは、スクリプトが自分でハッシュと照らす
+- PowerShell の実行ポリシーは、導入のプロセスにだけ `Bypass` を渡す。利用者の設定は変えない
+- 上の「入る場所」は、gasho-daemon が起動するときに、まだ無くても PATH の最後へ足しておく。だから、入れたあとに gasho-daemon を起動し直さなくても見つかり、起動するセッションからも使える。リンクは置かない（リンクを作れない Windows では写しになり、更新が届かない）
+- Git は、利用者の PATH には足さない。Gasho の外のターミナルで使うには、`<state のフォルダー>\tools\git\cmd` を PATH に足す
+- Claude Code が使う bash も、この Git に入っている
+- GitHub の API は、ログインなしでは 1 つの IP アドレスにつき 1 時間に 60 回までしか答えない。超えると Git の導入が失敗するので、あとでもう一度頼む
 
 ## ログインの状態
 
