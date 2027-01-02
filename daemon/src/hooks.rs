@@ -284,6 +284,12 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
     Ok(backup)
 }
 
+/// Writes `text` beside `settings_file` as its backup of the time `at` (milliseconds), for this user alone; of the
+/// next time when there is one of that name already. Returns its path.
+fn keep_backup(_settings_file: &Path, _text: &str, _at: i64) -> std::io::Result<String> {
+    todo!()
+}
+
 /// Replaces the HTTP hooks an older "hooks install" wrote into a Claude Code settings file for the hook server on `port`
 /// by the ones it writes now, with `program` (lasting_program): none but Claude's questions arrive on the port any more
 /// (4rtofl/Gasho.Epic#1555). Returns the backup's path, or None when the file has no such hook (no file, `hooks relay`
