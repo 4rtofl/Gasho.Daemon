@@ -30,6 +30,13 @@ pub const LEVELS: &[(i64, f64)] = &[(80, 1.0), (55, 1.0), (35, 1.0), (35, 0.5), 
 /// How long the first picture may take before they are begun again; twice as long each time.
 const RECAST: Duration = Duration::from_millis(500);
 
+/// How many pictures Chromium has on their way at most: it drops what it draws while so many wait to be taken, tells
+/// nothing of it, and gives the next only when the page changes again.
+const ON_THEIR_WAY: u32 = 3;
+/// How long none has come after such a row, when it is looked whether the last one was dropped. A caret blinks faster:
+/// its pictures, which never end, are left alone.
+const LULL: Duration = Duration::from_millis(600);
+
 /// What a page asks for longer than this is not waited for: it may be a stream.
 const FLIGHT: Duration = Duration::from_secs(3);
 const SETTLE_WAIT: Duration = Duration::from_secs(10);
@@ -85,6 +92,11 @@ pub struct Target {
     /// When to begin again if none has come by then, and how often that was done.
     pub recast: Option<Instant>,
     recasts: u32,
+    /// How many have come since it was begun.
+    row: u32,
+    /// How often it was begun without the picture that Chromium gives as it begins. On a slow machine that comes after
+    /// it was begun again, and then one comes of each.
+    begun: u32,
 }
 
 pub struct Tab {
@@ -328,6 +340,8 @@ impl Tab {
             cast: None,
             recast: None,
             recasts: 0,
+            row: 0,
+            begun: 0,
         });
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -392,7 +406,7 @@ impl Tab {
     }
 
     /// Has the pictures taken while it is `watched`, of its size. Chromium gives one as it starts, then one each time
-    /// the page changes; they are taken from it at once, or the last of a row would not come.
+    /// the page changes. They are taken from it at once; the last of a row may be dropped all the same (`show`).
     pub fn cast(&mut self, watched: bool) {
         self.set_viewport();
         let want = (watched && !self.crashed && !self.at.is_empty()).then_some((self.size, self.level));
@@ -401,7 +415,7 @@ impl Tab {
             return;
         }
         let before = std::mem::replace(&mut t.cast, want);
-        t.recasts = 0;
+        (t.recasts, t.row, t.begun) = (0, 0, 0);
         self.latest = None;
         if before.is_some() {
             self.tell("Page.stopScreencast", json!({}));
@@ -415,6 +429,7 @@ impl Tab {
         let Some(t) = &mut self.target else { return };
         t.recast = t.cast.map(|_| Instant::now() + RECAST * (1 << t.recasts.min(4)));
         if let Some((size, level)) = t.cast {
+            t.begun += 1;
             let (quality, part) = LEVELS[level];
             // Chromium draws with process::FINENESS: no picture is finer.
             let scale = size.scale.min(super::process::FINENESS) * part;
@@ -426,20 +441,33 @@ impl Tab {
         }
     }
 
-    /// Takes a picture that came.
+    /// Takes a picture that came. After a row in which Chromium may have dropped the last, `recast` is when to look.
     pub fn show(&mut self, frame: Frame) {
+        let mut as_begun = false;
         if let Some(t) = &mut self.target {
-            t.recast = None;
+            as_begun = t.begun > 0;
+            t.begun = t.begun.saturating_sub(1);
+            t.row += 1;
+            t.recast = (t.row >= ON_THEIR_WAY).then(|| Instant::now() + LULL);
+        }
+        // None was dropped: what the views have is the last.
+        if as_begun && self.latest.as_ref().is_some_and(|l| l.is_as(&frame)) {
+            return;
         }
         self.latest = Some(Arc::new(frame));
     }
 
-    /// Begins again if no picture has come when one should have.
+    /// Begins again if no picture has come when one should have, or the last of a row may have been dropped: Chromium
+    /// gives the page as it is when it begins.
     pub fn recast(&mut self, now: Instant) {
         if let Some(t) = &mut self.target
             && t.recast.is_some_and(|at| at <= now)
         {
-            t.recasts += 1;
+            if t.row > 0 {
+                (t.recasts, t.row) = (0, 0);
+            } else {
+                t.recasts += 1;
+            }
             self.tell("Page.stopScreencast", json!({}));
             self.start_cast();
         }

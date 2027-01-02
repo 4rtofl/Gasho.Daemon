@@ -43,6 +43,14 @@ pub struct Frame {
     pub scroll: (f64, f64),
 }
 
+impl Frame {
+    /// Whether it shows the same as `other`, of the same place.
+    pub fn is_as(&self, other: &Frame) -> bool {
+        let place = |f: &Frame| (f.width, f.height, f.css_width, f.css_height, f.scroll);
+        place(self) == place(other) && self.data == other.data
+    }
+}
+
 pub struct View {
     pub tab: Option<String>,
     pub shown: bool,
