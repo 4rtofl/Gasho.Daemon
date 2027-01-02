@@ -172,3 +172,11 @@ release の manifest の不正な platform の名前、`daemon.status` の `home
 - 突き合わせ（全 331 場面、`--jobs 4`）：328 が一度で一致、3 が流し直しで一致（`control/483`・`launch/829`・`codex-sessions/445`）、3 回とも不一致は 0。この実行の後に `media.get` の待ち、app-server の停止、`check_main` の解放を直していて、その分は流し直していません
 - `codex-sessions/445` は揺れます。単独 5 回で、一度で一致 3、流し直しで一致 1、3 回とも不一致 1。手本の Rust 版は 8 回とも一度で一致しました。`thread/name/set` の呼び出しと `thread/status/changed` の通知の順が入れ替わります。Codex の範囲で、原因は調べていません。今回の直しで起きるようになったかも確かめていません
 - 足した試験のうち、直す前に落ちることを流して確かめたのは、component の `files.*` の読みと前の会話の読みの 2 件だけです。ほかは、直す前の形で流していません（`Poll.wait` の試験は、流そうとした回がビルドの段で止まりました）
+
+### 追加の直しの後の確かめ（2027-01-03）
+
+- 全試験（通常の版、2 組並列、取り込み後の `0603276a`）：daemon の 797 件はすべて通りました。ほか 1,568 件は 1 件が**落ち**ました（`codex.sessions` の `a goal is set when its turn ended first and one Codex refuses leaves the message sent once`。単独で 3 回流すと 3 回とも通る。Codex の担当の範囲で、直していません）
+- 取り込み前の全試験では 4 件が**落ち**ました（`antigravity` の 30 秒の時間切れ、`antigravity.cards` の Plan の戻し、`sessions_launch_tests` の fast の入力、`orchestration_asleep_tests` の記録した mode）。4 件をまとめて単独で流すと通りました。その前の回では、`orchestration_asleep_tests` の 1 件が単独でも落ちました。今回の先読みが会話の記録の探し直しを止めていた誤りで、直しています
+- release ビルドは 3 つの実行ファイルとも通りました
+- 突き合わせ（hooks・hook-relay・control・control-requests・orchestration・question・permissions・permission-dialog・statusline・agent-worktrees・mcp の 60 場面、`--jobs 4`）：59 が一度で一致、`control/483` が流し直しで一致、3 回とも不一致は 0
+- ASan・331 場面の全体・macOS の型の検査は、流していません
