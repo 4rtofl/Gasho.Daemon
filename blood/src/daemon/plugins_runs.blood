@@ -31,6 +31,8 @@ pub struct Run {
     /// The write end of its stdin; -1 without one, or once closed.
     pub stdin: i32
     pub input: std.bytes.Bytes
+    /// How much of `input` is written.
+    pub input_sent: u64 = 0u64
     pub end_wanted: bool
     pub out: Pipe
     pub err: Pipe
@@ -218,16 +220,21 @@ priv fn run_flush(mut d: gasho.daemon.Daemon, i: u64) needs { gasho.c.C } {
     let fd = d.plugins.runs[i].stdin
     if fd < 0 { return }
     let broken = false
-    while d.plugins.runs[i].input.len() > 0 {
-        let n = gasho.c.C.fd_write(fd, d.plugins.runs[i].input.view_of())
+    while d.plugins.runs[i].input.len() > d.plugins.runs[i].input_sent {
+        let len = d.plugins.runs[i].input.len()
+        let n = gasho.c.C.fd_write(fd, d.plugins.runs[i].input.view_of()[d.plugins.runs[i].input_sent..len])
         if n <= 0 {
             broken = n != -11i64 && n != -4i64
             break
         }
-        let len = d.plugins.runs[i].input.len()
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(d.plugins.runs[i].input.view_of()[n.to_u64()..len])
-        d.plugins.runs[i].input = move rest
+        d.plugins.runs[i].input_sent += n.to_u64()
+        // Cut once half of it is written: moving what is left after every write is quadratic.
+        if d.plugins.runs[i].input_sent * 2 >= len {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(d.plugins.runs[i].input.view_of()[d.plugins.runs[i].input_sent..len])
+            d.plugins.runs[i].input = move rest
+            d.plugins.runs[i].input_sent = 0
+        }
     }
     if broken || (d.plugins.runs[i].end_wanted && d.plugins.runs[i].input.len() == 0) {
         gasho.c.C.fd_close(fd)

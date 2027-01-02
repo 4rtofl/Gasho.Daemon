@@ -50,14 +50,8 @@ priv fn serve_control(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.d
         if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
         return
     }
+    let end = s.line_end(news.id)
     let received = s.received(news.id)
-    let end: Option<u64> = .None
-    for i in 0..received.len() {
-        if received[i] == '\n' {
-            end = .Some(i)
-            break
-        }
-    }
     let reply = if received.len() > MAX_REQUEST {
         gasho.control.failure("the request is too long")
     } else if end is .Some(n) {

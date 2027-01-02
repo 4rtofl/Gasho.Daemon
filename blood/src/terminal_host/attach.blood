@@ -146,17 +146,19 @@ pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
                 break
             }
             if n > 0 {
+                // What is left from the last read has no end of a line.
+                let next = lines.len()
                 lines.push_bytes(chunk[0..n.to_u64()])
-                let all = std.slice.to_vec(lines.view_of())
                 let from: u64 = 0
                 loop {
-                    let end = std.bytes.find_byte(all, from, all.len(), '\n')
-                    if end == all.len() { break }
-                    take_line(mut seen, all[from..end])
+                    let view = lines.view_of()
+                    let end = std.bytes.find_byte(view, next, view.len(), '\n')
+                    if end == view.len() { break }
+                    take_line(mut seen, view[from..end])
                     from = end + 1
+                    next = from
                 }
-                lines.clear()
-                lines.push_bytes(all[from..all.len()])
+                gasho.util.drop_prefix(mut lines, from)
             }
         }
         if events[1] != 0 {

@@ -18,6 +18,13 @@ pub fn clip(s: str, max: u64) -> str {
     "${gasho.js.utf16_take(s, max)}… (+${len - max} chars)"
 }
 
+/// Drops the first `n` bytes, moving what is left to the front in place.
+pub fn drop_prefix(mut b: std.bytes.Bytes, n: u64) {
+    let left = b.len() - n
+    if n > 0 && left > 0 { b.copy_within(0u64, n, left) }
+    b.truncate(left)
+}
+
 /// A field of an object that is a non-empty string (where TypeScript tests it with `if (s)`).
 pub fn non_empty(o: gasho.json.Value, key: str) -> Option<str> {
     match o.str_at(key) {

@@ -146,15 +146,23 @@ priv fn rejected_option(params: gasho.json.Value) -> Option<str> {
 /// Reads once and handles the whole lines.
 priv fn pump(mut a: Acp) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
     let err = std.bytes.Bytes.new()
+    // What is left from the last read has no end of a line.
+    let searched = a.out.len()
     if a.proc.step(mut a.out, mut err) { a.over = true }
     if a.err.len() < STDERR_KEPT { a.err.push_bytes(err.view_of()) }
-    loop {
-        let text = std.text.from_utf8_lossy(a.out.view_of())
-        let at = match try text.find("\n") { .Ok(at) => at, .Err(_) => { break } }
-        let line = text[0..at].clone()
-        let rest = text[at + 1u64..text.len()].clone()
-        a.out.clear()
-        a.out.push_str(rest)
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    let next = searched
+    while true {
+        let view = a.out.view_of()
+        let end = std.bytes.find_byte(view, next, view.len(), '\n')
+        if end == view.len() { break }
+        lines.push(std.text.from_utf8_lossy(view[from..end]))
+        from = end + 1
+        next = from
+    }
+    gasho.util.drop_prefix(mut a.out, from)
+    for line in lines {
         receive(mut a, line)
     }
 }

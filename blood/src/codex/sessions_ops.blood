@@ -954,10 +954,11 @@ pub fn Sessions.list_job(s: Sessions, folder: str, subfolders: bool, limit: u64)
         for l in i.listing { if !(l.0 == folder && l.1 == subfolders) { running.push((l.0.clone(), l.1)) } }
         i.listing = move running
         if listed is .Some(threads) {
-            let kept: Vec<Listed> = Vec.new()
-            for l in i.listed { if !(l.folder == folder && l.subfolders == subfolders) { kept.push(l.clone()) } }
-            kept.push(Listed { folder: folder.clone(), subfolders: subfolders, threads: threads.clone() })
-            i.listed = move kept
+            // The folder's own is replaced: the lists of the others are not copied.
+            let old: Option<u64> = .None
+            for k in 0..i.listed.len() { if i.listed[k].folder == folder && i.listed[k].subfolders == subfolders { old = .Some(k) } }
+            if old is .Some(k) { let _ = try i.listed.remove(k) }
+            i.listed.push(Listed { folder: folder.clone(), subfolders: subfolders, threads: threads.clone() })
         }
     }
     s.leave_if_unused()

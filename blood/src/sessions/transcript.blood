@@ -749,20 +749,32 @@ priv fn workflow_name(input: gasho.json.Value) -> Option<str> {
     while find_at(script, "name", from) is .Some(i) {
         from = i + 1
         if word_before(script, i) { continue }
-        let rest = gasho.js.trim_start(after(script, i + 4))
-        if !rest.starts_with(":") { continue }
-        let rest = gasho.js.trim_start(after(rest, 1))
-        let b = std.bytes.of_str(rest)
-        if b.is_empty() || !is_quote(b[0]) { continue }
-        let rest = after(rest, 1)
-        let r = std.bytes.of_str(rest)
-        let n: u64 = 0
-        while n < r.len() && !is_quote(r[n]) && r[n] != '\n' { n += 1 }
-        if n > 0 && n < r.len() && is_quote(r[n]) {
-            return first_line(.Some(rest[0..n].clone()), MAX_TASK_TITLE)
+        // By places in the script: a copy of what follows for every "name" would go over it again and again.
+        let colon = past_space(script, i + 4)
+        if !is_at(script, colon, ":") { continue }
+        let quote = past_space(script, colon + 1)
+        let b = std.bytes.of_str(script)
+        if quote >= b.len() || !is_quote(b[quote]) { continue }
+        let start = quote + 1
+        let n = start
+        while n < b.len() && !is_quote(b[n]) && b[n] != '\n' { n += 1 }
+        if n > start && n < b.len() && is_quote(b[n]) {
+            return first_line(.Some(script[start..n].clone()), MAX_TASK_TITLE)
         }
     }
     .None
+}
+
+/// The first byte at or after `at` that is no blank.
+priv fn past_space(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if !gasho.js.is_space(c) { break }
+        i += d.len
+    }
+    i
 }
 
 priv fn is_quote(c: u8) -> bool {

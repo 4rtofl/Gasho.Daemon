@@ -50,6 +50,8 @@ pub struct Proc {
     pub err: Pipe
     /// Lines not yet written to the socket.
     pub tx: std.bytes.Bytes
+    /// How much of `tx` is written.
+    pub tx_sent: u64 = 0u64
     pub next_id: i64
     pub pending: Vec<Pend>
     pub ready_told: bool
@@ -175,13 +177,18 @@ fn close_proc(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn flush(mut d: gasho.daemon.Daemon, at: u64) needs { gasho.c.C } {
     let fd = d.plugins.procs[at].socket.fd
-    while fd >= 0 && d.plugins.procs[at].tx.len() > 0 {
-        let n = gasho.c.C.fd_write(fd, d.plugins.procs[at].tx.view_of())
-        if n <= 0 { break }
+    while fd >= 0 && d.plugins.procs[at].tx.len() > d.plugins.procs[at].tx_sent {
         let len = d.plugins.procs[at].tx.len()
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(d.plugins.procs[at].tx.view_of()[n.to_u64()..len])
-        d.plugins.procs[at].tx = move rest
+        let n = gasho.c.C.fd_write(fd, d.plugins.procs[at].tx.view_of()[d.plugins.procs[at].tx_sent..len])
+        if n <= 0 { break }
+        d.plugins.procs[at].tx_sent += n.to_u64()
+        // Cut once half of it is written: moving what is left after every write is quadratic.
+        if d.plugins.procs[at].tx_sent * 2 >= len {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(d.plugins.procs[at].tx.view_of()[d.plugins.procs[at].tx_sent..len])
+            d.plugins.procs[at].tx = move rest
+            d.plugins.procs[at].tx_sent = 0
+        }
     }
 }
 
@@ -268,6 +275,13 @@ fn read_pipe(fd: i32, mut rx: std.bytes.Bytes) -> bool needs { gasho.c.C } {
     false
 }
 
+/// take_lines after a read: `rx` had no newline in its first `before` bytes, so a line still coming is not gone over
+/// again.
+priv fn take_new_lines(mut rx: std.bytes.Bytes, before: u64) -> Vec<str> {
+    if std.bytes.find_byte(rx.view_of(), before, rx.len(), '\n') == rx.len() { return Vec.new() }
+    take_lines(mut rx)
+}
+
 /// The complete lines of `rx`, taken out of it.
 priv fn take_lines(mut rx: std.bytes.Bytes) -> Vec<str> {
     let out: Vec<str> = []
@@ -318,8 +332,9 @@ priv fn read_output(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
     let fd = if out { d.plugins.procs[at].out.fd } else { d.plugins.procs[at].err.fd }
     if fd < 0 { return }
+    let before = if out { d.plugins.procs[at].out.rx.len() } else { d.plugins.procs[at].err.rx.len() }
     let ended = if out { read_pipe(fd, mut d.plugins.procs[at].out.rx) } else { read_pipe(fd, mut d.plugins.procs[at].err.rx) }
-    let lines = if out { take_lines(mut d.plugins.procs[at].out.rx) } else { take_lines(mut d.plugins.procs[at].err.rx) }
+    let lines = if out { take_new_lines(mut d.plugins.procs[at].out.rx, before) } else { take_new_lines(mut d.plugins.procs[at].err.rx, before) }
     let plugin = d.plugins.procs[at].plugin.clone()
     log_lines(plugin, lines)
     if ended {
@@ -332,8 +347,9 @@ priv fn read_socket(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
     let fd = d.plugins.procs[at].socket.fd
     if fd < 0 { return }
+    let before = d.plugins.procs[at].socket.rx.len()
     let ended = read_pipe(fd, mut d.plugins.procs[at].socket.rx)
-    let lines = take_lines(mut d.plugins.procs[at].socket.rx)
+    let lines = take_new_lines(mut d.plugins.procs[at].socket.rx, before)
     if ended {
         close_fd(mut l, fd)
         d.plugins.procs[at].socket.fd = -1i32

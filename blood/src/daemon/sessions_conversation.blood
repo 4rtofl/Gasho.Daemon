@@ -72,6 +72,13 @@ pub fn conv_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
     .None
 }
 
+/// Where each conversation is in `convs`, for a pass over many sessions. Valid while none is removed.
+pub fn convs_by_id(d: gasho.daemon.Daemon) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0..d.sessions.convs.len() { let _ = out.put(d.sessions.convs[i].id.clone(), i) }
+    out
+}
+
 /// The session's conversation, made if there is none yet.
 pub fn conversation(mut d: gasho.daemon.Daemon, id: str) -> u64 {
     if conv_index(d, id) is .Some(i) { return i }
@@ -144,7 +151,10 @@ priv fn apply_meta(mut d: gasho.daemon.Daemon, t: u64, i: u64) {
 priv fn background_json(tasks: Option<Vec<gasho.proto.BackgroundTask>>) -> str {
     let out = ""
     if tasks is .Some(v) {
-        for t in v { out = "$out${gasho.json.write(gasho.proto.BackgroundTask.write(t))};" }
+        for t in v {
+            out.push(gasho.json.write(gasho.proto.BackgroundTask.write(t)))
+            out.push(";")
+        }
     }
     out
 }
@@ -164,12 +174,13 @@ priv fn apply_tasks(mut d: gasho.daemon.Daemon, t: u64, i: u64) -> bool {
 pub fn tmp_shown_by_others(mut d: gasho.daemon.Daemon, except: Option<str>) -> Set<str> needs { std.sys.Clock, std.sys.Fs, gasho.c.C } {
     let shown: Set<str> = std.Set.new()
     let uid = gasho.sessions.claude_tmp.uid()
+    let convs = convs_by_id(d)
     for t in 0..d.sessions.tracked.len() {
         let id = d.sessions.tracked[t].session_id.clone()
         if except is .Some(x) {
             if x == id { continue }
         }
-        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        let i = match convs.lookup(id) { .Some(i) => i, .None => { continue } }
         if d.sessions.convs[i].meta.sent_files is .Some(files) {
             for f in files.items_view() {
                 if gasho.sessions.claude_tmp.session_of_tmp_file(f, uid) is .Some(of) { shown.insert(of.clone()) }
@@ -184,11 +195,12 @@ pub fn tmp_shown_by_others(mut d: gasho.daemon.Daemon, except: Option<str>) -> S
 pub fn tmp_of_tracked_scratchpads(mut d: gasho.daemon.Daemon) -> Set<str> needs { std.sys.Fs, gasho.c.C } {
     let named: Set<str> = std.Set.new()
     let uid = gasho.sessions.claude_tmp.uid()
+    let convs = convs_by_id(d)
     for t in 0..d.sessions.tracked.len() {
         let id = d.sessions.tracked[t].session_id.clone()
         let scratchpads: Set<str> = std.Set.new()
         let followed = false
-        if conv_index(d, id) is .Some(i) {
+        if convs.lookup(id) is .Some(i) {
             if d.sessions.convs[i].transcript.is_some() {
                 scratchpads = d.sessions.convs[i].meta.scratchpads.clone()
                 followed = true
@@ -447,8 +459,10 @@ pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         }
         ids.push(move id)
     }
+    let convs = convs_by_id(d)
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for id in ids {
-        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        let i = match convs.lookup(id) { .Some(i) => i, .None => { continue } }
         // One being opened is looked at the next time.
         if d.sessions.convs[i].reading.is_some() { continue }
         let asleep = sleeping.contains(id)
@@ -493,7 +507,7 @@ pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         d.sessions.convs[i].tail = .Some(move tail)
         d.sessions.convs[i].meta = move meta
         if appended { note_asked(mut d, id) }
-        if tracked_index(d, id) is .Some(t) {
+        if tracked.lookup(id) is .Some(t) {
             // Background work can start or end without an entry to show.
             if apply_tasks(mut d, t, i) { changed = true }
             if appended {
@@ -792,6 +806,8 @@ pub fn count_tokens(mut d: gasho.daemon.Daemon, only: Option<Only>) needs { std.
     let now = gasho.time.now_ms()
     let sleeping = sleeping(d)
     let counted_sessions: Vec<(str, Option<i64>)> = []
+    let convs = convs_by_id(d)
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for m in d.sessions.managed.list { counted_sessions.push((m.session_id.clone(), m.forked_at())) }
     for c in counted_sessions {
         let id = c.0.clone()
@@ -799,10 +815,10 @@ pub fn count_tokens(mut d: gasho.daemon.Daemon, only: Option<Only>) needs { std.
         if only is .Some(o) {
             if !o.all && !o.ids.contains(id) { continue }
         }
-        if first_reading(d, id) { continue }
-        let i = match conv_index(d, id) { .Some(i) => i, .None => { continue } }
+        let i = match convs.lookup(id) { .Some(i) => i, .None => { continue } }
+        if d.sessions.convs[i].reading.is_some() { continue }
         let transcript = match d.sessions.convs[i].transcript { .Some(f) => f.clone(), .None => { continue } }
-        let t = match tracked_index(d, id) { .Some(t) => t, .None => { continue } }
+        let t = match tracked.lookup(id) { .Some(t) => t, .None => { continue } }
         let status = d.sessions.tracked[t].status.clone()
         note_stops(mut d, i, status)
         // A fork's transcript starts with a copy of the conversation it was forked from: not this session's tokens.

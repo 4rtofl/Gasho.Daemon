@@ -499,7 +499,10 @@ pub fn on_readable(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut o
         }
         return true
     }
+    let before = s.conns[i].rx.len()
     s.conns[i].rx.push_bytes(chunk[0..n.to_u64()])
+    // No line ended: what is gathered of it is not copied at every read.
+    if std.bytes.find_byte(s.conns[i].rx.view_of(), before, s.conns[i].rx.len(), '\n') == s.conns[i].rx.len() { return true }
     let all = std.slice.to_vec(s.conns[i].rx.view_of())
     let from: u64 = 0
     loop {

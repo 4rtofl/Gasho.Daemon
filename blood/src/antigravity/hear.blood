@@ -96,10 +96,8 @@ pub fn Sessions.on_incoming(s: Sessions, conn: u64, m: gasho.acp.rpc.Incoming) n
                 if i.early[k].conn == conn {
                     i.early[k].heard.push(m.clone())
                     if i.early[k].heard.len() > MAX_EARLY {
-                        let rest: Vec<gasho.acp.rpc.Incoming> = Vec.new()
                         let over = i.early[k].heard.len() - MAX_EARLY
-                        for n in over..i.early[k].heard.len() { rest.push(i.early[k].heard[n].clone()) }
-                        i.early[k].heard = rest
+                        i.early[k].heard.drop_front(over)
                     }
                     early = true
                     break
@@ -152,17 +150,14 @@ pub fn Sessions.on_update(s: Sessions, id: str, serial: u64, update: gasho.json.
         match i.find(id, serial) {
             .Some(k) => {
                 let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-                let x = i.sessions[k].clone()
-                told = update_session(mut x, mut i.models, f, id, update, mut appended)
-                i.sessions[k] = x
+                // In place: the conversation is not copied for an update.
+                told = update_session(mut i.sessions[k], mut i.models, f, id, update, mut appended)
                 if !told.quiet && !appended.is_empty() { s.appended_locked(mut i, k, appended) }
             }
             .None => {
                 if i.read_of(serial) is .Some(r) {
                     let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-                    let x = i.reads[r].clone()
-                    let _ = update_session(mut x, mut i.models, f, id, update, mut appended)
-                    i.reads[r] = x
+                    let _ = update_session(mut i.reads[r], mut i.models, f, id, update, mut appended)
                 }
                 told.quiet = true
             }
@@ -176,18 +171,15 @@ pub fn Sessions.on_update(s: Sessions, id: str, serial: u64, update: gasho.json.
     if told.changed { s.changed() }
 }
 
-priv fn merged(so_far: gasho.json.Value, told: gasho.json.Value) -> gasho.json.Value {
-    let out = so_far.clone()
+priv fn merge(mut out: gasho.json.Value, told: gasho.json.Value) {
     if told is .Obj(o) {
         for k in gasho.js.keys(o) {
             if told.get(k) is .Some(v) { out.set(k, v.clone()) }
         }
     }
-    out
 }
 
-priv fn name_of_tool(x: Session, tool: str) -> Option<str> {
-    let list: Vec<gasho.proto.TranscriptEntry> = match x.replay { .Some(r) => r.clone(), .None => x.saved.entries.clone() }
+priv fn last_name_of(list: Vec<gasho.proto.TranscriptEntry>, tool: str) -> Option<str> {
     let n = list.len()
     while n > 0 {
         n -= 1
@@ -198,6 +190,13 @@ priv fn name_of_tool(x: Session, tool: str) -> Option<str> {
         }
     }
     .None
+}
+
+priv fn name_of_tool(x: Session, tool: str) -> Option<str> {
+    match x.replay {
+        .Some(r) => last_name_of(r, tool)
+        .None => last_name_of(x.saved.entries, tool)
+    }
 }
 
 priv fn update_session(mut x: Session, mut models: Vec<KnownModel>, f: Flavor, id: str, update: gasho.json.Value, mut appended: Vec<gasho.proto.TranscriptEntry>) -> Told1 needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
@@ -215,8 +214,16 @@ priv fn update_session(mut x: Session, mut models: Vec<KnownModel>, f: Flavor, i
         let differs = match x.chunk { .Some(c) => c.0 != role || another, .None => false }
         if differs { push_some(mut appended, x.flush()) }
         if x.chunk.is_none() { x.chunk_id = message }
-        let have = match x.chunk { .Some(c) => c.1.clone(), .None => "".clone() }
-        x.chunk = .Some((role, "$have$t"))
+        // Added to in place: what is written so far is not copied for each chunk.
+        match std.mem.replace(mut x.chunk, .None) {
+            .Some(c) => {
+                let (_, have) = move c
+                let all = move have
+                all.push(t)
+                x.chunk = .Some((role, move all))
+            }
+            .None => { x.chunk = .Some((role, t.clone())) }
+        }
         return told
     }
     if kind == "tool_call" || kind == "tool_call_update" {
@@ -301,7 +308,7 @@ priv fn update_session(mut x: Session, mut models: Vec<KnownModel>, f: Flavor, i
         let said = ""
         if update.get("content") is .Some(.Arr(a)) {
             for b in a {
-                if b.str_at("text") is .Some(t) { said = "$said$t" }
+                if b.str_at("text") is .Some(t) { said.push(t) }
             }
         }
         let from = update.str_at("senderSessionId") ?? "".clone()
@@ -359,20 +366,20 @@ priv fn tool_update(mut x: Session, f: Flavor, id: str, update: gasho.json.Value
     // A web search of Codex's shows once it has ended, with what its updates told so far.
     let u = update.clone()
     if codex && (x.searching.contains(tool) || gasho.codex.acp.is_web_search(update)) {
-        let so_far: gasho.json.Value = match x.searching.lookup(tool) { .Some(v) => v.clone(), .None => gasho.json.object_new() }
-        let now = merged(so_far, update)
+        // Taken out, added to and put back.
+        let now: gasho.json.Value = match x.searching.remove(tool) { .Some(v) => v, .None => gasho.json.object_new() }
+        merge(mut now, update)
         if !ended {
-            let _ = x.searching.put(tool.clone(), now.clone())
             if !x.told.contains(tool) {
                 if gasho.codex.acp.tool_call(now) is .Some(call) {
                     told.events.push(tool_event(id, x.info.cwd, "PreToolUse", call.name, call.summary))
                     let _ = x.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
                 }
             }
+            let _ = x.searching.put(tool.clone(), move now)
             return
         }
-        let _ = x.searching.remove(tool)
-        u = now
+        u = move now
     }
     if checked_card(codex, u) is .Some(input) { x.saved.cards.called(tool, input) }
     if ended { x.saved.cards.answered(tool, status == .Some("failed".clone())) }
@@ -520,6 +527,28 @@ pub fn Session.background(mut x: Session) {
     x.info.background = if running.is_empty() { .None } else { .Some(running) }
 }
 
+/// Takes an update of the subagent `c`, in place.
+priv fn child_says(mut c: Child, id: str, cwd: str, update: gasho.json.Value, mut events: Vec<gasho.proto.HookEvent>) needs { std.sys.Clock } {
+    let kind = update.str_at("sessionUpdate") ?? "".clone()
+    if kind == "agent_message_chunk" {
+        if chunk_text(update) is .Some(t) { c.said.push(t) }
+    } else if kind == "tool_call" || kind == "tool_call_update" {
+        if update.str_at("toolCallId") is .Some(tool) {
+            if !c.told.contains(tool) {
+                if gasho.codex.acp.tool_call(update) is .Some(call) {
+                    events.push(tool_event(id, cwd, "PreToolUse", call.name, call.summary))
+                    let _ = c.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
+                }
+            }
+            let status = update.str_at("status")
+            if (status == .Some("completed".clone()) || status == .Some("failed".clone())) && !c.ended.contains(tool) {
+                let _ = c.ended.insert(tool.clone())
+                if c.told.lookup(tool) is .Some(t) { events.push(tool_event(id, cwd, hook_end(status), t.name, t.summary)) }
+            }
+        }
+    }
+}
+
 /// What a subagent of the session says: what it writes is kept for its result, and its tools are told as the session's.
 pub fn Sessions.on_child_update(s: Sessions, id: str, serial: u64, child: str, update: gasho.json.Value) needs { std.sys.Clock } {
     let events: Vec<gasho.proto.HookEvent> = Vec.new()
@@ -527,26 +556,7 @@ pub fn Sessions.on_child_update(s: Sessions, id: str, serial: u64, child: str, u
         if i.find(id, serial) is .Some(k) {
             let cwd = i.sessions[k].info.cwd.clone()
             if i.sessions[k].child_index(child) is .Some(n) {
-                let kind = update.str_at("sessionUpdate") ?? "".clone()
-                let c = i.sessions[k].children[n].clone()
-                if kind == "agent_message_chunk" {
-                    if chunk_text(update) is .Some(t) { c.said = "${c.said}$t" }
-                } else if kind == "tool_call" || kind == "tool_call_update" {
-                    if update.str_at("toolCallId") is .Some(tool) {
-                        if !c.told.contains(tool) {
-                            if gasho.codex.acp.tool_call(update) is .Some(call) {
-                                events.push(tool_event(id, cwd, "PreToolUse", call.name, call.summary))
-                                let _ = c.told.put(tool.clone(), Told { name: call.name.clone(), summary: call.summary.clone() })
-                            }
-                        }
-                        let status = update.str_at("status")
-                        if (status == .Some("completed".clone()) || status == .Some("failed".clone())) && !c.ended.contains(tool) {
-                            let _ = c.ended.insert(tool.clone())
-                            if c.told.lookup(tool) is .Some(t) { events.push(tool_event(id, cwd, hook_end(status), t.name, t.summary)) }
-                        }
-                    }
-                }
-                i.sessions[k].children[n] = c
+                child_says(mut i.sessions[k].children[n], id, cwd, update, mut events)
             }
         }
     }

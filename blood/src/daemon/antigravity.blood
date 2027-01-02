@@ -523,7 +523,7 @@ priv fn fill_records(mut d: gasho.daemon.Daemon, a: Acps) needs { std.mem.Arena 
 }
 
 priv fn fill_record(mut d: gasho.daemon.Daemon, s: gasho.antigravity.Sessions, id: str) needs { std.mem.Arena } {
-    if d.antigravity.records.lookup(id).is_some() { return }
+    if d.antigravity.records.get_view(id).is_some() { return }
     let p = s.page(id, .None, RECORDS_KEPT.to_i64())
     if p.entries.is_empty() { return }
     let _ = d.antigravity.records.put(id.clone(), p.entries.clone())

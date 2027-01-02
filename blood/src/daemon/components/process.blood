@@ -31,6 +31,8 @@ struct Output {
 struct Input {
     fd: i32
     pending: std.bytes.Bytes
+    /// How much of `pending` is written.
+    sent: u64 = 0u64
     /// The guest's stream and the future it waits on (spawn).
     stream: Option<u64>
     future: Option<u64>
@@ -513,16 +515,21 @@ fn Host.flush_input(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.was
     let fd = h.children.all[i].input.fd
     if fd < 0 { return }
     let failed: i64 = 0
-    while h.children.all[i].input.pending.len() > 0 {
-        let n = gasho.c.C.fd_write(fd, h.children.all[i].input.pending.view_of())
+    while h.children.all[i].input.pending.len() > h.children.all[i].input.sent {
+        let len = h.children.all[i].input.pending.len()
+        let n = gasho.c.C.fd_write(fd, h.children.all[i].input.pending.view_of()[h.children.all[i].input.sent..len])
         if n <= 0 {
             if n != -11i64 && n != -4i64 { failed = n }
             break
         }
-        let len = h.children.all[i].input.pending.len()
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(h.children.all[i].input.pending.view_of()[n.to_u64()..len])
-        h.children.all[i].input.pending = move rest
+        h.children.all[i].input.sent += n.to_u64()
+        // Cut once half of it is written: moving what is left after every write is quadratic.
+        if h.children.all[i].input.sent * 2 >= len {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(h.children.all[i].input.pending.view_of()[h.children.all[i].input.sent..len])
+            h.children.all[i].input.pending = move rest
+            h.children.all[i].input.sent = 0
+        }
     }
     let inst = h.children.all[i].inst
     let stream = h.children.all[i].input.stream
@@ -532,6 +539,7 @@ fn Host.flush_input(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.was
         gasho.c.C.fd_close(fd)
         h.children.all[i].input.fd = -1i32
         h.children.all[i].input.pending = std.bytes.Bytes.new()
+        h.children.all[i].input.sent = 0
         if stream is .Some(s) {
             if h.engine is .Some(e) {
                 e.stream_drop(inst, s)

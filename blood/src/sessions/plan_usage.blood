@@ -310,6 +310,8 @@ pub fn run_claude(claude: str, cwd: str, env: Vec<str>, args: Vec<str>, input: s
     let out_done = false
     let err_done = false
     let at: u64 = 0
+    // Up to here no end of a line was found.
+    let searched: u64 = 0
     loop {
         if gasho.c.C.counter_get(stop) != 0 || std.sys.Clock.now() >= deadline {
             asked.killed = true
@@ -343,7 +345,7 @@ pub fn run_claude(claude: str, cwd: str, env: Vec<str>, args: Vec<str>, input: s
         loop {
             let all = out.view_of()
             let end: Option<u64> = .None
-            for i in at..all.len() {
+            for i in std.num.max(at, searched)..all.len() {
                 if all[i] == '\n' {
                     end = .Some(i)
                     break
@@ -352,6 +354,7 @@ pub fn run_claude(claude: str, cwd: str, env: Vec<str>, args: Vec<str>, input: s
             let (stop_at, next) = match end {
                 .Some(i) => (i, i + 1)
                 .None => {
+                    searched = all.len()
                     if !out_done || at >= all.len() { break }
                     (all.len(), all.len())
                 }
