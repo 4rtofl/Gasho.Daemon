@@ -11,6 +11,8 @@ namespace gasho.daemon.sessions
 pub struct State {
     /// The sessions `claude agents` lists (and hibernated ones), in the order they were first seen (IndexMap).
     pub tracked: Vec<gasho.proto.SessionInfo>
+    /// Where each id is in `tracked` (the IndexMap of the Rust version). Kept by `add_tracked` and `reindex_tracked`.
+    pub tracked_at: Map<str, u64>
     /// What was sent of the sessions on this connection.
     pub sent: gasho.sessions.sent.SentSessions
     /// Whether a refresh has ended since the start. Until then no sessions are sent.
@@ -64,6 +66,8 @@ pub struct State {
     pub agents_reading: bool
     // ---- conversations, tokens and the plan's usage (conversation.rs) ----
     pub convs: Vec<Conversation>
+    /// Where each id is in `convs`. Kept by `conversation` and `reindex_convs`.
+    pub convs_at: Map<str, u64>
     pub token_days: gasho.sessions.token_days.TokenDays
     pub token_days_at: i64
     pub plan_usage: gasho.sessions.plan_usage.Reader
@@ -158,6 +162,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
     token_days.load()
     State {
         tracked: Vec.new(),
+        tracked_at: Map.new(),
         sent: gasho.sessions.sent.new(),
         refreshed: false,
         listed_last: false,
@@ -198,6 +203,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         claude_read: 0u64,
         agents_reading: false,
         convs: Vec.new(),
+        convs_at: Map.new(),
         token_days: move token_days,
         token_days_at: 0i64,
         // In the plugins' data folder, where no Claude Code is taken for a session; "_" keeps it apart from a plugin's.
@@ -615,18 +621,29 @@ pub fn flush_notes(mut d: gasho.daemon.Daemon) {
 
 /// The place of a tracked session.
 pub fn tracked_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
-    for i in 0..d.sessions.tracked.len() {
-        if d.sessions.tracked[i].session_id == id { return .Some(i) }
-    }
-    .None
+    d.sessions.tracked_at.get_cloned(id.clone())
 }
 
-/// Where each session is in `tracked`, for a pass over many of them (one search each would be their number squared).
-/// Valid while none is removed.
+/// A copy of the places, for a pass that changes what it reads. Valid while none is removed.
 pub fn tracked_by_id(d: gasho.daemon.Daemon) -> Map<str, u64> {
-    let out: Map<str, u64> = Map.new()
-    for i in 0..d.sessions.tracked.len() { let _ = out.put(d.sessions.tracked[i].session_id.clone(), i) }
-    out
+    d.sessions.tracked_at.clone()
+}
+
+/// Adds a session at the end.
+pub fn add_tracked(mut d: gasho.daemon.Daemon, move info: gasho.proto.SessionInfo) {
+    if !d.sessions.tracked_at.contains_str(info.session_id) {
+        let _ = d.sessions.tracked_at.put(info.session_id.clone(), d.sessions.tracked.len())
+    }
+    d.sessions.tracked.push(move info)
+}
+
+/// Notes the places anew, after sessions were removed.
+pub fn reindex_tracked(mut d: gasho.daemon.Daemon) {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..d.sessions.tracked.len() {
+        if !at.contains_str(d.sessions.tracked[i].session_id) { let _ = at.put(d.sessions.tracked[i].session_id.clone(), i) }
+    }
+    d.sessions.tracked_at = move at
 }
 
 /// Whether there is such a session, of Claude Code, Codex or an agent over ACP (plugin_session of daemon.rs).

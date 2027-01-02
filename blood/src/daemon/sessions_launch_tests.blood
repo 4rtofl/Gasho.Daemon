@@ -1693,8 +1693,8 @@ test "the clean up keeps the processes folders that the conversations it follows
         let open = lt_tmp_id(2u64)
         let send = "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-16T09:00:00.000Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"f1\",\"name\":\"SendUserFile\",\"input\":{\"files\":[\"$shown/scratchpad/a.png\"]}}]}}"
         lt_write("$projects/$open.jsonl", "${lt_env_line(read)}\n$send\n")
-        d.sessions.tracked.push(new_session(asleep, f.folder))
-        d.sessions.tracked.push(new_session(open, f.folder))
+        gasho.daemon.sessions.add_tracked(mut d, new_session(asleep, f.folder))
+        gasho.daemon.sessions.add_tracked(mut d, new_session(open, f.folder))
         follow(mut d, mut l, open, gasho.sessions.transcript.ClaudeState {})
         for _ in 0..600u64 {
             if !first_reading(d, open) { break }
@@ -1707,6 +1707,7 @@ test "the clean up keeps the processes folders that the conversations it follows
 
         // Once they are no longer followed, they go.
         d.sessions.tracked = []
+        gasho.daemon.sessions.reindex_tracked(mut d)
         lt_sweep(mut d, mut l, fake)
         for dir in [first.clone(), woken.clone(), shown.clone(), read.clone()] { assert !gasho.fsx.exists(dir) }
         lt_release(move fake)
@@ -2901,7 +2902,7 @@ test "a plugin is told a session gasho started is managed with the name it was g
             let info = new_session(pair.0, f.folder)
             info.name = .Some(pair.1.clone())
             info.git_branch = .Some("main".clone())
-            d.sessions.tracked.push(move info)
+            gasho.daemon.sessions.add_tracked(mut d, move info)
         }
         lt_add(mut d, "mine", "t", lt_own_pid(), f.folder, "given")
         // Before the first refresh too: a plugin's call does not wait for it.
@@ -3527,7 +3528,7 @@ pub fn lt_tracked_setup(mut d: gasho.daemon.Daemon, f: LtFix, status: str, move 
     lt_status(f, status)
     let info = new_session(LT_SID, f.folder)
     info.status = state
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
     d.sessions.refreshed = true
 }
 
@@ -3900,7 +3901,7 @@ priv fn lt_track(mut d: gasho.daemon.Daemon, id: str, folder: str, move state: g
     info.status = state
     info.waiting_for = waiting_for
     info.pid = pid
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
     d.sessions.refreshed = true
 }
 

@@ -219,7 +219,7 @@ pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std
     info.status = .Idle
     match tracked_index(d, session_id) {
         .Some(t) => d.sessions.tracked[t] = move info
-        .None => d.sessions.tracked.push(move info)
+        .None => gasho.daemon.sessions.add_tracked(mut d, move info)
     }
     if tracked_index(d, session_id) is .Some(t) {
         if !apply_folder(mut d, t) { d.sessions.folders_wanted.push(move cwd) }

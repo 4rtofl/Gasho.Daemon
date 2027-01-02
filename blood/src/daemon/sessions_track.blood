@@ -331,7 +331,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         if hibernated_row(mut d, rows[r]) { continue }
         if !tracked.contains(id) {
             let _ = tracked.put(id.clone(), d.sessions.tracked.len())
-            d.sessions.tracked.push(new_session(id, cwd))
+            gasho.daemon.sessions.add_tracked(mut d, new_session(id, cwd))
         }
         update_session(mut d, mut l, id, rows[r])
     }
@@ -349,6 +349,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         gone.push(id.clone())
         let _ = try d.sessions.tracked.remove(i)
     }
+    gasho.daemon.sessions.reindex_tracked(mut d)
     let named: Vec<str> = []
     for n in d.sessions.named_in_file.items_view() {
         if !(seen.contains(n) || asleep.contains(n) || kept.contains(n)) { named.push(n.clone()) }

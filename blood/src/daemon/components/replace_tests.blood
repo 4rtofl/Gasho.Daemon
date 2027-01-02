@@ -528,3 +528,15 @@ test "a retired part goes on with a call whose caller has given up" {
         }
     }
 }
+
+// A component may give any number of milliseconds: one too large does not overflow.
+test "a timer set as far ahead as a number goes does not overflow" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let r = rig(tmp.path(), vec_of("no component"))
+        defer r.close_all()
+        r.h.after(18446744073709551615u64, .Redraw { inst: 1u64 })
+        r.h.after(18446744073709551614u64, .Redraw { inst: 2u64 })
+    }
+}

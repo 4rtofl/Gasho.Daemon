@@ -41,7 +41,7 @@ test "a view closed while its session is looked for opens nothing" {
         let l = gasho.daemon.sessions.lt_loop()?
         defer gasho.daemon.sessions.lt_close(move l)
         let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
-        d.sessions.tracked.push(gasho.daemon.sessions.new_session("s", "/work"))
+        gasho.daemon.sessions.add_tracked(mut d, gasho.daemon.sessions.new_session("s", "/work"))
         browsers(mut d)
         d.screen.browsers[0].begin("v")
         br_message(mut d, mut l, "{\"type\":\"browser.close\",\"view\":\"v\"}")

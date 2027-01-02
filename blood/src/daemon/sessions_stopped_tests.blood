@@ -12,7 +12,7 @@ priv fn sp_session(mut d: gasho.daemon.Daemon, id: str, cwd: str) needs { std.sy
     au_home(d.cfg.state_dir)
     lt_mkdirs(cwd)
     lt_add(mut d, id, "t-$id", lt_own_pid(), cwd, "$id の題")
-    d.sessions.tracked.push(new_session(id, cwd))
+    gasho.daemon.sessions.add_tracked(mut d, new_session(id, cwd))
 }
 
 priv fn sp_claude(f: LtFix, status: str) needs { std.sys.Fs, gasho.c.C } {

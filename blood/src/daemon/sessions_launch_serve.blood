@@ -565,7 +565,10 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             let asleep = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].hibernated.is_some(), .None => false }
             d.sessions.managed.remove(id)
             if asleep {
-                if tracked_index(d, id) is .Some(t) { let _ = try d.sessions.tracked.remove(t) }
+                if tracked_index(d, id) is .Some(t) {
+                    let _ = try d.sessions.tracked.remove(t)
+                    gasho.daemon.sessions.reindex_tracked(mut d)
+                }
             }
             let _ = d.sessions.launch.settle_until.remove(id.clone())
             d.sessions.launch.probing.forget_late_picker(id)

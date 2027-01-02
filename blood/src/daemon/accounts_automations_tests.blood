@@ -527,7 +527,7 @@ test "a stopped sessions folder that is gone lets the stop pass with why" {
         let folder = "${f.dir}/work/issue-1"
         lt_mkdirs(folder)
         lt_add(mut d, "w1", "t-w1", lt_own_pid(), folder, "w1 の題")
-        d.sessions.tracked.push(new_session("w1", folder))
+        gasho.daemon.sessions.add_tracked(mut d, new_session("w1", folder))
         let _ = au_add_one(mut d, mut l, fake, "{\"name\":\"answer-question\",\"trigger\":{\"type\":\"session\",\"in\":\"${f.dir}/work\",\"state\":\"question\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\"}")
         std.sys.Fs.remove_tree(folder) catch { _ => {} }
         let asked = "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"w1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"どちら？\",\"header\":\"進め方\",\"options\":[{\"label\":\"A 案\"},{\"label\":\"B 案\"}],\"multiSelect\":false}]}}"

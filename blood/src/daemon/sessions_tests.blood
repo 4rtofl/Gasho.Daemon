@@ -171,7 +171,7 @@ priv fn user_line(uuid: str) -> str {
 }
 
 priv fn track(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
-    d.sessions.tracked.push(new_session(id, cwd))
+    gasho.daemon.sessions.add_tracked(mut d, new_session(id, cwd))
 }
 
 priv fn manage(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
@@ -1233,7 +1233,10 @@ test "gasho daemon sends what changed on a connection whose gasho server said it
         let from = mark(d)
         emit_sessions(mut d)
         assert lists(d, from) == "sessions.changed [\"a\",\"b\"] \"a\""
-        if tracked_index(d, "b") is .Some(i) { let _ = try d.sessions.tracked.remove(i) }
+        if tracked_index(d, "b") is .Some(i) {
+            let _ = try d.sessions.tracked.remove(i)
+            gasho.daemon.sessions.reindex_tracked(mut d)
+        }
         let from = mark(d)
         emit_sessions(mut d)
         assert lists(d, from) == "sessions.changed [\"a\"] "

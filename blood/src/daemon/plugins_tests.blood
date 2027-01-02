@@ -348,7 +348,7 @@ test "what a part says of a stopped session is passed with the Stop, cut, and no
 
             let p = probe(dir, true)
             let s = a_session()
-            p.d.sessions.tracked.push(move s)
+            gasho.daemon.sessions.add_tracked(mut p.d, move s)
             p.d.sessions.managed.add(gasho.managed.ManagedSession.new("s1", "z1", 1, "/w", "n"))
             plugins(mut p, mut l, entry("probe", V1, "{}"))
             give(mut p, mut l, "probe", V1, long)
@@ -793,6 +793,20 @@ test "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, an
             close_fd(mut l, busy.out.fd)
             close_fd(mut l, busy.err.fd)
             gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+        }
+    }
+}
+
+// 4rtofl/Gasho.Epic#2122: a session told to a daemon part says whether it can be run (SessionWire.run).
+test "a session told to a daemon part carries how it may be run" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-wire-")?
+        defer dir.close() catch { _ => {} }
+        let p = probe(dir.path(), true)
+        gasho.daemon.sessions.add_tracked(mut p.d, a_session())
+        match session_wire(mut p.d, "s1") {
+            .Some(w) => assert w.run.is_some()
+            .None => assert false
         }
     }
 }

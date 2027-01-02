@@ -51,7 +51,7 @@ priv fn busy_daemon(dir: str, status: gasho.proto.SessionStatus) -> gasho.daemon
     d.sessions.managed.add(gasho.managed.ManagedSession { session_id: SID.clone(), name: "fake".clone(), cwd: dir.clone(), terminal: "z".clone(), pid: 1i64 })
     let info = new_session(SID, dir)
     info.status = status
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
     d
 }
 
