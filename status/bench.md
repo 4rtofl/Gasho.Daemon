@@ -82,24 +82,20 @@ node bench/build.ts --runs 3                               # bench/build.json �
 - 量：`run` は `load`・`idlecpu` が 3 回・ほかが 5 回、`afterSecs` 60、`idleSecs` 120。`build` は 3 回。突き合わせは 5 つ同時で 5 周。fuzz は 30 分。soak は 2 時間で 20 秒ごと
 - `build`：1 行の変更は順に重ねて測り、最後に戻す。release の 1 行は中心だけ。接着層は release を 1 周に 1 度、開発用を 1 度作り、ほかは写す。`wasm-shim` だけの項目は外した
 - 表：soak の傾きは最初の 20 分を除き、95 % の幅を付ける。測った量を「測った量」の節に出す。`run` と `build` のあとにも表を作り直す
-- 見積もり：約 11.5 時間（段ごとは `bench/README.md`）。目標の 10 時間を少し超える
+- 見積もり：約 11.8 時間（`run` 2.4、`build` 5.5、`conformance` 1.2、`faults` 0.1、`fuzz` 0.5、`soak` 2。根拠は `bench/README.md`）。目標の 10 時間を少し超える
 
 ### 確かめたこと
 
 - `build.ts` の新しい流れ（接着層の写し、写しが作り直されないことの検査、変更の重ねがけと戻し、接着層の表）：作り物の命令の表で 2 回流して意図どおり
 - 古い小さい量の結果から、新しい表（傾きの幅、測った量、接着層）が出る
-- 本番用の results（`~/repos/Gasho.Daemon-worktrees/bench-results/`）に rust-s・rust-3（b67e8f3f）を作った
+- 本番用の results（`~/repos/Gasho.Daemon-worktrees/bench-results/`）に rust-s・rust-3（b67e8f3f）と zig-safe・zig-fast（1c70c11f）を作った。大きさの表が 4 つ分出る
+- 小さい量の通し：`run`（startup・load・idlecpu）・`faults`・`fuzz`・`soak`・`report` を 5 つの実装で流し、失敗した段なし（Blood は、いまある版のフォルダーを `--bin` で渡した）
+- 本物のコンパイラの `build`：rust-s・zig-safe・zig-fast が 1 回（93.5 分）、blood（3d2203eb）が 2 回（38.7 分）で失敗なし。zig-fast に写した接着層と、blood の 2 回目に写した開発用の接着層は、作り直されなかった
+- この `build` は 6 GB の上限で流した。開発用の初回（rust-s・zig-safe）の `memory.peak` は上限の 6144 MB に届いた（ページキャッシュを含む）。本番の既定は 8 GB
 
 ### まだしていないこと
 
-- **zig-safe・zig-fast（1c70c11f）の `prepare`**：利用者の Minecraft のためにメモリーを空けるので、zig-safe の途中で止めた。親のセッションの「再開してよい」のあとに、heavy.sh を通して流す
-- **5 つ同時の突き合わせの確かめ**（Rust の 1 回目の不一致が 2 つ同時より増えないか）。増えるなら `--conf-parallel 3` に下げて見積もりを書き直す
-- 小さい量の通し（`run`・`faults`・`fuzz`・`soak`・`report`）と、本物のコンパイラでの `build`（cargo の接着層の写しが作り直されないこと）
-
-再開の手順：
-
-```sh
-H=$HOME/repos/Gasho.Daemon-worktrees/heavy.sh
-$H sh bench/all.sh --results $HOME/repos/Gasho.Daemon-worktrees/bench-results --only prepare --impls rust-s,rust-3,zig-safe,zig-fast --zig 1c70c11f --wait-max 0
-```
-
+- **5 つ同時の突き合わせの確かめ**（Rust の 1 回目の不一致が 2 つ同時より増えないか）。Blood の最後のコミットが決まってから、本番の直前に 1 周だけ流す（手順は `bench/README.md`）。増えるなら `--conf-parallel 3` に下げる
+- `run` を本番の量で通すこと
+- 本番用の results に blood を作ること（親のセッションが、最後のコミットで `prepare` を流す）
+- 本番の計測。親のセッションから伝えられるまで始めない
