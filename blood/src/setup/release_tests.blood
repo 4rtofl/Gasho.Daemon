@@ -225,3 +225,13 @@ test "the real releases are downloaded through their redirects" {
         std.sys.Stdio.eprintln("latest: ${latest_of(base)}")
     }
 }
+
+// release.rs: what could not be reached is told in the words of the Rust version's ureq.
+test "a release that cannot be reached says why as the Rust version does" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let base = "http://127.0.0.1:1"
+        assert latest_of(base) == "error $base/latest.json を読めませんでした：io: Connection refused (os error 111)"
+        let asset = Asset { file: "a.tar.gz".clone(), sha256: "0".repeat(64), size: 1u64 }
+        assert download_of("$base/a.tar.gz", asset, "/dev/null/a") == "$base/a.tar.gz を取れませんでした：io: Connection refused (os error 111)"
+    }
+}

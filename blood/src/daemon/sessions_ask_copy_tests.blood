@@ -72,7 +72,7 @@ priv fn ac_daemon(x: AcFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.C
     d.cfg.claude_bin = "${x.dir}/bin/claude"
     d.cfg.codex_bin = "${x.dir}/bin/codex"
     d.cfg.agy_bin = "${x.dir}/bin/agy"
-    d.sessions.tracked.push(new_session("s1", "/work/app"))
+    gasho.daemon.sessions.add_tracked(mut d, new_session("s1", "/work/app"))
     d
 }
 
@@ -627,7 +627,7 @@ test "claude code says why it gave no answer and leaves nothing" {
             ac_nothing_left(x)
         }
         // No transcript: nothing runs.
-        d.sessions.tracked.push(new_session("s9", "/work/app"))
+        gasho.daemon.sessions.add_tracked(mut d, new_session("s9", "/work/app"))
         let before = ac_ran(x, "claude", "-p").len()
         match prepare_ask_copy(mut d, "s9", "x", AskCopyOptions {}, "/nonexistent/stop") {
             .Ready(j) => assert ac_run(move j) == "say このセッションの会話の記録が見つかりません。"
@@ -721,7 +721,7 @@ test "a copy runs with the api connection of its session" {
         let id = sa_api_at(mut first)
         let d = sl_loaded(x.f)
         d.cfg.claude_bin = "${x.dir}/bin/claude"
-        d.sessions.tracked.push(new_session("s1", "/work/app"))
+        gasho.daemon.sessions.add_tracked(mut d, new_session("s1", "/work/app"))
         lt_add(mut d, "s1", "t", 1i64, "/work/app", "s1")
         d.sessions.managed.list[0].account = .Some(id.clone())
         assert ac_ask(mut d, .Claude, "s1", "") == "ok $AC_ANSWER"

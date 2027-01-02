@@ -173,7 +173,7 @@ pub fn has_mythos(models: Vec<gasho.proto.CatalogModel>) -> bool {
 pub fn make_folder(dir: str) needs { std.sys.Fs } fails { gasho.terminals.Failed } {
     match try { make_private(dir)? } {
         .Ok(_) => {}
-        .Err(e) => { fail gasho.terminals.Failed { message: "cannot make $dir $e" } }
+        .Err(e) => { fail gasho.terminals.Failed { message: "cannot make $dir ${gasho.fsx.rust_error(e.kind)}" } }
     }
 }
 

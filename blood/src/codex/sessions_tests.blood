@@ -4156,3 +4156,29 @@ test "the app-server is started in a scope of its own, which is kept with its so
         t.close()
     }
 }
+
+// The Blood version's own: a thread joins the sessions' threads as the last holder gives them up. One asked for after
+// shutdown (by a thread that was not waited for) must not be kept, or it joins itself (deadlock in <std.rt>).
+test "work asked for after the sessions ended does not join itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let late: Vec<Sessions> = Vec.new()
+        late.push(t.s.share())
+        let hold = t.s.saving.share()
+        t.close()
+        hold.with_mutex { mut n =>
+            // The work waits for `hold`, so the other holder has given up before it ends.
+            late[0].spawn_work(gasho.codex.sessions.Work.Save)
+            match late.try_pop() {
+                .Some(s) => s.release()
+                .None => {}
+            }
+        }
+        match late.into_empty() {
+            .Ok(_) => {}
+            .Err(rest) => rest.drain_with({ move s => s.release() })
+        }
+        hold.release_mutex()
+        std.sys.Clock.sleep(std.time.millis(500i64))
+    }
+}

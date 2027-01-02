@@ -152,6 +152,7 @@ pub fn Rig.turn(mut r: Rig) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs,
                     r.gh(req, write, ask)
                 }
             }
+            .Files { req, home, func, path } => r.h.files_read(req, files_answer(home, func, path))
             .Attachment { req, url } => {
                 if r.image is .Some(data) {
                     r.h.attached(req, gasho.plugins.AttAnswer.Image(gasho.plugins.AttImage { media_type: "image/png".clone(), data: data.clone() }))

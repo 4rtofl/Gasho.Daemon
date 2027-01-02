@@ -53,7 +53,7 @@ priv fn runs_daemon(dir: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys
     let cfg = runs_config(dir, true)
     let d = gasho.daemon.new(move cfg)
     gasho.fsx.make_dirs("$dir/data/probe", 448u32) catch { _ => { assert false } }
-    d.sessions.tracked.push(gasho.proto.SessionInfo { cwd: "/w".clone(), pr_links: Vec.new(), rc_mode: .None, session_id: "s1".clone(), status: .Idle })
+    gasho.daemon.sessions.add_tracked(mut d, gasho.proto.SessionInfo { cwd: "/w".clone(), pr_links: Vec.new(), rc_mode: .None, session_id: "s1".clone(), status: .Idle })
     let none = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }
     let out = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }
     let err = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }

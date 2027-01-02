@@ -196,10 +196,14 @@ struct ListJob {
     /// The folders of the sessions tracked, and what need not be read again of them and of others.
     folders: Vec<str>
     fresh: FreshFolders
+    /// To find the sessions started from Gasho that went on under a new id while gasho-daemon did not see it.
+    claude_dir: str
+    managed: Vec<ManagedAt>
+    tracked: Set<str>
 }
 
 priv fn list_work(move job: ListJob) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
-    let ListJob { post, claude_bin, env, folders, fresh } = move job
+    let ListJob { post, claude_bin, env, folders, fresh, claude_dir, managed, tracked } = move job
     let rows: Vec<gasho.sessions.sessions.AgentRow> = []
     let error: Option<str> = .None
     provide { std.mem.Arena } {
@@ -213,12 +217,14 @@ priv fn list_work(move job: ListJob) needs { std.sys.Process, std.sys.Clock, std
         if r.cwd is .Some(c) { folders.push(c.clone()) }
     }
     let found = find_folders(wants_of(fresh, folders))
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error, folders: move found }), { move e => gasho.daemon.drop_event(move e) })
+    // launch.rs read_left_behind, which awaits tokio::fs: read here, and taken by follow_new_ids.
+    let left = read_left(claude_dir, managed, tracked, rows)
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error, folders: move found, left: move left }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
 priv fn list_lost(move job: ListJob) {
-    let ListJob { post, claude_bin: _, env: _, folders: _, fresh: _ } = move job
+    let ListJob { post, claude_bin: _, env: _, folders: _, fresh: _, claude_dir: _, managed: _, tracked: _ } = move job
     gasho.rt.done(move post)
 }
 
@@ -242,7 +248,9 @@ pub fn start_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         if d.sessions.managed.find(id) is .Some(k) { folders.push(d.sessions.managed.list[k].cwd.clone()) }
     }
     let fresh = fresh_folders(d)
-    let job = ListJob { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), env: move env, folders: move folders, fresh: move fresh }
+    let tracked: Set<str> = std.Set.new()
+    for t in 0..d.sessions.tracked.len() { tracked.insert(d.sessions.tracked[t].session_id.clone()) }
+    let job = ListJob { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), env: move env, folders: move folders, fresh: move fresh, claude_dir: d.cfg.claude_dir.clone(), managed: managed_at(d), tracked: move tracked }
     if !gasho.rt.spawn(mut l, move job, list_work, list_lost) {
         refreshed_with(mut d, mut l, Vec.new(), .Some("the list of the sessions could not be started".clone()))
     }
@@ -323,7 +331,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         if hibernated_row(mut d, rows[r]) { continue }
         if !tracked.contains(id) {
             let _ = tracked.put(id.clone(), d.sessions.tracked.len())
-            d.sessions.tracked.push(new_session(id, cwd))
+            gasho.daemon.sessions.add_tracked(mut d, new_session(id, cwd))
         }
         update_session(mut d, mut l, id, rows[r])
     }
@@ -341,6 +349,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         gone.push(id.clone())
         let _ = try d.sessions.tracked.remove(i)
     }
+    gasho.daemon.sessions.reindex_tracked(mut d)
     let named: Vec<str> = []
     for n in d.sessions.named_in_file.items_view() {
         if !(seen.contains(n) || asleep.contains(n) || kept.contains(n)) { named.push(n.clone()) }

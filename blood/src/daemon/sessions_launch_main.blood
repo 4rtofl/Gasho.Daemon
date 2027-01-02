@@ -72,27 +72,87 @@ pub fn claude_tmp_needed(mut d: gasho.daemon.Daemon, id: str) -> bool needs { st
 
 // ---- what a refresh does for them ----------------------------------------------------------------------------------
 
+/// A session started from Gasho whose Claude Code runs, as following it under a new id needs it.
+pub struct ManagedAt {
+    pub session_id: str
+    pub name: str
+    pub pid: i64
+    pub launched_at: i64
+}
+
+struct Moved {
+    from: str
+    to: str
+    name: str
+}
+
+pub fn managed_at(d: gasho.daemon.Daemon) -> Vec<ManagedAt> {
+    let out: Vec<ManagedAt> = []
+    for m in d.sessions.managed.list {
+        // A hibernated session's PID is that of a Claude Code that has ended: another process may have it by now.
+        if m.hibernated.is_some() { continue }
+        out.push(ManagedAt { session_id: m.session_id.clone(), name: m.name.clone(), pid: m.pid, launched_at: m.launched_at })
+    }
+    out
+}
+
+/// Those of `managed` that `claude agents` lists under another id.
+priv fn moved_ids(managed: [ManagedAt], rows: Vec<gasho.sessions.sessions.AgentRow>) -> Vec<Moved> {
+    let out: Vec<Moved> = []
+    for m in managed {
+        for r in 0..rows.len() {
+            if rows[r].pid != .Some(m.pid) { continue }
+            let id = match rows[r].session_id { .Some(s) => s.clone(), .None => { continue } }
+            if id.is_empty() { continue }
+            let later = match rows[r].started_at { .Some(s) => s > m.launched_at, .None => false }
+            if id != m.session_id && !later { out.push(Moved { from: m.session_id.clone(), to: id, name: m.name.clone() }) }
+            break
+        }
+    }
+    out
+}
+
+/// What the earlier conversation of a session says (None: it has no transcript, or one that cannot be read).
+pub struct LeftBehind {
+    pub from: str
+    pub found: Option<str>
+    pub effort: Option<gasho.proto.EffortLevel>
+    pub scheduled_at: Option<i64>
+}
+
+priv fn read_one_left(claude_dir: str, from: str) -> LeftBehind needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let found = match gasho.sessions.transcript.find_transcript(claude_dir, from) {
+        .Some(f) => move f
+        .None => { return LeftBehind { from: from.clone(), found: .None, effort: .None, scheduled_at: .None } }
+    }
+    if !gasho.fsx.exists(found) { return LeftBehind { from: from.clone(), found: .Some(move found), effort: .None, scheduled_at: .None } }
+    let meta = meta_of(found)
+    LeftBehind { from: from.clone(), found: .None, effort: meta.effort, scheduled_at: meta.scheduled_at }
+}
+
+/// Reads the earlier conversations of the sessions that went on under a new id and are not tracked. On a thread: a long
+/// transcript takes seconds.
+pub fn read_left(claude_dir: str, managed: Vec<ManagedAt>, tracked: Set<str>, rows: Vec<gasho.sessions.sessions.AgentRow>) -> Vec<LeftBehind> needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let out: Vec<LeftBehind> = []
+    let moved = moved_ids(managed.view_of(), rows)
+    for m in moved {
+        if !tracked.contains(m.from) { out.push(read_one_left(claude_dir, m.from)) }
+    }
+    out
+}
+
 /// Sessions started from Gasho whose Claude Code `claude agents` lists under another id: /clear (or /resume) made it go
 /// on in the same process with another conversation. The session stays Gasho's under the new id.
 pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
     let from: Vec<str> = []
     let to: Vec<str> = []
     let names: Vec<str> = []
-    for m in d.sessions.managed.list {
-        // A hibernated session's PID is that of a Claude Code that has ended: another process may have it by now.
-        if m.hibernated.is_some() { continue }
-        for r in 0..rows.len() {
-            if rows[r].pid != .Some(m.pid) { continue }
-            let id = match rows[r].session_id { .Some(s) => s.clone(), .None => { continue } }
-            if id.is_empty() { continue }
-            let later = match rows[r].started_at { .Some(s) => s > m.launched_at, .None => false }
-            if id != m.session_id && !later {
-                from.push(m.session_id.clone())
-                to.push(id)
-                names.push(m.name.clone())
-            }
-            break
-        }
+    let managed = managed_at(d)
+    let moved = moved_ids(managed.view_of(), rows)
+    for m in moved {
+        from.push(m.from.clone())
+        to.push(m.to.clone())
+        names.push(m.name.clone())
     }
     let changed = false
     for i in 0..from.len() {
@@ -117,13 +177,20 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
 
 /// launch.rs read_left_behind (readLeftBehind): what the earlier conversation of a session says.
 pub fn read_left_behind(mut d: gasho.daemon.Daemon, from: str, name: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
-    let found = match gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, from) { .Some(f) => move f, .None => { return } }
-    if !gasho.fsx.exists(found) {
+    // Read with the list (read_left). Here only when the sessions changed while it was read.
+    let read: Option<u64> = .None
+    for k in 0..d.sessions.left_behind.len() {
+        if d.sessions.left_behind[k].from == from { read = .Some(k) }
+    }
+    let left = match read {
+        .Some(k) => LeftBehind { from: from.clone(), found: d.sessions.left_behind[k].found.clone(), effort: d.sessions.left_behind[k].effort, scheduled_at: d.sessions.left_behind[k].scheduled_at }
+        .None => read_one_left(d.cfg.claude_dir, from)
+    }
+    if left.found is .Some(found) {
         d.hub.notes.push("$name: cannot read $found")
         return
     }
-    let meta = meta_of(found)
-    remember(mut d, from, meta.effort, meta.scheduled_at)
+    remember(mut d, from, left.effort, left.scheduled_at)
 }
 
 /// launch.rs default_model: the model a new session of `agent` starts with when none is chosen, when the person set one

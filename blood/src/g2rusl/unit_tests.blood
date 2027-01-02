@@ -235,3 +235,10 @@ test "every group has parts" {
         }
     }
 }
+
+// diagnostic.rs near: the names are compared in the lower case of Unicode, not of a few alphabets.
+test "a wrong name finds the one meant in any alphabet's lower case" {
+    provide { std.mem.Arena } {
+        assert near("ԱԲԳ", ["աբգ".clone()]) == .Some("աբգ".clone())
+    }
+}

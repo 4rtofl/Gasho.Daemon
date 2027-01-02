@@ -11,7 +11,7 @@ const SR_KEY: str = "sk-gasho-test-key-not-real"
 
 priv fn sr_daemon(f: LtFix, account: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let d = sl_loaded(f)
-    d.sessions.tracked.push(new_session("s1", "/w"))
+    gasho.daemon.sessions.add_tracked(mut d, new_session("s1", "/w"))
     lt_add(mut d, "s1", "t", 1i64, "/w", "s1")
     d.sessions.managed.list[0].account = .Some(account.clone())
     d

@@ -466,3 +466,52 @@ test "the relay passes a hook and its answer with the secret" {
         gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }
+
+// hooks.rs: a port another program has is told in the system's words (doctor shows them).
+test "a hook port that is taken is told in the system's words" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-taken-")?
+        defer dir.close() catch { _ => {} }
+        let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(taken) catch { _ => { 0u16 } }
+        defer std.sys.Net.close_quiet(move taken)
+        let d = held_daemon(dir.path())
+        d.cfg.hook_port = port
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                assert h.port_error == .Some("Address already in use (os error 98)".clone())
+                close_listeners(mut l, move h, Vec.new())
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// hooks.rs answers through hyper, which puts the date on every response.
+test "a hook's answer is dated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                if post(path, "/hooks", hook_body("Stop")) is .Some(stop) {
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    let answer = answer_of(stop)
+                    assert answer.contains("\r\ndate: ") && answer.contains(" GMT\r\n")
+                    std.sys.Net.close_quiet(move stop)
+                } else {
+                    assert false
+                }
+                close_listeners(mut l, move h, move none)
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}

@@ -748,6 +748,8 @@ pub struct ManagedSessions {
     pub file: str
     /// The sessions, in the order they were added.
     pub list: Vec<ManagedSession> = []
+    /// Where each id is in `list` (the IndexMap of the Rust version).
+    at: Map<str, u64> = Map.new()
     pub queues: Map<str, Vec<QueuedInput>> = Map.new()
     /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
     pub typing: Map<str, QueuedInput> = Map.new()
@@ -761,10 +763,23 @@ pub fn ManagedSessions.new(file: str) -> ManagedSessions {
 
 /// The place in `list` of the session `session_id`.
 pub fn ManagedSessions.index_of(m: ManagedSessions, session_id: str) -> Option<u64> {
-    for i in 0..m.list.len() {
-        if m.list[i].session_id == session_id { return .Some(i) }
+    // Checked against the list: a place noted earlier is not one once the list was cut.
+    match m.at.get_cloned(session_id.clone()) {
+        .Some(i) => if i < m.list.len() && m.list[i].session_id == session_id { .Some(i) } else { .None }
+        .None => .None
     }
-    .None
+}
+
+/// Notes the places anew, after one was removed.
+priv fn reindex(mut m: ManagedSessions) {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..m.list.len() { let _ = at.put(m.list[i].session_id.clone(), i) }
+    m.at = move at
+}
+
+priv fn append(mut m: ManagedSessions, move s: ManagedSession) {
+    let _ = m.at.put(s.session_id.clone(), m.list.len())
+    m.list.push(move s)
 }
 
 pub fn ManagedSessions.has(m: ManagedSessions, session_id: str) -> bool {
@@ -797,7 +812,7 @@ pub fn ManagedSessions.find(m: ManagedSessions, session_id: str) -> Option<u64> 
 priv fn put_session(mut m: ManagedSessions, move s: ManagedSession) {
     match m.index_of(s.session_id) {
         .Some(i) => m.list[i] = move s
-        .None => m.list.push(move s)
+        .None => append(mut m, move s)
     }
 }
 
@@ -1001,6 +1016,7 @@ pub fn ManagedSessions.drop_where(mut m: ManagedSessions, session_id: str, match
 pub fn ManagedSessions.remove(mut m: ManagedSessions, session_id: str) {
     if m.index_of(session_id) is .Some(i) {
         let _ = try m.list.remove(i)
+        reindex(mut m)
     }
     let _ = m.queues.remove(session_id.clone())
     let _ = m.typing.remove(session_id.clone())
@@ -1013,13 +1029,14 @@ pub fn ManagedSessions.rekey(mut m: ManagedSessions, from: str, to: str) -> bool
     let at = match m.index_of(from) { .Some(i) => i, .None => { return false } }
     let s = m.list[at].clone()
     let _ = try m.list.remove(at)
+    reindex(mut m)
     // Back to an earlier conversation (/resume): that id is the session's again, not an earlier one.
     let prev: Vec<str> = []
     if s.previous_ids is .Some(p) { prev = without(p, to) }
     prev.push(from.clone())
     s.previous_ids = .Some(latest(prev))
     s.session_id = to.clone()
-    m.list.push(move s)
+    append(mut m, move s)
     claim(mut m, to)
     if m.queues.remove(from.clone()) is .Some(q) { let _ = m.queues.put(to.clone(), q.clone()) }
     if m.typing.remove(from.clone()) is .Some(t) { let _ = m.typing.put(to.clone(), t.clone()) }

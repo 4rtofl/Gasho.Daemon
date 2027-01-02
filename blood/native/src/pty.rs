@@ -302,6 +302,13 @@ pub unsafe extern "C" fn gn_spawn_cdp(p: *const u8, n: usize, wire: i32, stderr:
 /// the signal. `hang`: waits for it.
 #[unsafe(no_mangle)]
 pub extern "C" fn gn_waitpid(pid: i32, hang: u8) -> i64 {
+    let ended = gn_waitpid_core(pid, hang);
+    if ended >= 1 << 16 { ended & !128 } else { ended }
+}
+
+/// `gn_waitpid`, with 128 added to a signal that dumped core, as the wait status marks it.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_waitpid_core(pid: i32, hang: u8) -> i64 {
     let mut status = 0;
     loop {
         // SAFETY: status is a valid place.
@@ -317,7 +324,8 @@ pub extern "C" fn gn_waitpid(pid: i32, hang: u8) -> i64 {
         }
     }
     if libc::WIFSIGNALED(status) {
-        (1 << 16) | i64::from(libc::WTERMSIG(status))
+        let core = if libc::WCOREDUMP(status) { 128 } else { 0 };
+        (1 << 16) | core | i64::from(libc::WTERMSIG(status))
     } else {
         i64::from(libc::WEXITSTATUS(status))
     }
@@ -719,6 +727,14 @@ pub extern "C" fn gn_unlock(_h: u64) {
 pub extern "C" fn gn_counter_new(value: u64) -> u64 {
     static KEPT: Kept<std::sync::atomic::AtomicU64> = std::sync::Mutex::new(Vec::new());
     keep(&KEPT, std::sync::atomic::AtomicU64::new(value)) as u64
+}
+
+/// The counter a test keeps its paused clock in (ns, from 1 s): one per `slot`, so that two tests do not share one. A
+/// Blood layer with state cannot be reached by the daemon's threads, so the state is here. For gn_counter_get and set.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_paused_clock(slot: u64) -> u64 {
+    static CLOCKS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(1_000_000_000) }; 4];
+    &CLOCKS[(slot % 4) as usize] as *const std::sync::atomic::AtomicU64 as u64
 }
 
 /// # Safety

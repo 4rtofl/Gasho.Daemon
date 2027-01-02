@@ -34,7 +34,7 @@ test "a daemon.js of SDK 1.32 answers over fd 3" {
             let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
             let p = probe(dir, true)
             let s = a_session()
-            p.d.sessions.tracked.push(move s)
+            gasho.daemon.sessions.add_tracked(mut p.d, move s)
             let code = sdk_with("\t\twait: (_params, ctx) => new Promise((resolve) => {\n", "\t\twait: async (_params, ctx) => {\n\t\t\tconst pid = path.join(dataDir$$1, \"pid\");\n\t\t\ttry {\n\t\t\t\tawait ctx.exec(\"/bin/sh\", [\"-c\", `sleep 60 & echo $$! > \"$${pid}\"; wait`], { timeoutMs: 120000 });\n\t\t\t} catch (e) {\n\t\t\t\tfs.writeFileSync(path.join(dataDir$$1, \"failed\"), JSON.stringify({ killed: e.killed, message: e.message }));\n\t\t\t}\n\t\t},\n\t\twaitForAbort: (_params, ctx) => new Promise((resolve) => {\n")
             plugins(mut p, mut l, entry("probe", V1, "{}"))
             give(mut p, mut l, "probe", V1, code)

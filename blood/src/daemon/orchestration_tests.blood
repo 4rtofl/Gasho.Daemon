@@ -216,7 +216,7 @@ priv fn dt_tracked(mut d: gasho.daemon.Daemon, id: str, status: gasho.proto.Sess
             return
         }
     }
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
 }
 
 /// The subtask `id` of the session OT_SID, on Claude Code, is in this status.

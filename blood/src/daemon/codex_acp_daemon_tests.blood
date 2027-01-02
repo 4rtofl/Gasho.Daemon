@@ -688,8 +688,13 @@ test "codex-acp daemon: the usage comes from quota/status and is shown again on 
         let began = std.sys.Clock.now()
         while !xd_percent(mut x, id).starts_with("55") && std.sys.Clock.now() - began < 15000000000u64 { xd_pump(mut x, 10u64) }
         assert xd_percent(mut x, id).starts_with("55")
+        // While a process of codex-acp runs for the account, usage.get asks it and starts no other.
+        let started = xd_count(x, "initialize")
+        let asked = xd_count(x, "quota/status")
         let u = xd_usage(mut x)
         assert lt_at(u, "codex.primary.percent").starts_with("55")
+        assert xd_count(x, "quota/status") > asked
+        assert xd_count(x, "initialize") == started
         xd_close(move x)
     }
 }

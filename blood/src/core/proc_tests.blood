@@ -34,3 +34,16 @@ test "the environment is listed, and a changed one reaches the child" {
         assert ran.stdout == "1"
     }
 }
+
+// util.rs run: "{cmd}: {e}" with the system's words for what kept the command from starting.
+test "a command that cannot be started says the system's words" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let said = ""
+        try {
+            let _ = run("/dev/null/x", [], Run {})?
+        } catch {
+            RunError { message, .. } => { said = message.clone() }
+        }
+        assert said == "/dev/null/x: Not a directory (os error 20)"
+    }
+}

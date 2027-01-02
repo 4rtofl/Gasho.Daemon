@@ -85,6 +85,7 @@ pub fn serve(cache_dir: str, fd: i32) -> u8 needs { std.sys.Stdio, std.sys.Fs, s
     let chunk = Vec.filled<u8>(65536, 0u8)
     let writable = true
     let stop_at: Option<u64> = .None
+    let flushing = false
     loop {
         h.events()
         h.fire()
@@ -146,6 +147,12 @@ pub fn serve(cache_dir: str, fd: i32) -> u8 needs { std.sys.Stdio, std.sys.Fs, s
         if stop && stop_at is .None {
             h.stop_all()
             stop_at = .Some(std.sys.Clock.now() + (STOP_ALL_MS + FLUSH_MS) * 1000000)
+        }
+        // With every part stopped, what is still to be written has FLUSH_MS: not what the parts had too.
+        if stop_at is .Some(at) && !flushing && h.stopped() {
+            let soon = std.sys.Clock.now() + FLUSH_MS * 1000000
+            if soon < at { stop_at = .Some(soon) }
+            flushing = true
         }
     }
     0u8

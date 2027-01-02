@@ -29,7 +29,7 @@ pub fn control_listener(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.con
                         served.push(gasho.listen.serve(mut l, move fd))
                         return served
                     }
-                    .Err(_) => why = "cannot listen on $file",
+                    .Err(e) => why = gasho.fsx.rust_error(e.kind),
                 }
             }
         }

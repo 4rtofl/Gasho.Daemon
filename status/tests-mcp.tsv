@@ -1,12 +1,12 @@
-visuals::tests::visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures	ported	blood/src/visuals/check_tests.blood "visual check gives what the prototype gives for each of its fixtures"
-visuals::tests::visual_check_takes_the_block_with_its_fence_too	ported	blood/src/visuals/check_tests.blood "visual check takes the block with its fence too"
-visuals::tests::visual_check_says_why_json_cannot_be_read	ported	blood/src/visuals/check_tests.blood "visual check says why json cannot be read"
-visuals::tests::visual_check_refuses_components_that_are_not_there_or_not_for_replies	ported	blood/src/visuals/check_tests.blood "visual check refuses components that are not there or not for replies"
-visuals::tests::visual_check_finds_each_error_of_the_shape	ported	blood/src/visuals/check_tests.blood "visual check finds each error of the shape"
-visuals::tests::visual_check_warns_of_each_use_that_is_not_advised	ported	blood/src/visuals/check_tests.blood "visual check warns of each use that is not advised"
+visuals::tests::visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures	ported	blood/src/visuals/check_tests.blood "visual_check gives what the prototype gives for each of its fixtures"
+visuals::tests::visual_check_takes_the_block_with_its_fence_too	ported	blood/src/visuals/check_tests.blood "visual_check takes the block with its fence too"
+visuals::tests::visual_check_says_why_json_cannot_be_read	ported	blood/src/visuals/check_tests.blood "visual_check says why json cannot be read"
+visuals::tests::visual_check_refuses_components_that_are_not_there_or_not_for_replies	ported	blood/src/visuals/check_tests.blood "visual_check refuses components that are not there or not for replies"
+visuals::tests::visual_check_finds_each_error_of_the_shape	ported	blood/src/visuals/check_tests.blood "visual_check finds each error of the shape"
+visuals::tests::visual_check_warns_of_each_use_that_is_not_advised	ported	blood/src/visuals/check_tests.blood "visual_check warns of each use that is not advised"
 visuals::tests::the_tidied_block_is_written_as_javascript_writes_it	ported	blood/src/visuals/check_tests.blood "the tidied block is written as javascript writes it"
-visuals::tests::visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules	ported	blood/src/visuals/check_tests.blood "visual guide gives a component or every one with the shape and the rules"
-visuals::tests::visual_guide_tells_of_data_table_only_with_the_tables	ported	blood/src/visuals/check_tests.blood "visual guide tells of data table only with the tables"
+visuals::tests::visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules	ported	blood/src/visuals/check_tests.blood "visual_guide gives a component or every one with the shape and the rules"
+visuals::tests::visual_guide_tells_of_data_table_only_with_the_tables	ported	blood/src/visuals/check_tests.blood "visual_guide tells of data-table only with the tables"
 mcp::tests::it_says_its_tools_and_answers_in_the_version_of_mcp_the_client_asks_for	ported	blood/src/mcp/mcp_tests.blood
 mcp::tests::visual_check_answers_the_errors_and_warnings_with_their_places_and_the_block_to_place	ported	blood/src/mcp/mcp_tests.blood
 mcp::tests::visual_guide_answers_with_the_catalog_or_one_component	ported	blood/src/mcp/mcp_tests.blood

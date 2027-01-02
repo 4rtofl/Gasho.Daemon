@@ -215,6 +215,19 @@ test "what is no answer and too large is dropped, and the log says its type and 
     assert h.notes[0].contains("(hook)") && h.notes[0].contains("too large") && !h.notes[0].contains("secret-456")
 }
 
+// The same for a hook kept until the connection: dropped at the flush, and what follows it goes.
+test "a hook kept for the connection and too large is dropped at the flush" {
+    let h = new()
+    h.send(hook_of("secret-456${big(17000000)}"))
+    h.send(hook_of("small"))
+    ready(mut h)
+    h.flush_queued()
+    assert h.outbox.len() == 1
+    assert h.pending() == h.outbox[0].len()
+    assert h.notes.len() == 1
+    assert h.notes[0].contains("(hook)") && h.notes[0].contains("too large") && !h.notes[0].contains("secret-456")
+}
+
 // Rust: an_answer_too_large_for_the_gasho_server_goes_as_an_error_and_the_connection_stays (the errors; the connection
 // is not exercised)
 test "an answer too large goes as an error" {

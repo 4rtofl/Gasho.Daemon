@@ -613,6 +613,9 @@ pub struct Held {
 
 pub linear struct Tasks {
     running: Vec<std.sys.Thread<()>>
+    /// Set by `shutdown` once it has joined them all: a thread that holds the sessions kept after that would be joined
+    /// by whoever gives them up last, which may be itself (deadlock in <std.rt>).
+    closed: bool
 }
 
 /// A handle of the sessions; `share` gives another, `release` gives one up.
@@ -637,7 +640,7 @@ pub fn Sessions.new(move host: Host, move out: std.sync.Sink<Happened>) -> Sessi
     }
     let links: Vec<Link> = Vec.new()
     let running: Vec<std.sys.Thread<()>> = Vec.new()
-    Sessions { inner: std.sync.Shared.new_mutex(move inner), host: std.sync.Shared.new_mutex(move host), out: move out, links: std.sync.Shared.new_mutex(move links), tasks: std.sync.Shared.new_mutex(Tasks { running: running }), saving: std.sync.Shared.new_mutex(0u64), stop: gasho.c.C.counter_new(0) }
+    Sessions { inner: std.sync.Shared.new_mutex(move inner), host: std.sync.Shared.new_mutex(move host), out: move out, links: std.sync.Shared.new_mutex(move links), tasks: std.sync.Shared.new_mutex(Tasks { running: running, closed: false }), saving: std.sync.Shared.new_mutex(0u64), stop: gasho.c.C.counter_new(0) }
 }
 
 pub fn Sessions.share(s: Sessions) -> Sessions {
@@ -708,7 +711,7 @@ priv fn drop_links(move v: Vec<Link>) {
 }
 
 priv fn drop_tasks(move t: Tasks) needs { std.sys.Threads } {
-    let Tasks { running } = move t
+    let Tasks { running, closed: _ } = move t
     join_all(move running)
 }
 
@@ -812,38 +815,67 @@ priv linear struct Job {
 }
 
 pub fn Sessions.spawn_work(s: Sessions, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
-    let job = Job { s: s.share(), work: move work }
-    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_job) {
-        .Ok(t) => s.keep_thread(move t)
-        .Err(e) => {
-            let std.sys.Thread.SpawnError { arg, error: _ } = move e
-            drop_job(move arg)
-            gasho.util.log("codex: no thread")
+    let jobs: Vec<Job> = Vec.new()
+    jobs.push(Job { s: s.share(), work: move work })
+    let ended: Vec<std.sys.Thread<()>> = Vec.new()
+    // Spawned and kept under one lock: shutdown sees it, or it is not spawned.
+    s.tasks.with_mutex { mut tasks =>
+        reap(mut tasks.running, mut ended)
+        if !tasks.closed {
+            while jobs.try_pop() is .Some(job) {
+                match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_job) {
+                    .Ok(t) => tasks.running.push(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        jobs.push(move arg)
+                        gasho.util.log("codex: no thread")
+                        break
+                    }
+                }
+            }
+        }
+    }
+    join_all(move ended)
+    match jobs.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move job => drop_job(move job) })
+    }
+}
+
+/// Moves those that have ended out of `running`, to be joined: else each keeps its stack until the sessions end.
+priv fn reap(mut running: Vec<std.sys.Thread<()>>, mut ended: Vec<std.sys.Thread<()>>) {
+    let k: u64 = 0
+    while k < running.len() {
+        if running[k].is_finished() {
+            match try running.swap_remove(k) {
+                .Ok(done) => ended.push(move done)
+                .Err(_) => {}
+            }
+        } else {
+            k += 1
         }
     }
 }
 
-/// Keeps a thread to join, and joins those that have ended.
-pub fn Sessions.keep_thread(s: Sessions, move t: std.sys.Thread<()>) needs { std.sys.Threads } {
+/// Keeps a thread to join, and joins those that have ended. Once the sessions are shut down it is handed back: the
+/// caller ends what it waits on, and joins it.
+pub fn Sessions.keep_thread(s: Sessions, move t: std.sys.Thread<()>) -> Option<std.sys.Thread<()>> needs { std.sys.Threads } {
     let ended: Vec<std.sys.Thread<()>> = Vec.new()
     let incoming: Vec<std.sys.Thread<()>> = Vec.new()
     incoming.push(move t)
     s.tasks.with_mutex { mut tasks =>
-        let k: u64 = 0
-        while k < tasks.running.len() {
-            if tasks.running[k].is_finished() {
-                match try tasks.running.swap_remove(k) {
-                    .Ok(done) => ended.push(move done)
-                    .Err(_) => {}
-                }
-            } else {
-                k += 1
-            }
+        reap(mut tasks.running, mut ended)
+        if !tasks.closed {
+            while incoming.try_pop() is .Some(x) { tasks.running.push(move x) }
         }
-        while incoming.try_pop() is .Some(x) { tasks.running.push(move x) }
+    }
+    join_all(move ended)
+    let back: Option<std.sys.Thread<()>> = match incoming.try_pop() {
+        .Some(x) => .Some(move x)
+        .None => .None
     }
     join_all(move incoming)
-    join_all(move ended)
+    move back
 }
 
 priv fn join_all(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
@@ -949,6 +981,7 @@ pub fn Sessions.shutdown(move s: Sessions) needs { std.sys.Fs, std.sys.Threads, 
         let next: Vec<std.sys.Thread<()>> = Vec.new()
         s.tasks.with_mutex { mut tasks =>
             while tasks.running.try_pop() is .Some(t) { next.push(move t) }
+            if next.is_empty() { tasks.closed = true }
         }
         if next.is_empty() {
             join_all(move next)

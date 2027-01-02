@@ -999,12 +999,18 @@ pub enum Event {
     AttachNeedsToken { url: str, until: u64 }
     /// A copy of a session a component asked ended: what it answered, or Err((for the person, words)).
     Copied { req: u64, answer: Result<str, (bool, str)> }
+    /// A `files` function of a component was read (plugins_wasm.blood).
+    FilesRead { req: u64, answer: Result<gasho.json.Value, str> }
+    /// The messages a component asked of a session of Claude Code were read from its transcript.
+    Said { req: u64, most: u64, said: Result<Vec<gasho.daemon.sessions.Said>, str> }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
         .Gh { key, serial, write, code, number, killed, message, stdout, stderr } => gh_done(mut d, mut l, key, serial, write, move code, number, killed, move message, stdout, stderr)
         .Fetched { plugin, serial, sha256, result } => d.plugins.wasm.fetched(plugin, serial, sha256, move result)
+        .FilesRead { req, answer } => d.plugins.wasm.files_read(req, move answer)
+        .Said { req, most, said } => messages_read(mut d, req, most, move said)
         .Attached { url, answer } => attached(mut d, url, answer)
         .Copied { req, answer } => {
             std.sys.Fs.remove(gasho.util.join(d.cfg.plugin_data_dir, "_copy-stop-$req")) catch { _ => {} }

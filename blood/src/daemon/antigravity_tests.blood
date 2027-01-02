@@ -241,7 +241,7 @@ priv fn ag_unserve(mut l: gasho.rt.Loop<gasho.daemon.Event>, move control: Vec<g
 }
 
 /// Answers what the control socket holds back (flush_replies).
-priv fn ag_answer_held(mut f: AgFix) needs { std.sys.Net, std.sys.Poll } {
+priv fn ag_answer_held(mut f: AgFix) needs { std.sys.Net, std.sys.Poll, std.sys.Threads } {
     let kept = Vec.new()
     for r in f.d.control_replies {
         if f.control[0].is_held(r.id) {

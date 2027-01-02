@@ -51,7 +51,7 @@ priv fn busy_daemon(dir: str, status: gasho.proto.SessionStatus) -> gasho.daemon
     d.sessions.managed.add(gasho.managed.ManagedSession { session_id: SID.clone(), name: "fake".clone(), cwd: dir.clone(), terminal: "z".clone(), pid: 1i64 })
     let info = new_session(SID, dir)
     info.status = status
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
     d
 }
 
@@ -2180,5 +2180,17 @@ test "fast mode follows the latest of the transcript and the status line" {
         on_status_line(mut d, mut l, value("{\"session_id\":\"$SID\",\"fast_mode\":true}"))
         assert d.sessions.tracked[0].fast == .Some(true)
         end_loop(move l)
+    }
+}
+
+// terminal.rs in_zellij is shared: the thread that types into a terminal knows it is a zellij session.
+test "what a flow's thread gets knows the zellij sessions" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gz")?
+        defer dir.close() catch { _ => {} }
+        let d = busy_daemon(dir.path(), .Idle)
+        assert ctx_of(d).zellij.len() == 0
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "old".clone(), name: "old".clone(), cwd: dir.path().clone(), terminal: "gasho-old".clone(), pid: 2i64, zellij: true })
+        assert ctx_of(d).zellij == ["gasho-old".clone()]
     }
 }

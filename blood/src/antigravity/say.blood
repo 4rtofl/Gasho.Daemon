@@ -22,14 +22,31 @@ priv linear struct Job {
     work: Work
 }
 
+/// Does `work` on a thread of its own, unless the sessions are shut down.
 pub fn Sessions.spawn_work(s: Sessions, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
-    let job = Job { s: s.share(), work: move work }
-    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_job) {
-        .Ok(t) => s.keep_thread(move t)
-        .Err(e) => {
-            let std.sys.Thread.SpawnError { arg, error: _ } = move e
-            drop_job(move arg)
+    let jobs: Vec<Job> = Vec.new()
+    jobs.push(Job { s: s.share(), work: move work })
+    let ended: Vec<std.sys.Thread<()>> = Vec.new()
+    // Spawned and kept under one lock: shutdown sees it, or it is not spawned.
+    s.tasks.with_mutex { mut tasks =>
+        reap(mut tasks.running, mut ended)
+        if !tasks.closed {
+            while jobs.try_pop() is .Some(one) {
+                match std.sys.Thread.spawn(move one, std.sys.Thread.Options {}, run_job) {
+                    .Ok(t) => tasks.running.push(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        jobs.push(move arg)
+                        break
+                    }
+                }
+            }
         }
+    }
+    join_all(move ended)
+    match jobs.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move one => drop_job(move one) })
     }
 }
 

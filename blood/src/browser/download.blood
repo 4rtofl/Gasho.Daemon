@@ -188,7 +188,7 @@ priv fn download_over(url: str, sha256: str, size: u64, to: str, told: (u64) -> 
     let rx = std.bytes.Bytes.new()
     let opened = match try open_download(url, mut rx, mut conns, deadline) {
         .Ok(o) => o
-        .Err(e) => { return .Err("$url を取れませんでした：${e.message}") }
+        .Err(e) => { return .Err("$url を取れませんでした：${gasho.config.fetch_error(e.message)}") }
     }
     if opened.status == 404u64 { return .Err("$url がありません（404）。") }
     if opened.status != 200u64 { return .Err("$url を取れませんでした：HTTP ${opened.status}") }

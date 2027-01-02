@@ -359,12 +359,16 @@ priv fn big_answer(n: u64) -> Vec<u8> {
 }
 
 priv fn fetch_big(n: u64) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.native.Native, gasho.c.C } {
+    fetch_answer(big_answer(n))
+}
+
+priv fn fetch_answer(move answer: Vec<u8>) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.native.Native, gasho.c.C } {
     let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
         .Ok(l) => move l
         .Err(_) => { return .Err("listen".clone()) }
     }
     let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
-    match std.sys.Thread.spawn(Served { listener: move listener, answer: big_answer(n), times: 1u64 }, std.sys.Thread.Options {}, serve_answers) {
+    match std.sys.Thread.spawn(Served { listener: move listener, answer: move answer, times: 1u64 }, std.sys.Thread.Options {}, serve_answers) {
         .Ok(th) => {
             let r = got_of("http://127.0.0.1:$port/a", false, .None)
             let _ = std.sys.Thread.join(move th)
@@ -408,6 +412,18 @@ test "gasho-daemon's own asks nobody without https" {
             .Err(e) => {
                 assert e == ATT_NOT_READ
             }
+        }
+    }
+}
+
+// attachments.rs: only the body of a 200 is read, so one that refuses is told by its status however long it is.
+test "a refusal with a long body is told by its status" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let b = std.bytes.Bytes.new()
+        b.push_str("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: ${ATT_IMAGE_BYTES + 100}\r\nConnection: close\r\n\r\n")
+        match fetch_answer(std.slice.to_vec(b.view_of())) {
+            .Ok(r) => assert r.status == 403u16
+            .Err(e) => assert e == ""
         }
     }
 }

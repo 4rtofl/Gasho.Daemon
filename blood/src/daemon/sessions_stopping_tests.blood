@@ -347,7 +347,7 @@ pub fn bg_daemon(f: LtFix, b: BgTerm, status: str) -> gasho.daemon.Daemon needs 
         })
     }
     info.background = .Some(move tasks)
-    d.sessions.tracked.push(move info)
+    gasho.daemon.sessions.add_tracked(mut d, move info)
     bg_status(f, status)
     d
 }

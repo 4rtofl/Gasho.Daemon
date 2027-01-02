@@ -296,11 +296,7 @@ pub fn near(name: str, all: Vec<str>) -> Option<str> {
 }
 
 fn lower_chars(s: str) -> Vec<u32> {
-    let all = chars_of(s)
-    for i in 0..all.len() {
-        all[i] = lower_of(all[i])
-    }
-    all
+    chars_of(std.text.lower(s))
 }
 
 fn distance(a: Vec<u32>, b: Vec<u32>) -> u64 {
