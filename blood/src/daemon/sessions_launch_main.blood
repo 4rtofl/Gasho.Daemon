@@ -363,6 +363,7 @@ pub fn on_hub_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
                     model: q.model.clone(),
                     // A level this version does not know is not one to switch to (`word` writes none).
                     effort: match q.effort { .Some(e) => if e is .Unrecognized { .None } else { .Some(effort_word(e)) }, .None => .None },
+                    unknown_effort: match q.effort { .Some(e) => e is .Unrecognized, .None => false },
                     ultracode: q.ultracode,
                     fast: q.fast,
                     agent_model: q.agent_model.clone(),
