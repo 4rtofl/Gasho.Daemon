@@ -19,7 +19,6 @@
       }
     },
     "blood": {
-      "daemon": { "release": "$SRC/blood/out/release/gasho-daemon", "dev": "$SRC/blood/out/dev/gasho-daemon" },
       "leaf": { "file": "blood/src/core/env_file.blood", "find": "starts_with(\"export \")", "replace": "starts_with(\"export  \")" },
       "central": { "inBinary": "without a secret (bench)", "file": "blood/src/daemon/daemon.blood", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
       "types": {
@@ -78,6 +77,7 @@
       "release": "\"$ZIG\" build --release=fast -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\""
     },
     "blood": {
+      "daemon": { "release": "$SRC/blood/out/release/gasho-daemon", "dev": "$SRC/blood/out/dev/gasho-daemon" },
       "src": "blood",
       "cwd": "blood",
       "clean": ["blood/out", "blood/vendor/lib"],
