@@ -26,11 +26,15 @@ fn io(d: &Daemon) -> AutomationCliIo<'_> {
     AutomationCliIo {
         request: Box::new(move |req| {
             d.asked.borrow_mut().push(req.clone());
-            let answer = if req["op"] == "automation.list" {
+            let mut answer = if req["op"] == "automation.list" {
                 d.list.clone()
             } else {
                 json!({ "ok": true, "automation": req.get("automation") })
             };
+            // What the daemon says of whose events start it, for the tests that give it.
+            if let Some(who) = d.list.get("runsFor") {
+                answer["runsFor"] = who.clone();
+            }
             boxed(async move { Ok(answer) })
         }),
         read_file: Box::new(|f| Ok(format!("file {f}"))),
@@ -332,4 +336,25 @@ async fn an_automation_of_the_sessions_that_stop_is_not_made_without_their_folde
         .await
         .unwrap_err();
     assert!(e.contains("--in"), "{e}");
+}
+
+// 4rtofl/Gasho.Daemon#687, 5 and 6
+#[tokio::test]
+async fn checks_take_an_author_and_add_prints_whose_events_start_it() {
+    let d = daemon(json!({ "ok": true, "active": true, "automations": [], "runsFor": "bot が立てた PR" }));
+    automation_command(
+        &args("add --name ci --on checks --author bot --worktree --prompt p"),
+        &io(&d),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        asked(&d, "automation.add")["automation"]["trigger"],
+        json!({ "type": "checks", "repo": "o/here", "author": "bot" })
+    );
+    let shown: Value = serde_json::from_str(&d.out.borrow()[0]).unwrap();
+    assert_eq!(
+        (&shown["name"], &shown["runsFor"]),
+        (&json!("ci"), &json!("bot が立てた PR"))
+    );
 }
