@@ -214,7 +214,13 @@ pub fn sessions_inside(d: gasho.daemon.Daemon, top: str, outside: bool) -> Vec<s
 
 /// Their names now: those Gasho keeps, then those the sessions are sent with.
 pub fn session_names(d: gasho.daemon.Daemon) -> Vec<(str, str)> {
+    // The first of an id is the one taken.
     let names: Vec<(str, str)> = []
+    for i in 0..d.codex.infos.len() {
+        if d.codex.infos[i].name is .Some(n) {
+            if !n.is_empty() { names.push((d.codex.infos[i].session_id.clone(), n.clone())) }
+        }
+    }
     for t in d.sessions.tracked {
         if t.name is .Some(n) {
             if !n.is_empty() { names.push((t.session_id.clone(), n.clone())) }

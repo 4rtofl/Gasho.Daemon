@@ -237,7 +237,8 @@ fn Host.changed(mut h: Host) {
 // ---- Timers -------------------------------------------------------------------------------------------------------------
 
 fn Host.after(mut h: Host, ms: u64, move timer: Timer) needs { std.sys.Clock } {
-    h.timers.push(Due { at: std.sys.Clock.now() + ms * 1000000, timer: move timer })
+    // A component may give any number of milliseconds: one too large would overflow, and stop the process.
+    h.timers.push(Due { at: std.sys.Clock.now() + std.num.min(ms, 1000000000000u64) * 1000000, timer: move timer })
 }
 
 /// Milliseconds until the next timer; None when there is none.

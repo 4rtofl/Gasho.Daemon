@@ -516,7 +516,8 @@ priv fn first_command(text: str) -> Option<str> needs { gasho.c.C } {
     let word = ""
     for ch in t.chars() {
         let u: u32 = ch
-        if u == 32 || u == 9 || u == 10 || u == 13 { break }
+        // char::is_whitespace, which split_whitespace splits at: an ideographic space ends the command too.
+        if (u >= 9 && u <= 13) || u == 32 || u == 133 || u == 160 || u == 5760 || (u >= 8192 && u <= 8202) || u == 8232 || u == 8233 || u == 8239 || u == 8287 || u == 12288 { break }
         word.push(std.text.from_scalar(u))
     }
     .Some(word)

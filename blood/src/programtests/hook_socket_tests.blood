@@ -1,0 +1,538 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/tests/hook_socket.rs: the hook socket with gasho-daemon as a process, `gasho-daemon hooks relay <url>` as
+// Claude Code runs the hooks, and the log of the process.
+
+namespace gasho.programtests
+
+const SID: str = "11111111-2222-3333-4444-555555555555"
+
+/// A home folder with a registration in state/, and what gasho-daemon is run with in it.
+priv struct Home {
+    dir: str
+    port: u16
+}
+
+priv fn hook_home(name: str, port: u16) -> Home needs { std.sys.Fs, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let dir = new_dir("hooks-$name")
+    try { gasho.fsx.make_dirs("$dir/state", 0o755u32)? } catch { _ => {} }
+    chmod("755", "$dir/state")
+    write_file("$dir/state/daemon.json", "{\"server\":\"http://127.0.0.1:1\",\"machineId\":\"m\",\"token\":\"t\",\"name\":\"n\"}")
+    Home { dir: dir, port: port }
+}
+
+priv fn Home.state(h: Home) -> str { "${h.dir}/state" }
+priv fn Home.socket(h: Home) -> str { "${h.dir}/state/hooks-${h.port}.sock" }
+priv fn Home.claude(h: Home) -> str { "${h.dir}/claude" }
+priv fn Home.settings(h: Home) -> str { "${h.dir}/claude/settings.json" }
+
+priv fn Home.write_settings(h: Home, text: str) needs { std.sys.Fs, gasho.c.C } {
+    std.sys.Fs.make_dir_all(h.claude()) catch { _ => {} }
+    write_file(h.settings(), text)
+}
+
+priv fn Home.backups(h: Home) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    for f in files_in(h.claude()) {
+        if f.contains("gasho-backup") { out.push(f.clone()) }
+    }
+    out
+}
+
+/// The environment of this home, and nothing of the machine's own.
+priv fn Home.env(h: Home) -> Vec<str> needs { gasho.c.C } {
+    let out: Vec<str> = [
+        "PATH=${gasho.c.env("PATH") ?? "".clone()}",
+        "HOME=${h.dir}",
+        "GASHO_CLAUDE_DIR=${h.claude()}",
+        "GASHO_DAEMON_CONFIG=${h.state()}/daemon.json",
+        "GASHO_HOOK_PORT=${h.port}",
+        "GASHO_HUB_URL=ws://127.0.0.1:1/ws/daemon",
+        "GASHO_PLUGINS=none",
+        "GASHO_HIBERNATE=off",
+    ]
+    for bin in ["CLAUDE", "CODEX", "AGY", "QWEN", "CODEX_ACP", "GH"] {
+        out.push("GASHO_${bin}_BIN=/nonexistent/gasho-test")
+    }
+    out
+}
+
+priv fn Home.command(h: Home, args: [str]) -> Vec<str> needs { std.sys.Fs, gasho.c.C } {
+    let argv: Vec<str> = [program()]
+    for a in args { argv.push(a.clone()) }
+    argv
+}
+
+/// `gasho-daemon run`, once its hook socket answers; its log on `stdout` (>= 0) in place of the file.
+priv fn Home.run_logging_to(h: Home, stdout: i32, mut fakes: Vec<Fake>) -> Proc needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let log = "${h.dir}/log"
+    let p = spawn(h.command(["run".clone()]), h.env(), "", log, log, stdout)
+    let end = now_ms() + 60000
+    while !unix_answers(h.socket()) && poll_exit(p) == -2 && now_ms() < end { pause(mut fakes, 50) }
+    assert unix_answers(h.socket())
+    p
+}
+
+priv fn Home.run(h: Home, mut fakes: Vec<Fake>) -> Proc needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    h.run_logging_to(-1i32, mut fakes)
+}
+
+/// `run`, once it has started past its hooks: its control socket, opened after them, answers.
+priv fn Home.run_past_its_hooks(h: Home) -> Proc needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let none: Vec<Fake> = Vec.new()
+    let p = h.run(mut none)
+    let end = now_ms() + 60000
+    while !unix_answers("${h.state()}/control.sock") && now_ms() < end { pause(mut none, 50) }
+    assert unix_answers("${h.state()}/control.sock")
+    p
+}
+
+/// The log of `p` holds `what` within 60 seconds.
+priv fn logged(p: Proc, what: str, mut fakes: Vec<Fake>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let end = now_ms() + 60000
+    while now_ms() < end {
+        if read(p.out).contains(what) { return true }
+        pause(mut fakes, 50)
+    }
+    false
+}
+
+/// A hook's command with `input` on its stdin, as Claude Code runs it; what it prints goes to `n`'s file.
+priv fn start_hook(argv: Vec<str>, env: Vec<str>, input: str, dir: str, n: str) -> Proc needs { gasho.c.C } {
+    spawn(argv, env, input, "$dir/hook-$n.out", "$dir/hook-$n.err", -1i32)
+}
+
+/// Whether a hook's command ended well and what it printed.
+priv fn ended(p: Proc, mut fakes: Vec<Fake>) -> (bool, str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let code = wait(p, mut fakes)
+    (code == 0, read(p.out))
+}
+
+priv fn hook_input(event: str, more: str) -> str {
+    let rest = if more == "" { "".clone() } else { ",$more" }
+    "{\"hook_event_name\":\"$event\",\"session_id\":\"$SID\"$rest}"
+}
+
+const BASH_MORE: str = "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}"
+
+priv fn Home.relay(h: Home) -> Vec<str> needs { std.sys.Fs, gasho.c.C } {
+    h.command(["hooks".clone(), "relay".clone(), "http://127.0.0.1:${h.port}/hooks"])
+}
+
+// Rust: with_its_port_taken_gasho_daemon_starts_says_so_and_the_hooks_of_the_settings_reach_it_through_its_socket
+test "with its port taken gasho-daemon starts, says so, and the hooks reach it through its socket" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let fakes: Vec<Fake> = [fake(.Other, false)]
+        let home = hook_home("taken", fakes[0].port)
+        let daemon = home.run(mut fakes)
+
+        // The socket and its folder are their owner's alone, although others could enter the folder before.
+        assert (std.sys.Fs.stat(home.socket())?).kind == .Other
+        assert mode_of(home.socket()) == 0o600u32
+        assert mode_of(home.state()) == 0o700u32
+
+        // It says that the port is taken, in its log and in doctor.
+        assert logged(daemon, "cannot listen on 127.0.0.1:${home.port}", mut fakes)
+        let doctor = ""
+        let end = now_ms() + 60000
+        while !doctor.contains("127.0.0.1:${home.port} が使えません") && now_ms() < end {
+            let d = start_hook(home.command(["doctor".clone()]), home.env(), "", home.dir, "doctor")
+            let _ = wait(d, mut fakes)
+            doctor = read(d.out)
+            pause(mut fakes, 100)
+        }
+        assert doctor.contains("127.0.0.1:${home.port} が使えません")
+        assert doctor.contains("動いています（${home.socket()}）")
+
+        // A hook as an older version wrote it, with the URL: held until something else says that it was answered.
+        let asked = hook_input("PermissionRequest", BASH_MORE)
+        let held = start_hook(home.relay(), home.env(), asked, home.dir, "held")
+        assert logged(daemon, "holds the hook of a permission request (Bash)", mut fakes)
+        assert poll_exit(held) == -2
+        // In a session gasho-daemon started, the hooks have the socket in their environment, and none of its settings.
+        let in_session: Vec<str> = Vec.new()
+        for e in home.env() {
+            if !e.starts_with("GASHO_DAEMON_CONFIG=") && !e.starts_with("GASHO_HOOK_PORT=") { in_session.push(e.clone()) }
+        }
+        in_session.push("GASHO_HOOK_SOCKET=${home.socket()}")
+        let prompt = hook_input("UserPromptSubmit", "\"prompt\":\"go on\"")
+        let first = ended(start_hook(home.relay(), in_session, prompt, home.dir, "prompt"), mut fakes)
+        assert first.0 && first.1 == ""
+        let second = ended(held, mut fakes)
+        assert second.0 && second.1 == ""
+
+        // gasho-daemon is gone, its socket left behind, then not even that: nothing is printed or sent to the port.
+        kill(daemon)
+        assert exists(home.socket())
+        let gone = ended(start_hook(home.relay(), home.env(), asked, home.dir, "gone"), mut fakes)
+        assert gone.0 && gone.1 == ""
+        std.sys.Fs.remove(home.socket())?
+        let after = ended(start_hook(home.relay(), home.env(), asked, home.dir, "after"), mut fakes)
+        assert after.0 && after.1 == ""
+        pause(mut fakes, 300)
+        assert fakes[0].asked.len() == 0
+        stop(mut fakes)
+        remove_dir(home.dir)
+    }
+}
+
+/// Posts `body` to `path` of gasho-daemon's port, as the sessions an older version started do.
+priv fn post(port: u16, path: str, body: str) -> i32 needs { std.sys.Net, gasho.c.C } {
+    let fd = tcp_connect(port)
+    if fd < 0 { return fd }
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str("POST $path HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"))
+    fd
+}
+
+const QUESTION_MORE: str = "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"どちら？\",\"header\":\"形\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"multiSelect\":false}]}"
+
+// Rust: a_question_and_the_status_line_of_an_older_session_arrive_through_the_port_and_its_other_hooks_do_not
+test "a question and the status line of an older session arrive through the port, and its other hooks do not" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let port = free_port()
+        let home = hook_home("port", port)
+        let none: Vec<Fake> = Vec.new()
+        let daemon = home.run(mut none)
+        let end = now_ms() + 60000
+        let open = tcp_connect(port)
+        while open < 0 && now_ms() < end {
+            pause(mut none, 50)
+            open = tcp_connect(port)
+        }
+        assert open >= 0
+        gasho.c.C.fd_close(open)
+
+        let held = post(port, "/hooks", hook_input("PermissionRequest", QUESTION_MORE))
+        assert logged(daemon, "holds the hook of Claude's question (AskUserQuestion)", mut none)
+        let line = "{\"session_id\":\"$SID\",\"context_window\":{}}"
+        assert answer_of(post(port, "/statusline", line)).starts_with("HTTP/1.1 200 OK\r\n")
+
+        // A prompt says that the question was answered in the terminal: not through the port, but through the socket.
+        let prompt = hook_input("UserPromptSubmit", "\"prompt\":\"go on\"")
+        for other in [
+            prompt.clone(),
+            hook_input("PermissionRequest", BASH_MORE),
+            hook_input("PreToolUse", BASH_MORE),
+            hook_input("PreToolUse", QUESTION_MORE),
+            hook_input("Stop", ""),
+        ] {
+            let said = answer_of(post(port, "/hooks", other))
+            assert said.starts_with("HTTP/1.1 403 Forbidden\r\n")
+        }
+        let early = std.bytes.Bytes.new()
+        assert !read_within(held, mut early, 300)
+        assert early.len() == 0
+        let relayed = ended(start_hook(home.relay(), home.env(), prompt, home.dir, "prompt"), mut none)
+        assert relayed.0 && relayed.1 == ""
+        assert answer_of(held).starts_with("HTTP/1.1 200 OK\r\n")
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}
+
+// Rust: a_second_gasho_daemon_with_the_same_state_folder_does_not_start_and_the_first_keeps_its_socket
+test "a second gasho-daemon with the same state folder does not start, and the first keeps its socket" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let fakes: Vec<Fake> = [fake(.Other, false)]
+        let home = hook_home("second", fakes[0].port)
+        let first = home.run(mut fakes)
+        let log = "${home.dir}/log-of-the-second"
+        let second = spawn(home.command(["run".clone()]), home.env(), "", log, log, -1i32)
+        let code = wait(second, mut fakes)
+        assert code > 0
+        assert read(log).contains("another gasho-daemon answers on")
+        assert unix_answers(home.socket())
+        kill(first)
+        stop(mut fakes)
+        remove_dir(home.dir)
+    }
+}
+
+/// What gasho-daemon answers on its control socket to what `gasho-daemon update` asks; whether it says ok.
+priv fn status_ok(home: Home) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let none_end = now_ms() + 60000
+    let fd = unix_connect("${home.state()}/control.sock")
+    while fd < 0 && now_ms() < none_end {
+        gasho.testhost.sleep_ms(50)
+        fd = unix_connect("${home.state()}/control.sock")
+    }
+    if fd < 0 { return false }
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str("{\"op\":\"daemon.status\"}\n"))
+    let got = std.bytes.Bytes.new()
+    let end = now_ms() + 10000
+    while now_ms() < end && !std.text.from_utf8_lossy(got.view_of()).contains("\n") {
+        let _ = read_within(fd, mut got, 100)
+    }
+    gasho.c.C.fd_close(fd)
+    let line = std.text.from_utf8_lossy(got.view_of())
+    match try gasho.json.parse(gasho.js.trim(line)) {
+        .Ok(v) => match v.get("ok") {
+            .Some(ok) => match ok { .Bool(b) => b, _ => false }
+            .None => false
+        }
+        .Err(_) => false
+    }
+}
+
+/// A pipe whose reading end is closed.
+priv fn broken_pipe() -> i32 needs { gasho.c.C } {
+    let p = gasho.c.C.pipe()
+    let read_end = (p & 0xffffffff).to_i32()
+    gasho.c.C.fd_close(read_end)
+    (p >> 32).to_i32()
+}
+
+// Rust: gasho_daemon_goes_on_when_its_log_cannot_be_written
+test "gasho-daemon goes on when its log cannot be written" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let home = hook_home("unread", free_port())
+        let none: Vec<Fake> = Vec.new()
+        let write = broken_pipe()
+        let daemon = home.run_logging_to(write, mut none)
+        gasho.c.C.fd_close(write)
+        assert status_ok(home)
+        // It logs again as it goes on: a permission request that it holds, then the prompt that ends it.
+        let held = start_hook(home.relay(), home.env(), hook_input("PermissionRequest", BASH_MORE), home.dir, "held")
+        let prompt = hook_input("UserPromptSubmit", "\"prompt\":\"go on\"")
+        // Again until it ends: the first prompt may come before the request, and no log tells when that is held.
+        let end = now_ms() + 60000
+        while poll_exit(held) == -2 && now_ms() < end {
+            let r = ended(start_hook(home.relay(), home.env(), prompt, home.dir, "prompt"), mut none)
+            assert r.0 && r.1 == ""
+            pause(mut none, 50)
+        }
+        assert read(held.out) == ""
+        assert status_ok(home)
+        assert poll_exit(daemon) == -2
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}
+
+// Rust: a_daemon_env_that_cannot_be_read_ends_nothing_when_that_cannot_be_written_either
+test "a daemon.env that cannot be read ends nothing when that cannot be written either" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let home = hook_home("env", free_port())
+        let fd = gasho.c.C.open_write(std.bytes.of_str("${home.state()}/daemon.env"), 0u8, 0o644u32).to_i32()
+        let bad: Vec<u8> = [0x41, 0x3d, 0xff, 0x0a]
+        let _ = gasho.tn.write_all(fd, bad)
+        gasho.c.C.fd_close(fd)
+        let write = broken_pipe()
+        let none: Vec<Fake> = Vec.new()
+        // stderr to the pipe, stdout to the file.
+        let argv: Vec<str> = ["/bin/sh".clone(), "-c".clone(), "exec \"$$@\" 2>&1 >\"${home.dir}/version.out\"".clone(), "sh".clone(), program(), "version".clone()]
+        let child = gasho.testhost.start(argv, home.env(), write)
+        gasho.c.C.fd_close(write)
+        gasho.c.C.fd_close(child.stdin)
+        gasho.c.C.fd_close(child.stdout)
+        let p = Proc { pid: child.pid, out: "".clone(), err: "".clone() }
+        assert wait(p, mut none) == 0
+        assert read("${home.dir}/version.out") != ""
+        remove_dir(home.dir)
+    }
+}
+
+// Rust: a_line_of_the_log_has_its_time_and_gasho_daemon_before_what_it_says
+test "a line of the log has its time and gasho-daemon before what it says" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let home = hook_home("line", free_port())
+        let daemon = home.run_past_its_hooks()
+        let log = read(daemon.out)
+        assert gasho.re.is_match("(?m)^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z \\[gasho-daemon\\] machine m, Gasho server ws://127\\.0\\.0\\.1:1/ws/daemon$$", log)
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}
+
+const EVENTS: [str; 9] = ["SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "StopFailure", "PermissionRequest"]
+
+priv fn timeout_of(event: str) -> u32 {
+    if event == "PermissionRequest" { 3600u32 } else { 5u32 }
+}
+
+/// A hook as "hooks install" wrote it before `hooks relay`.
+priv fn http_hook(port: u16, event: str) -> str {
+    "{\"type\":\"http\",\"url\":\"http://127.0.0.1:$port/hooks\",\"timeout\":${timeout_of(event)},\"headers\":{\"x-gasho-secret\":\"s3\"}}"
+}
+
+priv fn http_hooks(port: u16) -> str {
+    let parts: Vec<str> = Vec.new()
+    for e in EVENTS { parts.push("\"$e\":[{\"hooks\":[${http_hook(port, e)}]}]") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// The hooks' command, as "hooks install" writes it now.
+priv fn relay_group(port: u16, event: str) -> str needs { std.sys.Fs, gasho.c.C } {
+    let command = "'${program()}' 'hooks' 'relay' 'http://127.0.0.1:$port/hooks'"
+    "{\"hooks\":[{\"type\":\"command\",\"command\":\"$command\",\"timeout\":${timeout_of(event)}}]}"
+}
+
+priv fn parsed(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+priv fn canon_of(text: str) -> str {
+    gasho.sessions.permissions.canon(parsed(text))
+}
+
+// Rust: http_hooks_of_an_older_install_become_relays_when_gasho_daemon_starts_and_a_permission_request_reaches_it
+test "HTTP hooks of an older install become relays at the start, and a permission request reaches it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let port = free_port()
+        let home = hook_home("http", port)
+        home.write_settings("{\"hooks\":${http_hooks(port)}}")
+        let daemon = home.run_past_its_hooks()
+        let none: Vec<Fake> = Vec.new()
+
+        // As Claude Code runs what the settings say now.
+        let settings = parsed(read(home.settings()))
+        let command_of: Vec<str> = Vec.new()
+        for event in ["PermissionRequest", "UserPromptSubmit"] {
+            let command = ""
+            if settings.get("hooks") is .Some(hooks) {
+                if hooks.get(event) is .Some(groups) {
+                    if groups is .Arr(g) {
+                        if g[0].get("hooks") is .Some(inner) {
+                            if inner is .Arr(h) { command = h[0].str_at("command") ?? "".clone() }
+                        }
+                    }
+                }
+            }
+            assert command != ""
+            command_of.push(command.clone())
+        }
+        let held = start_hook(["/bin/sh".clone(), "-c".clone(), command_of[0].clone()], home.env(), hook_input("PermissionRequest", BASH_MORE), home.dir, "held")
+        assert logged(daemon, "holds the hook of a permission request (Bash)", mut none)
+        assert poll_exit(held) == -2
+        let prompt = ended(start_hook(["/bin/sh".clone(), "-c".clone(), command_of[1].clone()], home.env(), hook_input("UserPromptSubmit", "\"prompt\":\"go on\""), home.dir, "prompt"), mut none)
+        assert prompt.0 && prompt.1 == ""
+        let done = ended(held, mut none)
+        assert done.0 && done.1 == ""
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}
+
+// Rust: only_gashos_http_hooks_are_replaced_when_gasho_daemon_starts_and_what_was_there_is_kept_in_a_backup
+test "only Gasho's HTTP hooks are replaced at the start, and what was there is kept in a backup" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let port = free_port()
+        let home = hook_home("replaced", port)
+        let done = "{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}"
+        let elsewhere = "{\"hooks\":[{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/hooks\",\"timeout\":5}]}"
+        let audit = "{\"type\":\"command\",\"command\":\"audit\"}"
+        let hooks: Vec<str> = Vec.new()
+        for e in EVENTS {
+            let group = "{\"hooks\":[${http_hook(port, e)}]}"
+            let list = if e == "Stop" {
+                "$done,$group"
+            } else if e == "Notification" {
+                "$group,$elsewhere"
+            } else if e == "PreToolUse" {
+                // Another's hook in one group with Gasho's.
+                "{\"matcher\":\"Bash\",\"hooks\":[$audit,${http_hook(port, "PreToolUse")}]}"
+            } else {
+                group.clone()
+            }
+            hooks.push("\"$e\":[$list]")
+        }
+        hooks.push("\"SessionStart\":[$done]")
+        let text = "{\"model\":\"opus\",\"hooks\":{${std.text.join(hooks, ",")}},\"permissions\":{\"allow\":[\"Bash(ls:*)\"]}}"
+        home.write_settings(text)
+        let daemon = home.run_past_its_hooks()
+
+        let wanted: Vec<str> = Vec.new()
+        for e in EVENTS {
+            let relay = relay_group(port, e)
+            let list = if e == "Stop" {
+                "$done,$relay"
+            } else if e == "Notification" {
+                "$elsewhere,$relay"
+            } else if e == "PreToolUse" {
+                "{\"matcher\":\"Bash\",\"hooks\":[$audit]},$relay"
+            } else {
+                relay.clone()
+            }
+            wanted.push("\"$e\":[$list]")
+        }
+        wanted.push("\"SessionStart\":[$done]")
+        let expected = "{\"model\":\"opus\",\"hooks\":{${std.text.join(wanted, ",")}},\"permissions\":{\"allow\":[\"Bash(ls:*)\"]}}"
+        assert canon_of(read(home.settings())) == canon_of(expected)
+
+        let backups = home.backups()
+        assert backups.len() == 1
+        assert read(backups[0]) == text
+        assert read(daemon.out).contains(backups[0])
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}
+
+// Rust: settings_with_no_http_hook_for_its_port_stay_as_they_are_when_gasho_daemon_starts
+test "settings with no HTTP hook for its port stay as they are at the start" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let port = free_port()
+        let parts: Vec<str> = Vec.new()
+        for e in EVENTS { parts.push("\"$e\":[${relay_group(port, e)}]") }
+        let relays = "{${std.text.join(parts, ",")}}"
+        let cases: Vec<(str, str)> = [
+            ("no-file".clone(), "".clone()),
+            ("none".clone(), "{\"model\":\"opus\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}]}}".clone()),
+            ("relays".clone(), "{\"hooks\":$relays}"),
+            ("other-port".clone(), "{\"hooks\":${http_hooks(1u16)}}"),
+        ]
+        for c in cases {
+            let home = hook_home(c.0, port)
+            if c.1 != "" { home.write_settings(c.1) }
+            let daemon = home.run_past_its_hooks()
+            if c.1 == "" {
+                assert !exists(home.settings())
+            } else {
+                assert read(home.settings()) == c.1
+            }
+            assert home.backups().len() == 0
+            kill(daemon)
+            remove_dir(home.dir)
+        }
+    }
+}
+
+// Rust: gasho_daemon_starts_and_says_why_when_the_settings_cannot_be_read_or_written
+test "gasho-daemon starts and says why when the settings cannot be read or written" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let port = free_port()
+        // Not JSON.
+        let home = hook_home("not-json", port)
+        let text = "{ \"hooks\": ${http_hooks(port)} // mine\n"
+        home.write_settings(text)
+        let daemon = home.run_past_its_hooks()
+        let why = "could not replace the HTTP hooks: ${home.settings()}: "
+        assert read(daemon.out).contains(why)
+        assert read(home.settings()) == text
+        assert home.backups().len() == 0
+        kill(daemon)
+        remove_dir(home.dir)
+
+        // In a folder that cannot be written.
+        let home = hook_home("read-only", port)
+        let text = "{\"hooks\":${http_hooks(port)}}"
+        home.write_settings(text)
+        chmod("500", home.claude())
+        let daemon = home.run_past_its_hooks()
+        // For the folder to be removed at the end.
+        chmod("700", home.claude())
+        assert read(daemon.out).contains("could not replace the HTTP hooks: ")
+        assert read(home.settings()) == text
+        assert home.backups().len() == 0
+        kill(daemon)
+        remove_dir(home.dir)
+    }
+}

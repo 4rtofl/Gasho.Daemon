@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.daemon
+
+// Rust: util::raised_open_files_stays_within_the_hard_limit_and_never_lowers
+test "the raised limit of open files stays within the hard limit and never lowers" {
+    // RLIM_INFINITY.
+    let infinity: u64 = 18446744073709551615u64
+    assert raised_open_files(256u64, infinity) == .Some(4096u64)
+    assert raised_open_files(256u64, 1024u64) == .Some(1024u64)
+    assert raised_open_files(4096u64, infinity).is_none()
+    assert raised_open_files(65536u64, infinity).is_none()
+}

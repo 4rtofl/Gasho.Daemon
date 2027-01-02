@@ -537,7 +537,16 @@ test "a claude code that went on with anothers work comes back in the mode it wa
         let f = lt_fix(tmp.path().clone())
         let d = as_daemon(f)
         let x = as_setup(mut d, f)
-        let args = ao_back_args(mut d, mut l, f, x, ao_subtask(true, true))
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].subtask = .Some(ao_subtask(true, true)) }
+        // It is in auto mode when it hibernates; gasho-daemon restarts before it is used.
+        ao_hibernate(mut d, mut l, fake, f)
+        let again = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut again, mut l, fake)
+        ao_wake(mut again, mut l, fake)
+        lt_release(move fake)
+        let args = as_args(x.term, 0u64)
         assert ao_after(args, "--permission-mode") == "auto"
         assert ao_count_of(args, "--permission-mode") == 1u64
         // What it is given besides its mode stays.

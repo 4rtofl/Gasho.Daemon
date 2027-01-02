@@ -911,7 +911,7 @@ priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             }
         }
         .AskCopy { req, session, prompt, model, effort, timeout_ms } => {
-            let options = gasho.daemon.sessions.AskCopyOptions { model: model.clone(), effort: effort.clone(), timeout_ms: timeout_ms ?? 90000u64 }
+            let options = gasho.daemon.sessions.AskCopyOptions { model: model.clone(), effort: effort.clone(), timeout_ms: std.num.min(timeout_ms ?? 90000u64, 86400000u64) }
             ask_copy(mut d, mut l, req, session, prompt, move options)
         }
         .Messages { req, session, max } => {

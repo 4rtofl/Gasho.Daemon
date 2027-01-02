@@ -164,7 +164,16 @@ pub fn facts_at(s: State, id: str) -> Option<u64> {
 pub fn ask_call(mut d: gasho.daemon.Daemon, move call: Call) -> u64 {
     d.codex.call_count += 1
     let ticket = d.codex.call_count
-    d.codex.calls.push(Asked { key: call_key(ticket), call: move call })
+    // Without Codex there is no thread to open again, and nothing need be asked of its handle.
+    let absent = !codex_available(d) && (match call {
+        .Resume { thread_id: _, account } => account.is_none()
+        _ => false
+    })
+    if absent {
+        let _ = d.codex.done.put(call_key(ticket), failure(gasho.sessions.history.NO_RECORD))
+    } else {
+        d.codex.calls.push(Asked { key: call_key(ticket), call: move call })
+    }
     ticket
 }
 

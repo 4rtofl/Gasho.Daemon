@@ -1,0 +1,323 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/tests/hub_url.rs: the Gasho server's URL as `register`, `doctor` and `run` take it, each a process of its own
+// with a home of its own; and hub_client.rs's test of a URL that is not followed (its log, which only the program has).
+
+namespace gasho.programtests
+
+/// A working server with nothing on it: its home folder, and its registration.
+priv struct Machine {
+    home: str
+}
+
+priv fn hub_machine(name: str) -> Machine needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let home = new_dir("hub-url-$name")
+    std.sys.Fs.make_dir_all("$home/gasho") catch { _ => {} }
+    Machine { home: home }
+}
+
+priv fn Machine.file(m: Machine) -> str { "${m.home}/gasho/daemon.json" }
+
+/// A registration made before, with `server`.
+priv fn Machine.registered(m: Machine, server: str) needs { gasho.c.C } {
+    write_file(m.file(), "{\"server\":\"$server\",\"machineId\":\"m1\",\"token\":\"secret\",\"name\":\"box\"}")
+}
+
+/// The Gasho server's URL in the registration; "" without one.
+priv fn Machine.server(m: Machine) -> str needs { std.sys.Fs } {
+    match try gasho.json.parse(read(m.file())) {
+        .Ok(v) => v.str_at("server") ?? "".clone()
+        .Err(_) => "".clone()
+    }
+}
+
+priv fn Machine.env(m: Machine, more: [str]) -> Vec<str> needs { std.sys.Net, gasho.c.C } {
+    let out: Vec<str> = [
+        "HOME=${m.home}",
+        "PATH=/usr/bin:/bin",
+        "GASHO_DAEMON_CONFIG=${m.file()}",
+        "GASHO_DAEMON_HOME=${m.home}/installed",
+        "GASHO_HOOK_PORT=${free_port()}",
+        "GASHO_PLUGINS=none",
+    ]
+    for agent in ["CLAUDE", "CODEX", "AGY", "QWEN", "CODEX_ACP", "GH"] {
+        out.push("GASHO_${agent}_BIN=/nonexistent")
+    }
+    gasho.proc.with_env(out, std.slice.to_vec(more))
+}
+
+/// `gasho-daemon args…` to its end: whether it ended well, its stdout and its stderr.
+priv fn Machine.output(m: Machine, args: [str], more: [str], mut fakes: Vec<Fake>) -> (bool, str, str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let argv: Vec<str> = [program()]
+    for a in args { argv.push(a.clone()) }
+    let p = spawn(argv, m.env(more), "", "${m.home}/out", "${m.home}/err", -1i32)
+    let code = wait(p, mut fakes)
+    (code == 0, read(p.out), read(p.err))
+}
+
+/// `gasho-daemon run`, and what it logs.
+priv fn Machine.run(m: Machine) -> Proc needs { std.sys.Net, std.sys.Fs, gasho.c.C } {
+    spawn([program(), "run".clone()], m.env([]), "", "${m.home}/log", "${m.home}/log.err", -1i32)
+}
+
+priv fn until_logged(p: Proc, what: str, mut fakes: Vec<Fake>) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let end = now_ms() + 60000
+    while now_ms() < end {
+        if read(p.out).contains(what) { return true }
+        pause(mut fakes, 50)
+    }
+    false
+}
+
+/// What `doctor` says of the Gasho server: its mark (✓, ✗), and the rest of the line.
+priv fn doctor_of_server(out: str) -> (str, str) {
+    for l in out.split("\n") {
+        let at: Option<u64> = try l.find(" ")
+        if at is .Some(i) {
+            let rest = l[(i + 1)..l.len()].clone()
+            if rest.starts_with("Gasho サーバー") {
+                return (l[0..i].clone(), gasho.js.trim(rest["Gasho サーバー".len()..rest.len()].clone()))
+            }
+        }
+    }
+    ("".clone(), "".clone())
+}
+
+// Rust: register_takes_http_to_a_public_ip_address_only_with_allow_http
+test "register takes http to a public IP address only with --allow-http" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Web, false)]
+        let proxy = url_of(fakes[0])
+        let m = hub_machine("public")
+        let args: Vec<str> = ["register".clone(), "--server".clone(), "http://203.0.113.5:7742".clone(), "--code".clone(), "123456".clone()]
+        let o = m.output(args, ["ALL_PROXY=$proxy"], mut fakes)
+        assert !o.0
+        assert o.2.contains("--allow-http")
+        assert !exists(m.file())
+        // The code was sent nowhere.
+        assert fakes[0].asked.len() == 0
+
+        let allowed = args.clone()
+        allowed.push("--allow-http".clone())
+        let o = m.output(allowed, ["ALL_PROXY=$proxy"], mut fakes)
+        assert o.0
+        assert m.server() == "http://203.0.113.5:7742"
+        assert o.1.contains("not encrypted")
+        assert fakes[0].asked.len() == 2
+        stop(mut fakes)
+        remove_dir(m.home)
+    }
+}
+
+// Rust: a_code_in_gasho_code_goes_over_http_to_a_public_ip_address_only_with_allow_http
+test "a code in GASHO_CODE goes over http to a public IP address only with --allow-http" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Web, false)]
+        let proxy = url_of(fakes[0])
+        let m = hub_machine("env")
+        // `install` is not to get as far as the service manager.
+        let env = ["GASHO_CODE=K7QX-2M9D".clone(), "ALL_PROXY=$proxy", "PATH=/nonexistent".clone()]
+        for command in ["register", "install"] {
+            let o = m.output([command.clone(), "--server".clone(), "http://203.0.113.5:7742".clone()], env, mut fakes)
+            assert !o.0
+            assert o.2.contains("not registered") && o.2.contains("--allow-http")
+            assert !o.1.contains("K7QX-2M9D") && !o.2.contains("K7QX-2M9D")
+            assert !exists(m.file())
+            assert fakes[0].asked.len() == 0
+        }
+        assert !exists("${m.home}/installed")
+
+        let o = m.output(["register".clone(), "--allow-http".clone(), "--server".clone(), "http://203.0.113.5:7742".clone()], env, mut fakes)
+        assert o.0
+        assert m.server() == "http://203.0.113.5:7742"
+        assert o.1.contains("not encrypted")
+        assert fakes[0].asked.len() > 0 && fakes[0].asked[fakes[0].asked.len() - 1].contains("K7QX-2M9D")
+        stop(mut fakes)
+        remove_dir(m.home)
+    }
+}
+
+// Rust: register_and_doctor_tell_of_http_but_for_this_machine
+test "register and doctor tell of http but for this machine" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Web, false)]
+        let url = url_of(fakes[0])
+        let m = hub_machine("told")
+        let o = m.output(["register".clone(), "--server".clone(), "http://gasho.test:7742".clone(), "--code".clone(), "123456".clone()], ["ALL_PROXY=$url"], mut fakes)
+        assert o.0
+        assert m.server() == "http://gasho.test:7742"
+        assert o.1.contains("not encrypted")
+        let d = m.output(["doctor".clone()], ["ALL_PROXY=$url"], mut fakes)
+        assert d.1.contains("暗号化されません")
+        let said = doctor_of_server(d.1)
+        assert said.0 == "✓" && said.1 == "つながります"
+
+        let q = hub_machine("quiet")
+        let o = q.output(["register".clone(), "--server".clone(), url.clone(), "--code".clone(), "123456".clone()], [], mut fakes)
+        assert o.0
+        assert q.server() == url
+        assert !o.1.contains("not encrypted")
+        let d = q.output(["doctor".clone()], [], mut fakes)
+        assert !d.1.contains("暗号化されません")
+        let said = doctor_of_server(d.1)
+        assert said.0 == "✓" && said.1 == "つながります"
+        stop(mut fakes)
+        remove_dir(m.home)
+        remove_dir(q.home)
+    }
+}
+
+/// This machine's address on its network; "" when it is on none.
+priv fn own_address() -> str needs { std.sys.Net } {
+    match try std.sys.Net.local_addrs() {
+        .Ok(all) => {
+            for ip in all {
+                let t = std.sys.Ipv4Addr.text(ip)
+                if !t.starts_with("127.") && t != "0.0.0.0" { return t }
+            }
+            "".clone()
+        }
+        .Err(_) => "".clone()
+    }
+}
+
+// Rust: a_registration_over_http_stays_connected_and_the_log_tells_of_it_at_the_start
+test "a registration over http stays connected, and the log tells of it at the start" {
+    provide { std.sys.Host, gasho.c.C } {
+        let ip = own_address()
+        // On a machine with no network there is nothing to try (the Rust test is skipped then).
+        if ip != "" {
+            let fakes: Vec<Fake> = [fake(.Gasho, true)]
+            let m = hub_machine("lan")
+            m.registered("http://$ip:${fakes[0].port}")
+            let before = read(m.file())
+            let d = m.run()
+            assert until_logged(d, "hub: connected to", mut fakes)
+            assert fakes[0].asked.len() > 0 && fakes[0].asked[0].contains("secret")
+            assert read(d.out).contains("not encrypted")
+            assert read(m.file()) == before
+            kill(d)
+            stop(mut fakes)
+            remove_dir(m.home)
+        }
+    }
+}
+
+// Rust: a_url_that_is_not_followed_leaves_the_registration_and_the_log_and_doctor_say_to_register_again
+test "a URL that is not followed leaves the registration, and the log and doctor say to register again" {
+    provide { std.sys.Host, gasho.c.C } {
+        let gasho_server = fake(.Gasho, true)
+        let elsewhere = "http://localhost:${gasho_server.port}"
+        let web = fake(.Web, false)
+        web.hub = .Some(elsewhere.clone())
+        let url = url_of(web)
+        let fakes: Vec<Fake> = Vec.new()
+        fakes.push(move gasho_server)
+        fakes.push(move web)
+        let m = hub_machine("elsewhere")
+        m.registered(url)
+        let before = read(m.file())
+        let d = m.run()
+        assert until_logged(d, "register this machine again", mut fakes)
+        assert read(d.out).contains(elsewhere)
+        let o = m.output(["doctor".clone()], [], mut fakes)
+        assert o.1.contains("登録し直してください")
+        let said = doctor_of_server(o.1)
+        assert said.0 == "✗" && said.1.contains(elsewhere)
+        assert read(m.file()) == before
+        assert fakes[0].asked.len() == 0
+        kill(d)
+        stop(mut fakes)
+        remove_dir(m.home)
+    }
+}
+
+// Rust: another_port_of_the_same_host_is_followed_and_kept_in_the_registration
+test "another port of the same host is followed and kept in the registration" {
+    provide { std.sys.Host, gasho.c.C } {
+        let gasho_server = fake(.Gasho, true)
+        let moved = "http://127.0.0.1:${gasho_server.port}"
+        let web = fake(.Web, false)
+        web.hub = .Some(moved.clone())
+        let url = url_of(web)
+        let fakes: Vec<Fake> = Vec.new()
+        fakes.push(move gasho_server)
+        fakes.push(move web)
+        let m = hub_machine("moved")
+        m.registered(url)
+        let d = m.run()
+        let end = now_ms() + 60000
+        while (m.server() != moved || fakes[0].asked.len() == 0) && now_ms() < end { pause(mut fakes, 50) }
+        assert fakes[0].asked.len() > 0
+        assert m.server() == moved
+        assert !read(d.out).contains("register this machine again")
+        kill(d)
+        stop(mut fakes)
+        remove_dir(m.home)
+    }
+}
+
+// Rust (hub_client.rs): a_url_on_another_host_or_with_a_user_name_is_not_connected_to_and_the_log_says_once_to_register_again
+test "a URL on another host or with a user name is not connected to, and the log says once to register again" {
+    provide { std.sys.Host, gasho.c.C } {
+        // A Gasho server that would take the machine, by another name of this one, or with a user name in its URL.
+        for case in ["host", "user", "redirect"] {
+            let gasho_server = fake(.Gasho, true)
+            let hub_url = url_of(gasho_server)
+            let there = fake(.Web, false)
+            there.hub = .Some(hub_url.clone())
+            let there_url = "http://localhost:${there.port}"
+            let web = fake(.Web, false)
+            let named = ""
+            if case == "host" {
+                named = "http://localhost:${gasho_server.port}"
+                web.hub = .Some(named.clone())
+            } else if case == "user" {
+                web.hub = .Some("http://me@127.0.0.1:${gasho_server.port}")
+                // The user name is not written in the log.
+                named = hub_url.clone()
+            } else {
+                web.redirect = .Some("$there_url/.well-known/gasho-hub")
+                named = there_url.clone()
+            }
+            let url = url_of(web)
+            let fakes: Vec<Fake> = Vec.new()
+            fakes.push(move gasho_server)
+            fakes.push(move there)
+            fakes.push(move web)
+            let m = hub_machine("refused-$case")
+            m.registered(url)
+            let before = read(m.file())
+            let d = m.run()
+            // Asked three times at /ws/daemon: it keeps connecting to the URL in daemon.json.
+            let end = now_ms() + 60000
+            while asked(fakes[2], "/ws/daemon") < 3 && now_ms() < end { pause(mut fakes, 50) }
+            assert asked(fakes[2], "/ws/daemon") >= 3
+            assert asked(fakes[2], "/.well-known/gasho-hub") >= 2
+            let log = read(d.out)
+            assert !log.contains("hub: connected to")
+            assert read(m.file()) == before
+            let told: Vec<str> = Vec.new()
+            for l in log.split("\n") {
+                if l.contains("$url ") && l.contains("register this machine again") { told.push(l.clone()) }
+            }
+            assert told.len() == 1
+            assert told[0].contains("$named ")
+            assert fakes[0].asked.len() == 0
+            assert fakes[1].asked.len() == 0
+            kill(d)
+            stop(mut fakes)
+            remove_dir(m.home)
+        }
+    }
+}
+
+priv fn asked(f: Fake, path: str) -> u64 {
+    let n: u64 = 0
+    for a in f.asked {
+        if a.contains(" $path ") { n += 1 }
+    }
+    n
+}

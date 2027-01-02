@@ -1,0 +1,406 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the tests of the program share (daemon/tests/hook_socket.rs, hub_url.rs, registration_code.rs): gasho-daemon as
+// test.sh builds it, run as processes of its own, and small servers that the test's own waits serve.
+
+namespace gasho.programtests
+
+/// gasho-daemon as test.sh builds it (GASHO_TEST_DAEMON names another one, such as the Rust version's).
+pub fn program() -> str needs { std.sys.Fs, gasho.c.C } {
+    let named = gasho.c.env_non_empty("GASHO_TEST_DAEMON") ?? "out/test/gasho-daemon".clone()
+    match try { std.sys.Fs.resolve(named)? } {
+        .Ok(p) => p
+        .Err(_) => named
+    }
+}
+
+/// A folder of a test's own. In /tmp, not TMPDIR: a Unix socket's path is at most 103 bytes on macOS.
+pub fn new_dir(name: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let dir = "/tmp/gasho-$name-${gasho.c.C.getpid()}-${std.sys.Clock.now() % 1000000000}"
+    std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    dir
+}
+
+pub fn remove_dir(dir: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let _ = try gasho.proc.run("chmod", ["-R".clone(), "u+rwX".clone(), dir.clone()], gasho.proc.Run { timeout_ms: 20000u64 })
+    let _ = try gasho.proc.run("rm", ["-rf".clone(), dir.clone()], gasho.proc.Run { timeout_ms: 20000u64 })
+}
+
+pub fn chmod(mode: str, path: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let _ = try gasho.proc.run("chmod", [mode.clone(), path.clone()], gasho.proc.Run { timeout_ms: 20000u64 })
+}
+
+pub fn read(path: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text(path) ?? "".clone()
+}
+
+pub fn write_file(path: str, text: str) needs { gasho.c.C } {
+    let fd = gasho.c.C.open_write(std.bytes.of_str(path), 0u8, 0o644u32).to_i32()
+    if fd < 0 { return }
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str(text))
+    gasho.c.C.fd_close(fd)
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    (try { std.sys.Fs.stat(path)? }).is_ok()
+}
+
+pub fn mode_of(path: str) -> u32 needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat(path)? } {
+        .Ok(m) => m.mode.to_u32() & 0o777u32
+        .Err(_) => 0u32
+    }
+}
+
+pub fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(l) => {
+            for e in l { out.push("$dir/${e.name}") }
+        }
+        .Err(_) => {}
+    }
+    out
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+/// A gasho-daemon (or a hook's command) started for a test.
+pub struct Proc {
+    pub pid: i32
+    pub out: str
+    pub err: str
+}
+
+/// Starts `argv` with the environment `env` alone: its stdin is `input`, its stdout and stderr are the files `out` and
+/// `err` (one file when they are the same). `stdout_fd` >= 0 takes the place of the stdout of `argv`.
+pub fn spawn(argv: Vec<str>, env: Vec<str>, input: str, out: str, err: str, stdout_fd: i32) -> Proc needs { gasho.c.C } {
+    let redirect = if stdout_fd >= 0 {
+        "exec \"$$@\" 2>\"$$e\""
+    } else if out == err {
+        "exec \"$$@\" >\"$$o\" 2>&1"
+    } else {
+        "exec \"$$@\" >\"$$o\" 2>\"$$e\""
+    }
+    let words: Vec<str> = ["/bin/sh".clone(), "-c".clone(), "o=$$1; e=$$2; shift 2; $redirect", "sh".clone(), out.clone(), err.clone()]
+    for a in argv { words.push(a.clone()) }
+    let child = gasho.testhost.start(words, env, stdout_fd)
+    let _ = gasho.tn.write_all(child.stdin, std.bytes.of_str(input))
+    gasho.c.C.fd_close(child.stdin)
+    gasho.c.C.fd_close(child.stdout)
+    Proc { pid: child.pid, out: out.clone(), err: err.clone() }
+}
+
+/// -2 while it runs; else the code, or (1<<16) | the signal.
+pub fn poll_exit(p: Proc) -> i64 needs { gasho.c.C } {
+    gasho.c.C.waitpid(p.pid, 0u8)
+}
+
+/// Waits for `p` to end, serving `fakes` meanwhile; -2 after 60 seconds (it is then killed).
+pub fn wait(p: Proc, mut fakes: Vec<Fake>) -> i64 needs { std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let end = now_ms() + 60000
+    while now_ms() < end {
+        let code = gasho.c.C.waitpid(p.pid, 0u8)
+        if code != -2 { return code }
+        serve(mut fakes)
+        gasho.testhost.sleep_ms(10)
+    }
+    kill(p)
+    -2i64
+}
+
+pub fn kill(p: Proc) needs { gasho.c.C } {
+    if gasho.c.C.waitpid(p.pid, 0u8) == -2 {
+        let _ = gasho.c.C.kill(p.pid, 9i32)
+        let _ = gasho.c.C.waitpid(p.pid, 1u8)
+    }
+}
+
+pub fn serve(mut fakes: Vec<Fake>) needs { std.sys.Net, gasho.c.C } {
+    for i in 0..fakes.len() { pump(mut fakes[i]) }
+}
+
+pub fn pause(mut fakes: Vec<Fake>, ms: u64) needs { std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let end = now_ms() + ms
+    while now_ms() < end {
+        serve(mut fakes)
+        gasho.testhost.sleep_ms(10)
+    }
+}
+
+/// A connection to the Unix socket at `path`, or -1.
+pub fn unix_connect(path: str) -> i32 needs { gasho.c.C } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(path), 1000u64)
+    if fd >= 0 { fd.to_i32() } else { -1i32 }
+}
+
+pub fn unix_answers(path: str) -> bool needs { gasho.c.C } {
+    let fd = unix_connect(path)
+    if fd < 0 { return false }
+    gasho.c.C.fd_close(fd)
+    true
+}
+
+/// A connection to 127.0.0.1:`port`, or -1.
+pub fn tcp_connect(port: u16) -> i32 needs { std.sys.Net, gasho.c.C } {
+    match try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) {
+        .Ok(c) => std.os.into_raw(move c)
+        .Err(_) => -1i32
+    }
+}
+
+/// A port of 127.0.0.1 that nothing listens on.
+pub fn free_port() -> u16 needs { std.sys.Net } {
+    match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
+        .Ok(l) => {
+            let port: u16 = std.sys.Net.local_port(l) catch { _ => { 0u16 } }
+            std.sys.Net.close_quiet(move l)
+            port
+        }
+        .Err(_) => 0u16
+    }
+}
+
+/// What is there to read on `fd` within `ms`, appended to `into`; false when nothing came.
+pub fn read_within(fd: i32, mut into: std.bytes.Bytes, ms: i64) -> bool needs { gasho.c.C } {
+    let fds: Vec<i32> = [fd]
+    let events: Vec<i32> = [gasho.tn.READ]
+    let _ = gasho.c.C.poll(fds, mut events, ms)
+    if events[0] == 0 { return false }
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = gasho.c.C.fd_read(fd, mut buf)
+    if n <= 0 { return false }
+    into.push_bytes(buf[0..n.to_u64()])
+    true
+}
+
+/// What comes from `fd` until it closes (or 30 seconds), then closes it.
+pub fn answer_of(fd: i32) -> str needs { std.sys.Clock, gasho.c.C } {
+    let got = std.bytes.Bytes.new()
+    let end = now_ms() + 30000
+    while now_ms() < end {
+        let fds: Vec<i32> = [fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 100i64)
+        if events[0] == 0 { continue }
+        let buf = Vec.filled<u8>(65536, 0)
+        let n = gasho.c.C.fd_read(fd, mut buf)
+        if n <= 0 { break }
+        got.push_bytes(buf[0..n.to_u64()])
+    }
+    gasho.c.C.fd_close(fd)
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+// ---- servers ----
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Another program on a port: a 200 with a body to every request.
+    Other
+    /// A gasho-web that registers every machine, opens no WebSocket, and names `hub` at /.well-known/gasho-hub. As a
+    /// proxy, it is whatever host it is asked for.
+    Web
+    /// Registers a machine at POST /api/pair, and answers anything else with 200.
+    Pair
+    /// A Gasho server that welcomes every gasho-daemon.
+    Gasho
+}
+
+pub struct Peer {
+    pub fd: i32
+    pub rx: std.bytes.Bytes
+    pub upgraded: bool
+    pub closed: bool
+}
+
+pub struct Fake {
+    pub kind: Kind
+    pub listener: i32
+    pub port: u16
+    pub hub: Option<str>
+    /// Web: where /.well-known/gasho-hub redirects.
+    pub redirect: Option<str>
+    pub peers: Vec<Peer>
+    /// The requests: the first line, a space, the body (Gasho: the hellos).
+    pub asked: Vec<str>
+}
+
+pub fn fake(kind: Kind, every_address: bool) -> Fake needs { std.sys.Net } {
+    let addr = if every_address { std.sys.SocketAddr.unspecified(0) } else { std.sys.SocketAddr.localhost(0) }
+    let l = match try std.sys.Net.listen(addr, std.sys.ListenOptions {}) {
+        .Ok(l) => move l
+        .Err(_) => {
+            assert false
+            std.os.from_raw(-1i32)
+        }
+    }
+    let port: u16 = std.sys.Net.local_port(l) catch { _ => { 0u16 } }
+    Fake { kind: kind, listener: std.os.into_raw(move l), port: port, hub: .None, redirect: .None, peers: Vec.new(), asked: Vec.new() }
+}
+
+pub fn url_of(f: Fake) -> str {
+    "http://127.0.0.1:${f.port}"
+}
+
+priv fn reply(status: str, body: str) -> str {
+    "HTTP/1.1 $status\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
+}
+
+/// The next whole request in `rx`: its first line and its body; what follows stays.
+priv fn take_request(mut rx: std.bytes.Bytes) -> Option<(str, str)> {
+    let end = match gasho.http.find_head_end(rx.view_of()) { .Some(e) => e, .None => { return .None } }
+    let head = std.text.from_utf8_lossy(rx.view_of()[0..end])
+    let length: u64 = 0
+    let lines = std.text.split(head, "\r\n")
+    for line in lines {
+        let l = gasho.config.lower(line.clone())
+        if l.starts_with("content-length:") {
+            length = gasho.hooks.digits(gasho.js.trim(l[15..l.len()].clone())) ?? 0
+        }
+    }
+    if rx.len() < end + 4 + length { return .None }
+    let body = std.text.from_utf8_lossy(rx.view_of()[(end + 4)..(end + 4 + length)])
+    let rest = std.slice.to_vec(rx.view_of()[(end + 4 + length)..rx.len()])
+    rx.clear()
+    rx.push_bytes(rest)
+    let first = lines[0].clone()
+    .Some((first, body))
+}
+
+priv fn close_peer(mut f: Fake, i: u64) needs { gasho.c.C } {
+    f.peers[i].closed = true
+    gasho.c.C.fd_close(f.peers[i].fd)
+}
+
+priv fn upgrade_of(rx: std.bytes.Bytes) -> str {
+    let head = std.text.from_utf8_lossy(rx.view_of())
+    let key = ""
+    for line in std.text.split(head, "\r\n") {
+        let l = line.clone()
+        if gasho.config.lower(l).starts_with("sec-websocket-key: ") { key = l[19..l.len()].clone() }
+    }
+    let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+}
+
+/// The first masked text frame in `rx` (the hello).
+priv fn hello_of(rx: std.bytes.Bytes) -> Option<str> {
+    let v = rx.view_of()
+    if v.len() < 2 { return .None }
+    let n = (v[1] & 0x7fu8).to_u64()
+    let at: u64 = 2
+    if n == 126 {
+        if v.len() < 4 { return .None }
+        n = v[2].to_u64() * 256 + v[3].to_u64()
+        at = 4
+    }
+    if v.len() < at + 4 + n { return .None }
+    let text = std.slice.to_vec(v[(at + 4)..(at + 4 + n)])
+    for i in 0..text.len() { text[i] = text[i] ^ v[at + i % 4] }
+    .Some(std.text.from_utf8_lossy(text))
+}
+
+/// Accepts and serves what is there, without waiting.
+pub fn pump(mut f: Fake) needs { std.sys.Net, gasho.c.C } {
+    let fds: Vec<i32> = [f.listener]
+    let events: Vec<i32> = [gasho.tn.READ]
+    let _ = gasho.c.C.poll(fds, mut events, 0i64)
+    if events[0] != 0 {
+        let l = std.os.from_raw(f.listener)
+        match try std.sys.Net.accept(l) {
+            .Ok(c) => f.peers.push(Peer { fd: std.os.into_raw(move c), rx: std.bytes.Bytes.new(), upgraded: false, closed: false })
+            .Err(_) => {}
+        }
+        let _ = std.os.into_raw(move l)
+    }
+    for i in 0..f.peers.len() {
+        if f.peers[i].closed { continue }
+        let one: Vec<i32> = [f.peers[i].fd]
+        let ready: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(one, mut ready, 0i64)
+        if ready[0] == 0 { continue }
+        let buf = Vec.filled<u8>(65536, 0)
+        let n = gasho.c.C.fd_read(f.peers[i].fd, mut buf)
+        if n <= 0 {
+            close_peer(mut f, i)
+            continue
+        }
+        f.peers[i].rx.push_bytes(buf[0..n.to_u64()])
+        if f.kind == .Gasho {
+            if !f.peers[i].upgraded {
+                if gasho.http.find_head_end(f.peers[i].rx.view_of()).is_some() {
+                    let answer = upgrade_of(f.peers[i].rx)
+                    let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str(answer))
+                    f.peers[i].rx.clear()
+                    f.peers[i].upgraded = true
+                } else if std.text.from_utf8_lossy(f.peers[i].rx.view_of()).starts_with("GET / ") {
+                    close_peer(mut f, i)
+                }
+                continue
+            }
+            if hello_of(f.peers[i].rx) is .Some(h) {
+                if f.peers[i].rx.len() > 0 && h.contains("\"type\":\"hello\"") {
+                    f.asked.push(h.clone())
+                    let welcome = "{\"type\":\"welcome\"}"
+                    let frame = std.bytes.Bytes.new()
+                    frame.push_byte(0x81u8)
+                    frame.push_byte(welcome.len().to_u8())
+                    frame.push_str(welcome)
+                    let _ = gasho.tn.write_all(f.peers[i].fd, frame.view_of())
+                }
+                f.peers[i].rx.clear()
+            }
+            continue
+        }
+        if f.kind == .Other {
+            f.asked.push(std.text.from_utf8_lossy(f.peers[i].rx.view_of()))
+            let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str(reply("200 OK", "{\"from\":\"another program\"}")))
+            close_peer(mut f, i)
+            continue
+        }
+        while !f.peers[i].closed {
+            let got = match take_request(mut f.peers[i].rx) { .Some(g) => g, .None => { break } }
+            let line = "${got.0} ${got.1}"
+            f.asked.push(line.clone())
+            let words = std.text.split(got.0.clone(), " ")
+            let path = if words.len() > 1 { words[1].clone() } else { "".clone() }
+            if f.kind == .Web && got.0.starts_with("CONNECT ") {
+                let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"))
+                continue
+            }
+            let answer = if f.kind == .Pair {
+                if got.0.starts_with("POST /api/pair ") {
+                    reply("200 OK", "{\"deviceId\":\"m-1\",\"name\":\"box\",\"token\":\"token-1\"}")
+                } else {
+                    reply("200 OK", "{}")
+                }
+            } else if path == "/" {
+                reply("200 OK", "")
+            } else if path == "/api/pair" {
+                reply("200 OK", "{\"deviceId\":\"m1\",\"name\":\"box\",\"token\":\"secret\"}")
+            } else if path == "/.well-known/gasho-hub" && f.redirect.is_some() {
+                "HTTP/1.1 302 Found\r\nlocation: ${f.redirect ?? "".clone()}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".clone()
+            } else if path == "/.well-known/gasho-hub" && f.hub.is_some() {
+                reply("200 OK", "{\"hub\":\"${f.hub ?? "".clone()}\"}")
+            } else {
+                reply("404 Not Found", "{}")
+            }
+            let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str(answer))
+            close_peer(mut f, i)
+        }
+    }
+}
+
+pub fn stop(mut fakes: Vec<Fake>) needs { gasho.c.C } {
+    for i in 0..fakes.len() {
+        for j in 0..fakes[i].peers.len() {
+            if !fakes[i].peers[j].closed { close_peer(mut fakes[i], j) }
+        }
+        gasho.c.C.fd_close(fakes[i].listener)
+    }
+}

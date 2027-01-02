@@ -96,8 +96,8 @@ pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.
     // The daemon's own settings, read by every command; a value set in the shell wins.
     let file = gasho.util.join(state_dir(), "daemon.env")
     try { gasho.envfile.load(file)? } catch {
-        std.sys.IoError { .. } => std.sys.Stdio.eprintln("could not read $file")
-        std.Malformed { .. } => std.sys.Stdio.eprintln("could not read $file")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("could not read $file: ${gasho.fsx.rust_error(kind)}")
+        std.Malformed { .. } => std.sys.Stdio.eprintln("could not read $file: stream did not contain valid UTF-8")
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = gasho.config.take_code()
@@ -238,7 +238,7 @@ priv fn register_with(server: str, code: str, given: Option<str>, allow_http: bo
     }
     let file = gasho.config.credentials_path()
     try { gasho.config.save_credentials(file, creds)? } catch {
-        std.sys.IoError { .. } => { fail Failed { message: "$file: could not write" } }
+        std.sys.IoError { kind, .. } => { fail Failed { message: "$file: ${gasho.fsx.rust_error(kind)}" } }
     }
     out_line("registered \"${creds.name}\" (${creds.machine_id}) with ${creds.server}")
     out_line("saved to $file")

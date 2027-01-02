@@ -373,8 +373,11 @@ priv fn default_changed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
 }
 
 priv fn start_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent, move reply: Reply) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    let job = match try { d.accounts.book.login_begin(agent)? } {
-        .Ok(j) => j
+    let begun = try d.accounts.book.login_begin(agent)
+    // One login per agent: a code waiting on the one given up is answered.
+    answer_given_up(mut d)
+    let job = match move begun {
+        .Ok(j) => j.clone()
         .Err(e) => {
             tell(mut d)
             answer(mut d, reply, error_result(e.message))
@@ -398,6 +401,18 @@ priv fn start_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 priv fn answer_code(mut d: gasho.daemon.Daemon, login_id: str, move result: gasho.proto.CommandResult) {
     if d.accounts.waiting.codes.remove(login_id.clone()) is .Some(request_id) {
         answer(mut d, .Hub(request_id.clone()), move result)
+    }
+}
+
+/// Answers the codes whose login is no longer listed (given up: it took too long, or another was started): its CLI is
+/// stopped, as the Rust version's login_code sees it end.
+pub fn answer_given_up(mut d: gasho.daemon.Daemon) {
+    for login_id in d.accounts.waiting.codes.keys() {
+        let listed = false
+        for l in d.accounts.book.logins {
+            if l.shown.login_id == login_id { listed = true }
+        }
+        if !listed { answer_code(mut d, login_id, error_result("ログインできませんでした。もう一度ログインを始めてください。")) }
     }
 }
 
@@ -431,7 +446,7 @@ pub fn on_account_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
                 .Err(e) => error_result(e.message)
             }
             // A code waiting for its answer is of a login whose CLI is stopped.
-            answer_code(mut d, r.login_id, error_result("ログインできませんでした。もう一度ログインを始めてください。"))
+            answer_given_up(mut d)
             tell(mut d)
             answer(mut d, .Hub(r.request_id.clone()), move result)
             .None

@@ -278,6 +278,7 @@ pub struct LtClaude {
     /// The /model picker while it is open (its cursor's row), and the model's row (3: Sonnet).
     pub picker: Option<u64> = .None
     pub model: u64 = 3u64
+    pub fast: bool = false
 }
 
 pub fn lt_box_rows(text: str) -> Vec<str> {
@@ -498,6 +499,11 @@ pub fn lt_pump_claude(mut s: LtClaude, now: u64) needs { std.sys.Fs, gasho.c.C }
                 continue
             }
             s.conversation.push("❯ $text")
+            if text == "/fast on" {
+                s.fast = true
+                s.conversation.push("  ⎿  Fast mode ON".clone())
+                continue
+            }
             s.submitted.push(move text)
             continue
         }
@@ -603,7 +609,8 @@ pub fn lt_ansi(mut s: LtClaude, now: u64) -> str needs { std.sys.Fs, gasho.c.C }
     }
     for i in hidden..rows.len() { lines.push(rows[i].clone()) }
     lines.push("─".repeat(50u64))
-    lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".clone())
+    // With fast mode on, Claude Code shows its mark there.
+    lines.push(if s.fast { "  ↯ ? for shortcuts".clone() } else { "  ⏵⏵ auto mode on (shift+tab to cycle)".clone() })
     lines.push("".clone())
     std.text.join(lines, "\n")
 }

@@ -15,6 +15,8 @@ pub linear struct Conn {
     poller: std.sys.Poller
     /// 0 without TLS, else a handle of blood/native.
     tls: u64
+    /// Sending gives up at this deadline (`after_ms`); 0 waits as long as it takes.
+    send_by: u64
 }
 
 /// What `Conn.wait` saw.
@@ -105,7 +107,7 @@ pub fn connect(host: str, port: u16, tls: bool, deadline: u64) -> Conn needs { s
 pub fn retls(move c: Conn, tls_host: Option<str>, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
     match tls_host {
         .Some(host) => {
-            let Conn { fd, poller, tls } = move c
+            let Conn { fd, poller, tls, send_by: _ } = move c
             let p = move poller
             std.sys.Poll.close(mut p) catch { _ => {} }
             open_over(move fd, .Some(host.clone()), deadline)?
@@ -131,7 +133,7 @@ pub fn open_over(move fd: std.os.Fd, tls_host: Option<str>, deadline: u64) -> Co
             fail Bad { message: "could not watch the socket" }
         }
     }
-    let conn = Conn { fd: move fd, poller: move poller, tls: 0 }
+    let conn = Conn { fd: move fd, poller: move poller, tls: 0, send_by: 0 }
     if tls_host is .Some(host) {
         let bare = host.clone()
         if bare.starts_with("[") && bare.ends_with("]") { bare = bare[1..bare.len() - 1].clone() }
@@ -178,7 +180,7 @@ priv fn Conn.tls_failure(c: Conn) -> str needs { gasho.native.Native } {
     gasho.native.result_text(gasho.native.Native.tls_error(c.tls))
 }
 
-priv fn Conn.flush_tls(mut c: Conn) needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+priv fn Conn.flush_tls(mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
     let buf = Vec.filled<u8>(17000, 0)
     while true {
         let k = gasho.native.Native.tls_take(c.tls, mut buf)
@@ -188,10 +190,62 @@ priv fn Conn.flush_tls(mut c: Conn) needs { std.sys.Net, gasho.native.Native } f
     }
 }
 
-priv fn Conn.send_raw(c: Conn, bytes: [u8]) needs { std.sys.Net } fails { Bad } {
-    try { std.sys.Net.send(c.fd, bytes)? } catch {
+priv fn Conn.send_raw(c: Conn, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Bad } {
+    if c.send_by == 0 {
+        try { std.sys.Net.send(c.fd, bytes)? } catch {
+            std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
+        }
+        return
+    }
+    // Without blocking, so that a peer that reads nothing cannot hold the thread past the deadline.
+    try { std.sys.Net.set_nonblocking(c.fd, true)? } catch {
         std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
     }
+    let tx = std.bytes.Bytes.with_capacity(bytes.len())
+    tx.push_bytes(bytes)
+    let at: u64 = 0
+    let failed = ""
+    while at < tx.len() {
+        match try std.sys.Net.send_from(c.fd, tx, at) {
+            .Ok(n) => {
+                at += n
+                if n == 0 && !c.wait_writable() {
+                    failed = "timed out".clone()
+                    break
+                }
+            }
+            .Err(e) => {
+                match e.kind {
+                    .WouldBlock => {
+                        if !c.wait_writable() {
+                            failed = "timed out".clone()
+                            break
+                        }
+                    }
+                    _ => {
+                        failed = io_message(e)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let _ = try std.sys.Net.set_nonblocking(c.fd, false)
+    if failed != "" { fail Bad { message: failed } }
+}
+
+/// Waits until the socket takes more, until `send_by`; false when it did not.
+priv fn Conn.wait_writable(c: Conn) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let left = remaining(c.send_by)
+    if left == 0 { return false }
+    let poller = match try std.sys.Poll.open() { .Ok(p) => p, .Err(_) => { return false } }
+    let ready = try {
+        std.sys.Poll.register_fd(mut poller, c.fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Writable))?
+        let events: std.Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut poller, mut events, .Some(left))? > 0
+    }
+    std.sys.Poll.close(mut poller) catch { _ => {} }
+    ready.ok() ?? false
 }
 
 /// Gives ciphertext to rustls.
@@ -206,7 +260,12 @@ priv fn Conn.feed(mut c: Conn, data: [u8]) needs { gasho.native.Native } fails {
 }
 
 /// Sends all of `bytes`.
-pub fn Conn.send_all(mut c: Conn, bytes: [u8]) needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+/// Sending fails at `deadline` from now on; 0 for no limit.
+pub fn Conn.send_by(mut c: Conn, deadline: u64) {
+    c.send_by = deadline
+}
+
+pub fn Conn.send_all(mut c: Conn, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
     if c.tls == 0 {
         c.send_raw(bytes)?
         return
@@ -248,7 +307,7 @@ pub fn Conn.wait(mut c: Conn, deadline: u64) -> Waited needs { std.sys.Poll, std
 }
 
 /// Reads what is there into `into`, without waiting: the count, or None when the connection is closed.
-pub fn Conn.read_ready(mut c: Conn, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net, gasho.native.Native } fails { Bad } {
+pub fn Conn.read_ready(mut c: Conn, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
     if c.tls == 0 {
         let got = try { std.sys.Net.recv_upto(c.fd, mut into, 65536)? } catch {
             std.sys.IoError { kind, path } => { fail Bad { message: io_message(std.sys.IoError { kind: kind, path: path }) } }
@@ -298,7 +357,7 @@ pub fn Conn.recv(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> Got n
 }
 
 pub fn Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll, gasho.native.Native } {
-    let Conn { fd, poller, tls } = move c
+    let Conn { fd, poller, tls, send_by: _ } = move c
     if tls != 0 { gasho.native.Native.tls_free(tls) }
     let p = move poller
     std.sys.Poll.close(mut p) catch { _ => {} }

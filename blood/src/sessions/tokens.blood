@@ -67,7 +67,9 @@ priv fn truthy(v: Option<gasho.json.Value>) -> bool {
 priv fn count_of(u: gasho.json.Value, key: str) -> i64 {
     match u.get(key) {
         .Some(v) => match v.as_f64() {
-            .Some(n) => if n.is_finite() && n > 0.0 { gasho.proto.int_from_json(v) ?? 0 } else { 0 }
+            // Capped: no reply uses that many, and a sum of a broken file's numbers must not overflow (which would
+            // stop the daemon).
+            .Some(n) => if n.is_finite() && n > 0.0 { std.num.min(gasho.proto.int_from_json(v) ?? 0, 1000000000000) } else { 0 }
             .None => 0
         }
         .None => 0

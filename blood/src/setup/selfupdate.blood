@@ -892,6 +892,7 @@ pub fn Updater.confirm(mut u: Updater, now: i64) -> bool needs { std.sys.Fs, std
     }
     gasho.util.log("${u.version} started well; it is no longer on trial")
     u.load(now)
+    u.settle_service()
     true
 }
 

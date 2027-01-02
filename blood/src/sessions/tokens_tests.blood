@@ -195,3 +195,20 @@ test "a forks days and branch" {
         assert all[0].0 == "2026-11-18" && all[0].1 == 2200
     }
 }
+
+// A transcript may hold any numbers: the sums of them must not overflow and stop the process.
+test "huge token counts do not trap" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let big = "9223372036854775807"
+        let usage = "{\"input_tokens\":$big,\"output_tokens\":$big,\"cache_creation_input_tokens\":$big,\"cache_read_input_tokens\":$big}"
+        let found = usage_of_line(reply("m1", "2026-11-18T01:00:00Z", usage, "").trim())
+        assert found.is_some()
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-tokens-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("s.jsonl")?
+        write(file, join([reply("m1", "2026-11-18T01:00:00Z", usage, ""), reply("m2", "2026-11-18T01:01:00Z", usage, "")]))?
+        let c = TokenCounter.new(file, Option.None)
+        let _ = c.update()
+        assert c.totals().sum() == 8000000000000
+    }
+}

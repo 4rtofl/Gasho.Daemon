@@ -65,7 +65,7 @@ priv fn of_a_snap(p: str) -> bool needs { std.sys.Fs } {
         if has_component(r, "snap") { return true }
     }
     // Ubuntu's /usr/bin/chromium-browser is a script that runs the snap.
-    let small = match try std.sys.Fs.stat(p) { .Ok(s) => s.len < 65536u64, .Err(_) => false }
+    let small = match gasho.fsx.stat_follow(p) { .Some(s) => s.len < 65536u64, .None => false }
     small && (match gasho.fsx.read_text(p) { .Some(t) => t.contains("/snap/bin/"), .None => false })
 }
 

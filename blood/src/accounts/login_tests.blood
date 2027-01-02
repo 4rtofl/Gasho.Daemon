@@ -557,3 +557,9 @@ test "logging antigravity out forgets an added account and logs home out of its 
         assert t_row(t.book, .Antigravity, HOME).status == .LoginRequired
     }
 }
+
+// How often a CLI asks again is counted in what it wrote, which may hold any characters (str::matches of accounts.rs).
+test "the asks of a CLI are counted in output that is not ASCII" {
+    assert count_of("ようこそ ✳ Paste code here ✳ Paste code here", "Paste code") == 2u64
+    assert count_of("→", "Paste code") == 0u64
+}

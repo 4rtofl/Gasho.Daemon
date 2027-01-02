@@ -690,6 +690,12 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
             }
             _ => { return .Err(NOT_STARTED.clone()) }
         }
+        // One that goes on again is read again once it has ended.
+        let going: Vec<str> = []
+        for f in looked.found { if state_of(f.info).is_some() { going.push(f.info.session_id.clone()) } }
+        let kept: Vec<(str, SubState)> = []
+        for e in ended { if !going.contains(e.0.clone()) { kept.push((e.0.clone(), e.1.copy_of())) } }
+        ended = move kept
         for e in looked.ended {
             let there = false
             for x in ended { if x.0 == e.0 { there = true } }

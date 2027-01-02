@@ -4051,3 +4051,75 @@ test "an input reports only its own outcome not that of an earlier queued input"
         std.sync.Shared.release_mutex(move st)
     }
 }
+
+// Rust: busy::tests::a_slash_command_begun_before_a_restart_is_found_in_the_transcript_and_not_typed_twice
+test "a slash command begun before a restart is found in the transcript and not typed twice" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        lt_typing_setup(mut d, f)
+        lt_status(f, "busy")
+        lt_tracked_setup(mut d, f, "busy", .Busy)
+        let file = "${f.dir}/managed.json"
+        assert lt_queued_in(lt_send(mut d, mut l, fake, "/compact")) == "true"
+        lt_status(f, "idle")
+        std.sync.Shared.with_mutex(st, { mut c => c.read_at_paste = .Some(file.clone()) })
+        lt_flush(mut d, mut l, fake, LT_SID)
+        // gasho-daemon restarts with the file as it was just before the first key.
+        let then = std.sync.Shared.with_mutex(st, { mut c => c.read_then.clone() })
+        lt_write(file, then)
+        let read = gasho.managed.read_saved(file)
+        let list: Vec<gasho.managed.ManagedSession> = read.0 ?? Vec.new()
+        d.sessions.managed.remove(LT_SID)
+        for m in move list { let _ = d.sessions.managed.add_loaded(move m) }
+        assert d.sessions.managed.waiting(LT_SID)[0].recheck
+        // Claude Code records a slash command as the command, not as a message.
+        lt_mkdirs("${f.claude_dir}/projects/p")
+        let transcript = "${f.claude_dir}/projects/p/$LT_SID.jsonl"
+        lt_write(transcript, "")
+        lt_records(transcript, ["{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<command-message>compact</command-message>\\n<command-name>/compact</command-name>\\n<command-args></command-args>\"}}".clone()])
+        lt_retry(mut d, mut l, fake)
+        assert d.sessions.managed.pending(LT_SID) == 0u64
+        assert lt_submitted(st) == "/compact"
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: busy::tests::an_input_with_fast_switches_the_model_first_then_fast_mode_and_then_types_the_text
+test "an input with fast switches the model first then fast mode and then types the text" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        lt_typing_setup(mut d, f)
+        lt_tracked_setup(mut d, f, "idle", .Idle)
+        let r = lt_input(mut d, mut l, fake, "r1", LT_SID, "急いで直して", Switches { model: .Some("opus".clone()), fast: .Some(true) }, Vec.new(), .Screen)
+        assert lt_at(r, "unapplied") == "null"
+        assert lt_submitted(st) == "急いで直して"
+        let order = std.sync.Shared.with_mutex(st, { mut c => std.text.join(c.conversation, "|") })
+        let model = order.find("❯ /model") ?? 100000u64
+        let fast = order.find("❯ /fast on") ?? 0u64
+        assert model < fast
+        assert std.sync.Shared.with_mutex(st, { mut c => c.fast })
+        let tracked = d.sessions.tracked[tracked_index(d, LT_SID) ?? 0u64].fast
+        assert tracked == .Some(true)
+        // Asked again with fast mode on: nothing to type before the text.
+        assert switches_needed(d, LT_SID, gasho.managed.QueuedInput { text: "x".clone(), fast: .Some(true) }, .None).fast.is_none()
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}

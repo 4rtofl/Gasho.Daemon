@@ -27,3 +27,18 @@ test "pretty form" {
     let v = try { parse("{\"a\":{},\"b\":[1]}")? } catch { Bad { .. } => Value.Null }
     assert write_pretty(v) == "{\n  \"a\": {},\n  \"b\": [\n    1\n  ]\n}"
 }
+
+// serde_json's words and positions, as the Rust version's visual_check answers them.
+test "a text that is not JSON is refused where serde_json refuses it" {
+    assert round("1.") == "EOF while parsing a value at line 1 column 2"
+    assert round("1.x") == "invalid number at line 1 column 3"
+    assert round("1e") == "EOF while parsing a value at line 1 column 2"
+    assert round("-") == "EOF while parsing a value at line 1 column 1"
+    assert round("\"a\\q\"") == "invalid escape at line 1 column 4"
+    assert round("\"a\nb\"") == "control character (\\u0000-\\u001F) found while parsing a string at line 2 column 0"
+    assert round("\"\\u12\"") == "EOF while parsing a string at line 1 column 6"
+    assert round("\"\\u12zz\"") == "invalid escape at line 1 column 7"
+    assert round("\"\\ud800x\"") == "unexpected end of hex escape at line 1 column 8"
+    assert round("\"\\ud800\\u0041\"") == "lone leading surrogate in hex escape at line 1 column 13"
+    assert round("1e999") == "number out of range at line 1 column 5"
+}

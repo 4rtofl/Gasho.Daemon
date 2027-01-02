@@ -64,6 +64,8 @@ pub enum Event {
     Installed { version: str, error: Option<str> }
     /// The hook server of the version on trial answered (None), or why not.
     TrialAnswered { problem: Option<str> }
+    /// The running processes (self_update::list_processes), for the versions to remove.
+    Processes { list: Option<str> }
 }
 
 /// Removes what an older gasho-daemon kept of the release channel.
@@ -322,7 +324,7 @@ priv fn switch_if_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
     changed(mut d)
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
     match move e {
         .Checking { version } => {
             d.updates.updater.step(version, .Check, gasho.time.now_ms())
@@ -339,7 +341,8 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                     d.updates.waiting = .Some(Waiting { version: version.clone(), until: std.sys.Clock.now() + WAIT_INPUTS_MS * 1000000u64, said: false })
                 }
             }
-            changed(mut d)
+            // On success, what comes next (the wait, the restart) tells it.
+            if d.updates.waiting.is_none() { changed(mut d) }
             switch_if_ready(mut d, mut l)
         }
         .TrialAnswered { problem } => {
@@ -351,28 +354,38 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 .None => confirm(mut d, mut l)
             }
         }
+        .Processes { list } => {
+            if list is .Some(ps) {
+                if !d.updates.updater.prune_with(ps, gasho.time.now_ms()).is_empty() { changed(mut d) }
+            }
+        }
     }
 }
 
-priv fn confirm(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+priv fn confirm(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
     if !d.updates.updater.confirm(gasho.time.now_ms()) { return }
     changed(mut d)
-    d.updates.updater.settle_service()
     // Confirmed already: a folder that cannot be removed is no reason to end this version.
-    prune(mut d)
+    prune(mut d, mut l)
 }
 
 /// Removes the folders of the versions no longer used (Updater::prune), telling the Gasho server when some were.
-priv fn prune(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    if gasho.selfupdate.list_processes() is .Some(ps) {
-        if !d.updates.updater.prune_with(ps, gasho.time.now_ms()).is_empty() { changed(mut d) }
-    }
+priv fn prune(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // `ps` may take up to 10 seconds: off the main loop.
+    let post = gasho.rt.post(l)
+    let _ = gasho.rt.spawn(mut l, move post, { move p => prune_thread(move p) }, { move p => gasho.rt.done(move p) })
+}
+
+priv fn prune_thread(move post: gasho.rt.Post<gasho.daemon.Event>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let list = provide { std.mem.Arena } { gasho.selfupdate.list_processes() }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Updates(Event.Processes { list: list }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
 }
 
 /// A timer of this part ("updates.").
 pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     if name == "updates.prune" {
-        prune(mut d)
+        prune(mut d, mut l)
     } else if name == "updates.limit" {
         fail_trial(mut d, "起動が${TRIAL_START_LIMIT_MS / 60000}分のうちに終わりませんでした。")
     } else if name == "updates.confirm" {

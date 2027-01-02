@@ -26,7 +26,7 @@ senju_update::the_apps_are_told_the_latest_gasho_senju_and_a_senjus_update	skipp
 util::a_program_that_a_test_writes_runs_at_once_while_other_threads_start_processes	skipped	Rust の試験の道具の確かめ（複数スレッドの fork と書き込み中のファイル）。std の子プロセスを使う
 util::commands_and_long_processes_started_at_once_have_no_pipe_of_one_another_and_each_command_returns_as_it_ends	skipped	同上。std の子プロセスが pipe を持ち合わないことは std の責任
 util::iso_time_is_as_javascript_writes_it	ported	blood/src/core/time_tests.blood
-util::raised_open_files_stays_within_the_hard_limit_and_never_lowers	skipped	daemon.blood の raise_open_files にまとめた（純粋な関数に分けていない）
+util::raised_open_files_stays_within_the_hard_limit_and_never_lowers	ported	blood/src/daemon/open_files_tests.blood "the raised limit of open files stays within the hard limit and never lowers"
 util::clip_counts_as_javascript	ported	blood/src/core/util_tests.blood
 util::input_summary_picks_as_util_ts	ported	blood/src/core/util_tests.blood
 util::paths_as_node	ported	blood/src/core/util_tests.blood
@@ -45,16 +45,16 @@ config::another_port_of_the_same_host_and_https_in_place_of_http_are_followed_al
 config::http_is_told_of_but_for_this_machine_and_tailscale	ported	blood/src/core/config_tests.blood
 config::http_to_a_public_ip_address_is_registered_with_only_when_allowed	ported	blood/src/core/config_tests.blood
 config::the_registration_is_saved_for_this_user_only_and_read_back_a_missing_or_incomplete_file_says_to_register_again	ported	blood/src/core/config_tests.blood
-config::a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before	skipped	書き込みの途中で切る仕掛け（ulimit で試験を起こし直す）が Blood の試験にない
+config::a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before	ported	blood/src/programtests/registration_save_tests.blood "a registration that cannot be saved or is cut short leaves the one before"
 config::a_registration_that_is_a_link_is_saved_in_the_file_it_links_to	ported	blood/src/core/config_tests.blood
 config::the_gasho_servers_new_url_is_kept_with_the_same_token_and_machine	ported	blood/src/core/config_tests.blood
 config::credentials_round_trip_in_the_ts_form	ported	blood/src/core/config_tests.blood
-hooks::the_hook_socket_is_its_owners_alone_in_a_folder_that_is_too	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
-hooks::the_port_takes_the_questions_and_the_status_line_of_older_sessions_and_refuses_the_other_hooks	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
+hooks::the_hook_socket_is_its_owners_alone_in_a_folder_that_is_too	ported	blood/src/daemon/hooks_in_tests.blood "the hook socket is its owner's alone, in a folder that is too"
+hooks::the_port_takes_the_questions_and_the_status_line_of_older_sessions_and_refuses_the_other_hooks	ported	blood/src/daemon/hooks_in_tests.blood "the port takes the questions and the status line of older sessions and refuses the other hooks"
 hooks::the_relays_url_names_the_socket_it_goes_to	ported	blood/src/hooks/install_tests.blood "the relays URL names the socket it goes to"
-hooks::the_hook_server_holds_a_hook_until_it_is_answered_and_answers_others_at_once	skipped	未移植（後続の作業）: 保留する hook（セッションの中心）
+hooks::the_hook_server_holds_a_hook_until_it_is_answered_and_answers_others_at_once	ported	blood/src/daemon/hooks_in_tests.blood "the hook server holds a hook until it is answered and answers others at once"
 hooks::the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message	ported	blood/src/daemon/hooks_in_tests.blood（the prompt hook is answered at once with what is told with the message）
-hooks::hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then	skipped	未移植（後続の作業）: 保留する hook（セッションの中心）
+hooks::hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then	ported	blood/src/daemon/hooks_in_tests.blood "the hook server answers a pre tool use only when claude code may go on with the tool call"
 hooks::installed_hook_events_lists_the_events_sent_to_gasho_so_an_install_without_permission_request_can_be_told_apart	ported	blood/src/hooks/install_tests.blood "installed hook events lists the events sent to Gasho so an install without PermissionRequest can be told apart"
 hooks::summarizes_as_hooks_ts	ported	blood/src/hooks/hooks_tests.blood
 hooks::hooks_config_runs_the_relay_with_no_secret_in_it	ported	blood/src/hooks/install_tests.blood "hooks config runs the relay with no secret in it"
@@ -63,24 +63,24 @@ hooks::relay_programs_gives_the_program_of_each_relays_hook_unquoted	ported	bloo
 hooks::a_version_relays_when_its_usage_lists_hooks_relay	ported	blood/src/hooks/install_tests.blood "a version relays when its usage lists hooks relay"
 hooks::hooks_back_to_http_puts_the_http_ones_with_the_secret_in_place_of_the_relays_and_keeps_the_rest	ported	blood/src/hooks/install_tests.blood "hooks back to HTTP puts the HTTP ones with the secret in place of the relays and keeps the rest"
 hooks::the_hooks_go_back_to_http_when_current_goes_to_a_version_without_the_relay	ported	blood/src/hooks/install_tests.blood "the hooks go back to HTTP when current goes to a version without the relay"
-hooks::the_relay_passes_a_hook_and_its_answer_with_the_secret	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
+hooks::the_relay_passes_a_hook_and_its_answer_with_the_secret	ported	blood/src/daemon/hooks_in_tests.blood "the relay passes a hook and its answer with the secret"
 hook_relay::the_hooks_after_a_stop_wait_for_what_the_plugins_say	ported	blood/src/hooks/hooks_tests.blood
 hook_relay::a_stop_goes_without_a_notification_when_the_plugins_say_nothing_or_fail	ported	blood/src/hooks/hooks_tests.blood
 hub_client::settings_of_the_orchestration_that_cannot_be_read_stand_for_none_and_any_other_message_is_left_alone	ported	blood/src/hub/hub_tests.blood
-hub_client::a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
+hub_client::a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile	ported	blood/src/hub/link_tests.blood "a silent gasho server is connected to again and gets the hook events kept meanwhile"
 hub_client::what_conversations_gained_before_the_first_connection_goes_out_in_order_ahead_of_the_hook_events	ported	blood/src/hub/hub_tests.blood
 hub_client::of_what_conversations_gained_before_the_first_connection_the_oldest_goes_past_a_number_and_a_size	ported	blood/src/hub/hub_tests.blood
-hub_client::a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
+hub_client::a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again	ported	blood/src/hub/link_tests.blood "a gasho server that falls silent while a message is sent is connected to again"
 hub_client::an_answer_too_large_for_the_gasho_server_goes_as_an_error_and_the_connection_stays	ported	blood/src/hub/hub_tests.blood
 hub_client::what_is_no_answer_and_too_large_is_dropped_and_the_log_says_its_type_and_size_only	ported	blood/src/hub/hub_tests.blood
-hub_client::a_gasho_server_that_only_pings_is_kept	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::a_server_that_takes_the_connection_and_answers_nothing_is_connected_to_again	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::where_gasho_web_answers_it_finds_the_gasho_server_at_well_known_keeps_its_url_and_stays_with_it	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::without_an_answer_at_well_known_it_keeps_connecting_to_the_same_url	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::a_gasho_server_that_was_named_and_refuses_the_machine_is_not_kept_nor_does_it_stop_the_connecting	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::a_url_on_another_host_or_with_a_user_name_is_not_connected_to_and_the_log_says_once_to_register_again	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::a_redirect_to_another_port_of_the_same_host_is_followed_to_the_gasho_server	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
-hub_client::the_answer_at_well_known_is_the_origin_of_an_http_url_or_nothing	skipped	未移植。偽のサーバーで起動・再接続・拒否は Rust 版と並べて確認した
+hub_client::a_gasho_server_that_only_pings_is_kept	ported	blood/src/hub/link_tests.blood "a gasho server that only pings is kept"
+hub_client::a_server_that_takes_the_connection_and_answers_nothing_is_connected_to_again	ported	blood/src/hub/link_tests.blood "a server that takes the connection and answers nothing is connected to again"
+hub_client::where_gasho_web_answers_it_finds_the_gasho_server_at_well_known_keeps_its_url_and_stays_with_it	ported	blood/src/hub/link_tests.blood "where gasho web answers, the gasho server named at well-known is found, kept and stayed with"
+hub_client::without_an_answer_at_well_known_it_keeps_connecting_to_the_same_url	ported	blood/src/hub/link_tests.blood "without an answer at well-known it keeps connecting to the same url"
+hub_client::a_gasho_server_that_was_named_and_refuses_the_machine_is_not_kept_nor_does_it_stop_the_connecting	ported	blood/src/hub/link_tests.blood "a named gasho server that refuses the machine is not kept and the connecting goes on"
+hub_client::a_url_on_another_host_or_with_a_user_name_is_not_connected_to_and_the_log_says_once_to_register_again	ported	blood/src/programtests/hub_url_tests.blood "a URL on another host or with a user name is not connected to, and the log says once to register again"
+hub_client::a_redirect_to_another_port_of_the_same_host_is_followed_to_the_gasho_server	ported	blood/src/hub/link_tests.blood "a redirect to another port of the same host is followed to the gasho server"
+hub_client::the_answer_at_well_known_is_the_origin_of_an_http_url_or_nothing	ported	blood/src/hub/link_tests.blood "the answer at well-known is the origin of an http url or nothing"
 machine::meminfo	ported	blood/src/core/machine_tests.blood
 machine::vm_stat	ported	blood/src/core/machine_tests.blood
 machine::versions	ported	blood/src/core/machine_tests.blood
@@ -90,3 +90,24 @@ machine::a_vm_stat_that_cannot_be_read_tells_nothing_and_used_never_passes_the_t
 machine::the_version_is_read_from_what_codex_version_prints	ported	blood/src/core/machine_tests.blood
 machine::only_not_logged_in_asks_for_a_login_another_failure_of_the_command_is_not_known	ported	blood/src/core/machine_tests.blood
 machine::auth_status_keeps_only_login_and_a_reported_subscription_type	ported	blood/src/core/machine_tests.blood
+hook_socket::with_its_port_taken_gasho_daemon_starts_says_so_and_the_hooks_of_the_settings_reach_it_through_its_socket	ported	blood/src/programtests/hook_socket_tests.blood "with its port taken gasho-daemon starts, says so, and the hooks reach it through its socket"
+hook_socket::a_question_and_the_status_line_of_an_older_session_arrive_through_the_port_and_its_other_hooks_do_not	ported	blood/src/programtests/hook_socket_tests.blood "a question and the status line of an older session arrive through the port, and its other hooks do not"
+hook_socket::a_second_gasho_daemon_with_the_same_state_folder_does_not_start_and_the_first_keeps_its_socket	ported	blood/src/programtests/hook_socket_tests.blood "a second gasho-daemon with the same state folder does not start, and the first keeps its socket"
+hook_socket::gasho_daemon_goes_on_when_its_log_cannot_be_written	ported	blood/src/programtests/hook_socket_tests.blood "gasho-daemon goes on when its log cannot be written"
+hook_socket::a_daemon_env_that_cannot_be_read_ends_nothing_when_that_cannot_be_written_either	ported	blood/src/programtests/hook_socket_tests.blood "a daemon.env that cannot be read ends nothing when that cannot be written either"
+hook_socket::a_line_of_the_log_has_its_time_and_gasho_daemon_before_what_it_says	ported	blood/src/programtests/hook_socket_tests.blood "a line of the log has its time and gasho-daemon before what it says"
+hook_socket::http_hooks_of_an_older_install_become_relays_when_gasho_daemon_starts_and_a_permission_request_reaches_it	ported	blood/src/programtests/hook_socket_tests.blood "HTTP hooks of an older install become relays at the start, and a permission request reaches it"
+hook_socket::only_gashos_http_hooks_are_replaced_when_gasho_daemon_starts_and_what_was_there_is_kept_in_a_backup	ported	blood/src/programtests/hook_socket_tests.blood "only Gasho's HTTP hooks are replaced at the start, and what was there is kept in a backup"
+hook_socket::settings_with_no_http_hook_for_its_port_stay_as_they_are_when_gasho_daemon_starts	ported	blood/src/programtests/hook_socket_tests.blood "settings with no HTTP hook for its port stay as they are at the start"
+hook_socket::gasho_daemon_starts_and_says_why_when_the_settings_cannot_be_read_or_written	ported	blood/src/programtests/hook_socket_tests.blood "gasho-daemon starts and says why when the settings cannot be read or written"
+hub_url::register_takes_http_to_a_public_ip_address_only_with_allow_http	ported	blood/src/programtests/hub_url_tests.blood "register takes http to a public IP address only with --allow-http"
+hub_url::a_code_in_gasho_code_goes_over_http_to_a_public_ip_address_only_with_allow_http	ported	blood/src/programtests/hub_url_tests.blood "a code in GASHO_CODE goes over http to a public IP address only with --allow-http"
+hub_url::register_and_doctor_tell_of_http_but_for_this_machine	ported	blood/src/programtests/hub_url_tests.blood "register and doctor tell of http but for this machine"
+hub_url::a_registration_over_http_stays_connected_and_the_log_tells_of_it_at_the_start	ported	blood/src/programtests/hub_url_tests.blood "a registration over http stays connected, and the log tells of it at the start"
+hub_url::a_url_that_is_not_followed_leaves_the_registration_and_the_log_and_doctor_say_to_register_again	ported	blood/src/programtests/hub_url_tests.blood "a URL that is not followed leaves the registration, and the log and doctor say to register again"
+hub_url::another_port_of_the_same_host_is_followed_and_kept_in_the_registration	ported	blood/src/programtests/hub_url_tests.blood "another port of the same host is followed and kept in the registration"
+registration_code::install_sh_registers_with_the_code_in_gasho_code_which_is_in_no_argument	ported	blood/src/programtests/registration_code_tests.blood "install.sh registers with the code in GASHO_CODE, which is in no argument"
+registration_code::register_takes_the_code_in_gasho_code_and_starts_nothing_with_it	ported	blood/src/programtests/registration_code_tests.blood "register takes the code in GASHO_CODE and starts nothing with it"
+registration_code::a_code_in_an_argument_registers_as_before_also_with_another_in_gasho_code	ported	blood/src/programtests/registration_code_tests.blood "a code in an argument registers as before, also with another in GASHO_CODE"
+registration_code::a_code_without_a_server_and_an_empty_one_register_nothing	ported	blood/src/programtests/registration_code_tests.blood "a code without a server and an empty one register nothing"
+registration_code::install_without_a_code_and_doctor_tell_to_register_with_gasho_hub	ported	blood/src/programtests/registration_code_tests.blood "install without a code, and doctor, tell to register with gasho-hub"

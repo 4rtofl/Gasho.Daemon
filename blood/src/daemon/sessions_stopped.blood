@@ -280,7 +280,7 @@ pub fn still_stopped(mut d: gasho.daemon.Daemon, e: gasho.automations.Event) -> 
     }
     let k = match kept_at(d, id) { .Some(k) => k, .None => { return .Told(false) } }
     // A message from Gasho waits to be typed: the person has answered.
-    if d.sessions.managed.pending(id) > 0u64 { return .Told(false) }
+    if d.sessions.managed.pending_inputs(id) > 0u64 { return .Told(false) }
     // None for a hibernated session: it has no Claude Code, and has not gone on.
     if d.sessions.managed.list[k].hibernated.is_none() { return .Check(d.sessions.managed.list[k].pid) }
     .Told(still_noted(d, id, e.at))

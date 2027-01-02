@@ -377,7 +377,8 @@ test "a UTF-8 text is told as before, with the name of its encoding when asked" 
             for encoding in ["auto".clone(), "UTF-8".clone()] {
                 let f = seen(dir, name, .Some(encoding.clone()))
                 assert f.encoding == .Some("UTF-8".clone())
-                assert f.text == known.text && f.writable == known.writable && f.binary == known.binary && f.size == known.size && f.hash == known.hash
+                // All the rest is what it was: mtime, path, image and tooLarge too.
+                assert read_json(dir, name, .Some(encoding.clone())).replace("\"encoding\":\"UTF-8\",", "") == read_json(dir, name, .None)
             }
         }
         // An app that does not ask for encodings is told what it was told before.

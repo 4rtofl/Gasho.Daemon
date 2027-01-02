@@ -145,3 +145,20 @@ test "usage of leaves out what it cannot read" {
         assert full.groups[0].models.len() == AGY_MODELS
     }
 }
+
+// Int::from_json and Int::from_f64 of codex_limits.rs: a fraction is rounded.
+test "a window's minutes and reset time with a fraction are rounded" {
+    let l: Option<gasho.proto.CodexLimits> = match try gasho.json.parse(r#"{"primary":{"usedPercent":3,"windowDurationMins":299.5,"resetsAt":1799249850.0006}}"#) {
+        .Ok(v) => limits_of_snapshot(.Some(v.clone()), .None, 1i64)
+        .Err(_) => Option<gasho.proto.CodexLimits>.None
+    }
+    let w: Option<gasho.proto.CodexLimitWindow> = match l {
+        .Some(x) => x.primary.clone()
+        .None => .None
+    }
+    assert w.is_some()
+    if w is .Some(p) {
+        assert p.minutes == .Some(300i64)
+        assert p.resets_at == .Some(1799249850001i64)
+    }
+}

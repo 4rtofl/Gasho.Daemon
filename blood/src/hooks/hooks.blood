@@ -186,8 +186,8 @@ priv fn automatic_prompt(prompt: str) -> bool {
     let rest = gasho.js.trim_start(prompt)
     for tag in ["<task-notification", "<agent-message", "<cross-session-message"] {
         if rest.starts_with(tag) && rest.len() > tag.len() {
-            let after = std.bytes.of_str(rest)[tag.len()]
-            if after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n' { return true }
+            let tail: str = rest[tag.len()..rest.len()].clone()
+            if tail.starts_with(">") || gasho.js.trim_start(tail).len() < tail.len() { return true }
         }
     }
     false
