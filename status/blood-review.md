@@ -77,7 +77,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ### 確かめの結果
 
-- 全試験（`sh test.sh --all-reaching`、部品あり）：1942 件中 1941 件が通り、**1 件が落ちた**（`gasho.daemon.components.what is asked of a screen after the handler answered is told once`。負荷で依頼が 2 通に分かれ、1 通 100 件の上限で落ちた分だけ番号が飛んだ。`status/blood-plugins.md` にある差。試験を、番号が昇順なら通すように直した。直した後は単独で通った）。skip は 1 件（本物のリリースのネットワーク試験）
+- 全試験（`sh test.sh --all-reaching`、部品あり）：1942 件中 1941 件が通り、**1 件が落ちた**（`gasho.daemon.components.what is asked of a screen after the handler answered is told once`。負荷で依頼が 2 通に分かれ、1 通 100 件の上限で落ちた分だけ番号が飛んだ。`status/blood-plugins.md` にある差。試験を、番号が昇順なら通すように直した。直した後は単独で通った）。そのあとの直し（Codex の名前の要求）は、`-k codex` の 251 件が通ることだけ確かめた。skip は 1 件（本物のリリースのネットワーク試験）
 - 突き合わせ（`--only plugins,plugin-host,wasm,codex,codex-sessions,files,git,media,folders,launch,setup,cli,browser,worktrees`、`--jobs 4`）：113 場面中 10 通り、103 が**落ちた**。記録と結果から `antigravity`・`qwen` の欄を除いて比べると、差が残るのは `cli/hook-commands`・`cli/usage`（`antigravity-hook(s)` が unported）と `cli/hooks`（`~/.gemini/config/hooks.json` が無い）の 3 件だけで、どれも Antigravity の分
 
 ### 何もせずに通る試験
@@ -98,11 +98,12 @@ SPDX-License-Identifier: MPL-2.0
 - (a) hub の hello の試験：偽の hub が `sessions.get` を返事を待たずに送り、`sent` との順が決まらなかった。100 ms の sleep を入れると必ず落ちることを確かめ、偽の hub が答えを読んでから送るように直した（試験の不具合）
 - (b) `deadlock in <std.rt>`：`sh test.sh gasho.ghrefs --all-reaching`（526 件）を 8 回流し、ほかの作業の負荷もあったが、1 度も出なかった。**原因は分かっていない**
 - 同じ繰り返しで `the answer written after the read for an earlier hook …` が 1 回落ちた。手本は paused time。実時間の固定の幅が原因だったので、読み取りが済むのを待ってから答えを書き、Stop からの時間で確かめる形に直した
-- (c)(d)：下の「残ること」
+- (c) codex の突き合わせを `--jobs 12` で 6 回流すと、`codex-sessions/222` が 1 回**落ちた**：`turn/start`（2 つ目）が `thread/name/set`（1 つ目の名前）を追い越した。名前を付ける要求を別スレッドで書いていたため。呼び出し側で先に書くように直し（`Sessions.tell_name`）、直した後は 8 回（24 場面 × 8）とも、`antigravity`・`qwen` 以外の差は無い。`model/list` と `account/rateLimits/read` の入れ替わりは、この繰り返しでは 1 度も出なかった
+- (d) `codex/49` の `accounts.codex` の差は、15 回の突き合わせで 1 度も出なかった。**原因は分かっていない**（手本は Codex を探すたびに account の状態を読み直すが、Blood は読み直さない。関係があるかは確かめていない）
 
 ### 対応表
 
-重なっていた行（94 件）を 1 件 1 行にした。`tests-shim.tsv` の skipped のうち、試験が `blood/` にあるものは移した先の表だけに残した。
+重なっていた行（数え直すと 94 件）を 1 件 1 行にした。`tests-shim.tsv` の skipped のうち、試験が `blood/` にあるものは移した先の表だけに残した。
 
 ### 違うまま残したもの
 
