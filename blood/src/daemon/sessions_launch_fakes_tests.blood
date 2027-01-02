@@ -192,6 +192,8 @@ pub struct LtStart {
     pub no_status: bool = false
     pub blank_for: Option<u64> = .None
     pub blank_until: u64 = 0u64
+    /// What the launch waited for, each time, in order.
+    pub slept: Vec<u64> = []
 }
 
 pub fn lt_start_new(f: LtFix) -> LtStart needs { gasho.c.C } {
@@ -707,7 +709,10 @@ pub layer Tty.LtStarting(state: view std.sync.Shared<std.sync.Mutex<LtStart>>): 
         })
     }
 
-    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn sleep(ms: u64) {
+        std.sync.Shared.with_mutex(state, { mut s => s.slept.push(ms) })
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    }
     fn now() -> u64 { lt_now() }
 }
 

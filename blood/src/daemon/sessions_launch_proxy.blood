@@ -456,14 +456,17 @@ pub fn record_of(id: str) -> Option<gasho.managed.ManagedSession> needs { Main }
     match Main.ask(Ask.Record(id.clone())) { .Record(r) => move r, _ => .None }
 }
 
-/// Waits for a refresh of the sessions to end (refresh_wait).
+/// Waits for a refresh of the sessions to end (refresh_wait). The Rust version is told when it has; here it is asked,
+/// soon at first, as a refresh often takes only a few milliseconds.
 pub fn wait_refresh() needs { Main, Tty } {
     let ticket = num(Ask.RefreshStart)
     let waited: u64 = 0
+    let step: u64 = 1
     while waited < 90000u64 {
         if yes(Ask.Waited(ticket.to_u64())) { return }
-        Tty.sleep(20u64)
-        waited += 20u64
+        Tty.sleep(step)
+        waited += step
+        step = if step < 10u64 { step * 2u64 } else { 20u64 }
     }
 }
 
