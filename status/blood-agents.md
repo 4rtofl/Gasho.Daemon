@@ -26,6 +26,7 @@ SPDX-License-Identifier: MPL-2.0
 - release のビルド：通り
 - 全試験（`GASHO_PROBES` あり）：2318 件中 2317 件が通り、skipped 1（Rust でも `#[ignore]`）、失敗 1。失敗は時間に依る `the hooks before a write have the transcript read 200 ms after the first and after the last` で、単体では 3 回とも通った
 - そのあと、上の 3 件の試験を足して単体で通した
+- `107ee058`（別のセッションの直し）を取り込んだあと：release のビルドは通り、全試験は 2322 件中 2321 件が通り、skipped 1。失敗 1 は `codex-acp: an older page shows the turns before, …` の 30 秒の時間切れで、単体では通った。取り込んだあとの ASan と突き合わせは流していない
 - ASan の全試験（上より前の状態）：2248 件中 2247 件が通り、漏れ・不正なメモリの報告は無し。失敗 1 は ASan で遅くなったときだけの時間の失敗（単体で 2 回通り）
 - 突き合わせ（全 331 場面）：328 が一致（そのまま 318、流し直しで 10）
 
@@ -39,6 +40,10 @@ SPDX-License-Identifier: MPL-2.0
 - 引き継ぎの試験は `resetsAt` が null でないことだけを見る。既定のアカウントの試験は capabilities を見ない。代役の許可の試験は、部分一致で見る
 - `codex-acp` を通す、任せる・引き継ぐ試験は無い
 - 本物の agy・Qwen Code・codex-acp では動かしていない
+
+## ほかの作業の対応表
+
+`status/tests-mcp.tsv` の 8 行は、指している `check_tests.blood` の試験の名前が見つからない（この作業では直していない）。
 
 ## unported
 
