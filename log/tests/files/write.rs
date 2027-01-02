@@ -365,6 +365,8 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
 /// Who may open the log on Windows, where a folder gives what is made in it to those whom it lets in itself.
 #[cfg(windows)]
 mod on_windows {
+    use std::collections::BTreeSet;
+    use std::io::ErrorKind;
     use std::path::Path;
     use std::process::Command;
 
@@ -412,27 +414,61 @@ mod on_windows {
         list_of(path).contains(";;;WD)")
     }
 
-    /// This user, as such a list names them. The administrator that Windows comes with has a name of its own there.
+    /// The SID of this user.
     fn me() -> String {
         let said = said(Command::new("whoami.exe").args(["/user", "/fo", "csv", "/nh"]));
-        let sid = said.trim().rsplit('"').nth(1).unwrap();
-        if sid.ends_with("-500") { "LA" } else { sid }.to_string()
+        said.trim().rsplit('"').nth(1).unwrap().to_string()
+    }
+
+    const SYSTEM: &str = "S-1-5-18";
+
+    /// The SID of who is `named` in a list: some have a name of their own there, as the system, and the administrator that
+    /// Windows comes with.
+    fn sid_of<'a>(named: &'a str, me: &'a str) -> &'a str {
+        match named {
+            "SY" => SYSTEM,
+            "LS" => "S-1-5-19",
+            "NS" => "S-1-5-20",
+            "LA" if me.ends_with("-500") => me,
+            _ => named,
+        }
+    }
+
+    /// Who is let in by a list, by their SIDs.
+    fn who_is_in<'a>(list: &'a str, me: &'a str) -> BTreeSet<&'a str> {
+        let who = list.split('(').skip(1);
+        who.map(|e| sid_of(e.trim_end_matches(')').split(';').nth(5).unwrap(), me))
+            .collect()
     }
 
     /// That nobody but this user and the system may open what is at `path`, and that it does not go by the folder above.
     fn assert_alone(path: &Path) {
-        let list = list_of(path);
-        let who = list.split('(').skip(1);
-        let mut who: Vec<&str> = who
-            .map(|e| e.trim_end_matches(')').split(';').nth(5).unwrap())
-            .collect();
-        who.sort_unstable();
-        who.dedup();
-        let me = me();
-        let mut want = [me.as_str(), "SY"];
-        want.sort_unstable();
-        assert_eq!(who, want, "{}: {list}", path.display());
+        let (list, me) = (list_of(path), me());
+        // They are one when this runs as the system.
+        let want = BTreeSet::from([me.as_str(), SYSTEM]);
+        assert_eq!(who_is_in(&list, &me), want, "{}: {list}", path.display());
         assert!(list.starts_with("D:P"), "{}: {list}", path.display());
+    }
+
+    #[test]
+    fn who_is_let_in_is_told_whatever_they_are_named_and_whoever_this_runs_as() {
+        let (person, admin) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-500");
+        for (list, me, want) in [
+            (
+                "D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+                person,
+                vec![SYSTEM, person],
+            ),
+            ("D:P(A;;FA;;;LA)(A;;FA;;;SY)", admin, vec![SYSTEM, admin]),
+            // As a service.
+            ("D:P(A;;FA;;;SY)(A;;FA;;;SY)", SYSTEM, vec![SYSTEM]),
+            ("D:P(A;;FA;;;SY)(A;;FA;;;LS)", "S-1-5-19", vec![SYSTEM, "S-1-5-19"]),
+            // Others.
+            ("D:P(A;;FA;;;SY)(A;;FA;;;WD)", person, vec![SYSTEM, "WD"]),
+            ("D:P(A;;FA;;;SY)(A;;FA;;;LA)", person, vec![SYSTEM, "LA"]),
+        ] {
+            assert_eq!(who_is_in(list, me), BTreeSet::from_iter(want), "{list}");
+        }
     }
 
     /// The folder of the log and every file in it, how many that are.
@@ -515,6 +551,44 @@ mod on_windows {
         assert_eq!(assert_all_alone(&dir), 2);
     }
 
+    #[test]
+    fn a_folder_that_was_put_there_meanwhile_is_not_swept() {
+        for linked in [false, true] {
+            let tmp = open_to_all();
+            let [dir, elsewhere] = ["logs", "elsewhere"].map(|name| tmp.path().join(name));
+            let log = Log::open(options(&dir, &At::new(NOW)));
+            log.write(Level::Info, "x", "one");
+            fs::remove_dir_all(&dir).unwrap();
+
+            let theirs = if linked { &elsewhere } else { &dir };
+            fs::create_dir(theirs).unwrap();
+            // One that a sweep removes for its age, one that it compresses, and what one left on the way.
+            let held = [
+                ("20261101-000.jsonl.gz", "old"),
+                ("20270101-000.jsonl", "done\n"),
+                ("20270101-001.jsonl.gz.0123456789abcdef.tmp", "left"),
+            ];
+            for (name, text) in held {
+                fs::write(theirs.join(name), text).unwrap();
+            }
+            if linked {
+                link_dir(theirs, &dir).unwrap();
+            }
+            let swept = log.sweep_now();
+            let mut there: Vec<_> = fs::read_dir(theirs).unwrap().map(|f| f.unwrap().path()).collect();
+            there.sort();
+            assert_eq!(
+                there,
+                held.map(|(name, _)| theirs.join(name)),
+                "linked: {linked}: {swept:?}"
+            );
+            for (name, text) in held {
+                assert_eq!(fs::read_to_string(theirs.join(name)).unwrap(), text);
+            }
+            assert_eq!(swept.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        }
+    }
+
     // Else who chose a folder for it that others may open would have no log any more.
     #[test]
     fn a_folder_that_was_there_at_the_start_is_written_to_whoever_may_open_it() {
@@ -534,6 +608,8 @@ mod on_windows {
             clock.add(DAY);
             log.write(Level::Info, "x", "two");
             assert_eq!(texts(&real, "20270103-000.jsonl"), ["two"]);
+            assert_eq!(log.sweep_now().unwrap().sealed, 1);
+            assert_eq!(names(&real), ["20270102-000.jsonl.gz", "20270103-000.jsonl"]);
             // Its files alone are gone.
             for file in fs::read_dir(&real).unwrap() {
                 fs::remove_file(file.unwrap().path()).unwrap();
