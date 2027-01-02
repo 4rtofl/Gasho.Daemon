@@ -319,82 +319,144 @@ test "after the first refresh a session not known is told not found at once" {
     }
 }
 
-test "the hooks before a write have the transcript read 200 ms after the first and after the last" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
-        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
-        defer tmp.close() catch { _ => {} }
-        let l = open_loop()?
-        defer close_loop(move l)
-        let (d, file) = following_s1(mut l, tmp.path().clone(), "/bin/false")?
-        // No poll every second here: only the hooks have the transcript read.
-        let from = mark(d)
-        event(mut d, mut l, "Notification")
-        append_line(file, user_line("a"))?
-        pump(mut d, mut l, 300u64)
-        assert appended(d, from) == ""
+// Rust runs these two on paused time (tokio's start_paused). Here `std.sys.Clock` is a native counter (ns) that only
+// `sim_pass` moves, a millisecond at a time, so that the load on the machine moves nothing. The daemon's threads read it
+// too, which a layer with state of its own does not allow. Each test has its own counter.
+priv fn paused_now(slot: u64) -> u64 needs { gasho.c.C } { gasho.c.C.counter_get(gasho.c.C.paused_clock(slot)) }
 
-        let began = std.sys.Clock.now()
-        event(mut d, mut l, "UserPromptSubmit")
-        pump(mut d, mut l, 100u64)
-        event(mut d, mut l, "PostToolUse")
-        event(mut d, mut l, "Stop")
-        pump(mut d, mut l, 60u64)
-        assert appended(d, from) == ""
-        for _ in 0..100u64 {
-            if appended(d, from) != "" { break }
-            pump(mut d, mut l, 5u64)
+priv fn paused_advance(slot: u64, ns: u64) needs { gasho.c.C } {
+    let at = gasho.c.C.paused_clock(slot)
+    gasho.c.C.counter_set(at, gasho.c.C.counter_get(at) + ns)
+}
+
+layer PausedFirst: std.sys.Clock needs { gasho.c.C } {
+    fn now() -> u64 { paused_now(0u64) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1795000000000000000i64 + paused_now(0u64).to_i64() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { if d.ns > 0 { paused_advance(0u64, d.ns.to_u64()) } }
+}
+
+layer PausedSecond: std.sys.Clock needs { gasho.c.C } {
+    fn now() -> u64 { paused_now(1u64) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1795000000000000000i64 + paused_now(1u64).to_i64() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { if d.ns > 0 { paused_advance(1u64, d.ns.to_u64()) } }
+}
+
+/// Handles all that is due at the clock's present time.
+priv fn sim_due(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, wait_ns: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    loop {
+        match gasho.rt.next_within(mut l, wait_ns) {
+            .Some(n) => match move n {
+                .Event(e) => match move e {
+                    .Sessions(x) => on_event(mut d, mut l, move x)
+                    .Files(x) => gasho.daemon.files.on_event(mut d, mut l, move x)
+                    other => gasho.daemon.drop_event(move other)
+                },
+                .Timer { name, arg } => gasho.daemon.on_timer(mut d, mut l, name, arg)
+                .Ready(token) => on_fd(mut d, mut l, token)
+                .Signal(_) => {}
+            },
+            .None => break
         }
-        assert appended(d, from) == "a"
-        let first = (std.sys.Clock.now() - began) / 1000000u64
-        assert first >= 200u64 && first < 280u64
-        // The hooks that came meanwhile have one more read, 200 ms after the last of them.
-        let from = mark(d)
-        append_line(file, user_line("b"))?
-        pump(mut d, mut l, 40u64)
-        assert appended(d, from) == ""
-        pump(mut d, mut l, 120u64)
-        assert appended(d, from) == "b"
-        // And no more than that.
-        let from = mark(d)
-        append_line(file, user_line("c"))?
-        pump(mut d, mut l, 600u64)
-        assert appended(d, from) == ""
-        event(mut d, mut l, "PostToolUseFailure")
-        pump(mut d, mut l, 260u64)
-        assert appended(d, from) == "c"
     }
 }
 
-// Rust's runs on paused time. On the real clock here, the answer is written only once the read for the PostToolUse was
-// made, and the time from the Stop is measured, so that a stalled machine moves neither.
+/// `tokio::time::sleep` of a paused clock.
+priv fn sim_pass(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, slot: u64, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    for _ in 0..ms {
+        paused_advance(slot, 1000000u64)
+        sim_due(mut d, mut l, 0u64)
+    }
+}
+
+/// following_s1 on the virtual clock: the first read is a thread's, waited for in real time.
+priv fn sim_following_s1(mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str) -> (gasho.daemon.Daemon, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { std.sys.IoError } {
+    make_dirs("$dir/claude/projects/p")
+    let file = "$dir/claude/projects/p/s1.jsonl"
+    write_messages(file, 1u64)?
+    let d = daemon(dir, "/bin/false")
+    track(mut d, "s1", dir)
+    follow(mut d, mut l, "s1", idle_state())
+    let tries = 0u64
+    while d.sessions.convs[0].reading.is_some() && tries < 30000u64 {
+        sim_due(mut d, mut l, 1000000u64)
+        tries += 1
+    }
+    assert d.sessions.convs[0].reading.is_none()
+    (move d, move file)
+}
+
+// Rust: the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_and_after_the_last
+test "the hooks before a write have the transcript read 200 ms after the first and after the last" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        {
+            provide { PausedFirst } {
+                let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+                defer tmp.close() catch { _ => {} }
+                let l = open_loop()?
+                defer close_loop(move l)
+                let (d, file) = sim_following_s1(mut l, tmp.path().clone())?
+                // No poll every second here: only the hooks have the transcript read.
+                let from = mark(d)
+                event(mut d, mut l, "Notification")
+                append_line(file, user_line("a"))?
+                sim_pass(mut d, mut l, 0u64, 300u64)
+                assert appended(d, from) == ""
+
+                event(mut d, mut l, "UserPromptSubmit")
+                sim_pass(mut d, mut l, 0u64, 100u64)
+                event(mut d, mut l, "PostToolUse")
+                event(mut d, mut l, "Stop")
+                sim_pass(mut d, mut l, 0u64, 99u64)
+                assert appended(d, from) == ""
+                sim_pass(mut d, mut l, 0u64, 2u64)
+                assert appended(d, from) == "a"
+                // The hooks that came meanwhile have one more read, 200 ms after the last of them.
+                let from = mark(d)
+                append_line(file, user_line("b"))?
+                sim_pass(mut d, mut l, 0u64, 98u64)
+                assert appended(d, from) == ""
+                sim_pass(mut d, mut l, 0u64, 2u64)
+                assert appended(d, from) == "b"
+                // And no more than that.
+                let from = mark(d)
+                append_line(file, user_line("c"))?
+                sim_pass(mut d, mut l, 0u64, 1000u64)
+                assert appended(d, from) == ""
+                event(mut d, mut l, "PostToolUseFailure")
+                sim_pass(mut d, mut l, 0u64, 201u64)
+                assert appended(d, from) == "c"
+            }
+        }
+    }
+}
+
+// Rust: the_answer_written_after_the_read_for_an_earlier_hook_is_sent_200_ms_after_its_stop
 test "the answer written after the read for an earlier hook is sent 200 ms after its stop" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
-        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
-        defer tmp.close() catch { _ => {} }
-        let l = open_loop()?
-        defer close_loop(move l)
-        let (d, file) = following_s1(mut l, tmp.path().clone(), "/bin/false")?
-        let from = mark(d)
-        event(mut d, mut l, "PostToolUse")
-        pump(mut d, mut l, 150u64)
-        let stopped = std.sys.Clock.now()
-        event(mut d, mut l, "Stop")
-        // The read for the PostToolUse finds nothing, and asks for the one for the Stop.
-        let tries = 0u64
-        while d.sessions.read_for.lookup("s1") != d.sessions.read_due.lookup("s1") && tries < 1000u64 {
-            pump(mut d, mut l, 5u64)
-            tries += 1
+        {
+            provide { PausedSecond } {
+                let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+                defer tmp.close() catch { _ => {} }
+                let l = open_loop()?
+                defer close_loop(move l)
+                let (d, file) = sim_following_s1(mut l, tmp.path().clone())?
+                let from = mark(d)
+                event(mut d, mut l, "PostToolUse")
+                sim_pass(mut d, mut l, 1u64, 150u64)
+                event(mut d, mut l, "Stop")
+                sim_pass(mut d, mut l, 1u64, 51u64)
+                assert appended(d, from) == ""
+                // The answer is written at 230 ms, after the read for the PostToolUse.
+                sim_pass(mut d, mut l, 1u64, 29u64)
+                append_line(file, user_line("answer"))?
+                sim_pass(mut d, mut l, 1u64, 119u64)
+                assert appended(d, from) == ""
+                sim_pass(mut d, mut l, 1u64, 2u64)
+                assert appended(d, from) == "answer"
+            }
         }
-        assert appended(d, from) == ""
-        // The answer is written after it.
-        append_line(file, user_line("answer"))?
-        tries = 0
-        while appended(d, from) == "" && tries < 1000u64 {
-            pump(mut d, mut l, 5u64)
-            tries += 1
-        }
-        assert appended(d, from) == "answer"
-        assert std.sys.Clock.now() - stopped >= 200000000u64
     }
 }
 
