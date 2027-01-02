@@ -39,17 +39,17 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 試験
 
-- **流せていません。** 今回足した 3 件の試験に `assert 条件, "文"`（Blood に無い書き方）があり、構文の誤りで全部が読めなくなります。直して流し直すコマンドと、push 済みの内容を一時フォルダーに展開して流すコマンドは、どちらも auto mode の判定（Destructive or Unwanted Actions）で止まりました
-- 直していない 2 ファイル（`blood/src/daemon/antigravity_tests.blood`・`sessions_ask_copy_tests.blood`）の変更は、commit していません
-- そのため、**今回の直し全部が、単体の試験では確かめられていません**。全試験、`--asan`、自分のキャッシュを消してからの release ビルドも流していません
-- release ビルド（3 つのプログラム）と、`aarch64-apple-darwin` 向けの型の検査（`blood build --emit ir`）は通りました。`blood/native` の macOS 向けの検査はしていません
+- 計算量の直しを入れた後の全試験（`--all-reaching`、`gasho.daemon.` とそれ以外の 2 組を並列、キャッシュは別、`HOME` などは一時フォルダー）：**2,322 件（772 + 1,550）がすべて通過**。本物のネットワークが要る 1 件は飛ばします。件数は `--list` の全体と一致しました
+- 1 回目は 7 件が**落ちました**（`gitgraph` 2 件、`token_days` 3 件、`tokens` 1 件、`sessions` の fork 1 件）。`Map.update_or_insert_str` は、キーが無いとき `make` の値を入れるだけで `update` を呼ばず、今回の直しで最初の 1 件が消えていました。`contains_str` と `modify` に直しました
+- 突き合わせ（`agents`・`codex`・`codex-sessions`・`launch`・`managed`・`tokens` の 87 場面、`--jobs 4`）：86 が一度で通り、`agents/codex-interrupt` が 3 回とも**落ちました**（`exp-blood-agents` が調べています）
+- 計算量の直しの後は、`--asan` と macOS 向けの型の検査を流していません
 
 ## 対応表
 
 - Rust の試験 2,294 件（`cargo test --workspace -- --list`。ソースの `#[test]` も 2,294 件）が、`status/tests-*.tsv` に 1 件ずつあります。漏れ 0、重なり 0、`unported` 0。ported 2,280、skipped 13、conformance 1
 - 指示の 2,298 件との差 4 件は、数え方の元が分かりません
 - `skipped` の 13 件は、ロックや複数スレッドを持たない作りで起きない場面、型の生成元の形だけを見る試験、Rust の試験の道具の確かめです
-- 無作為の 30 件を読み、6 件が弱かったので直しました（直した試験は、型も通過も未確認。うち 2 件の直しは、commit していない 2 ファイルにあります）
+- 無作為の 30 件を読み、6 件が弱かったので直しました
 - `// unported`・空の実装・決め打ちの答えは、`blood/src` の試験以外に見つかりませんでした
 
 ## 違うまま残したもの
@@ -66,3 +66,42 @@ SPDX-License-Identifier: MPL-2.0
 - `wasm-shim/tests/host.c` に足した確認
 - 本物の Gasho サーバー、実物の agy・qwen・codex-acp、macOS での実行
 - `Poll.wait` が早く返る理由（子の終了のシグナルという推測まで）
+
+## 計算量の洗い出し（計測の前の直し）
+
+手本より多く写す・探し直す所を、`blood/src` の試験以外で洗い出しました。機械検索と、受信・会話の記録・画面・JSON まわりの読みによるもので、全ファイルは読んでいません。手本の行を確かめていない所があります。
+
+### 直した
+
+| 場所 | 直す前 | 手本 |
+| --- | --- | --- |
+| `antigravity/inner.blood` `Session.put`・`keep` | 1 項目ごとに列を丸ごと写す | push と drain |
+| `antigravity/hear.blood` `on_update`・`on_child_update`・`name_of_tool`・web 検索のまとめ | 更新ごとにセッションや会話を丸ごと写す | その場で更新（antigravity.rs:3915・4206） |
+| 同・発言の断片の足し込み、`session_message`、`take_kept` | 断片ごとに文字列を作り直し、二乗 | `push_str` |
+| `antigravity/say.blood`・`ops.blood`・`load.blood`・`sessions.blood` の送信・ターン終了・回答・中断・削除・ページ・fork・一覧・休止 | セッション全体を写す | 借りるか、必要な欄だけ |
+| 同・`history_as`・`hibernate_idle`・`detach_all`・`attach_relays` | Vec の包含確認などで二乗 | HashSet・その場の push |
+| `codex/acp_relay.blood`・`acp_rpc.blood` の行の読み | 1 行ごとに残りを写し、長い行は先頭から探し直す | BufReader |
+| `codex/sessions_ops.blood` `list_job` | 他の全フォルダーの一覧を写す | insert |
+| `daemon/antigravity.blood` `fill_record`、`sessions_said.blood` `record_page`・`keep_records`・`joined`・`without_reminders` | 記録を丸ごと写す、二乗 | ページ分だけ・線形 |
+| `daemon/sessions_track.blood` `emit_sessions`・`emit_repos` | 挿入ソート、文字列の作り直し | ソートと push |
+| `daemon` の周期の処理（画面の対象、会話の読み、トークンの数え、登録の反映、一覧の応答） | セッションごとの線形探索で二乗 | IndexMap。ループの中の索引にした |
+| `daemon/shells.blood`・`plugins_node.blood`・`plugins_runs.blood`・`components/process.blood` | 受信・部分書き込みごとに残りを写す | read_until・write_all |
+| `hub/hub.blood` `send_gained` | 1 件ごとに送信待ちの列を写す | VecDeque |
+| `net/http.blood`・`setup/release.blood` の chunked 本文 | 受信ごとに先頭から解き直す | 逐次 |
+| `browser/cdp.blood`、`accounts/stdio_rpc.blood`、`ask_copy/agy.blood`、`terminal_host/*`、`sessions/plan_usage.blood` の行の読み | 受信ごとにバッファーを写して先頭から探す | 行読み |
+| `core/listen.blood`・`daemon/control_in.blood`・`hooks_in.blood` | 受信ごとに受信済みの全部を写し、改行を先頭から探す | 逐次 |
+| `sessions/screen.blood` `read_screen` | escape 1 つごとに画面全体を検証 | 1 回の走査 |
+| `sessions/transcript.blood` `workflow_name`、`token_days.blood`、`files/graph.blood`、`core/json.blood`・`js.blood` | 部分木や表を写す | 借りる・その場で足す |
+
+### 直していない
+
+| 場所 | Blood | 理由 |
+| --- | --- | --- |
+| `antigravity`・`codex` の `Inner.index_of`・`find`、`sessions/managed.blood` の検索、`daemon` の 1 件の更新の中の `tracked_index`・`conv_index` | セッション数に線形（手本は表で O(1) の所がある） | 状態の型に索引を足す作り替えが要る。比べるのは ID の文字列だけで、写しは起きない |
+| `hooks/hooks.blood` の chunked の要求 | 受信ごとに解き直す | 手元の hook は Content-Length を使う。上限 4 MB |
+| `sessions/transcript.blood`・`tokens.blood` の改行の無い長い行、`sessions/turns.blood` `begun_by`、`files/repos.blood` の `contains`、`codex/map.blood` `transcript_of`、`sessions_said.blood` `said_in_pages`、`turns_now` などの全ターンの複製 | — | 手本も同じ計算量 |
+| `net/ws.blood`、HTTP のヘッダー待ち、`browser/download.blood`・`process.blood`、`g2rusl`・`g2`・`visuals`、`sessions_busy.blood` `note_prompts`、`shells.blood` `flush_tx`、状態ファイルの全件の書き直し | — | 量に上限がある |
+
+## 順の試験（`a message sent while agy works joins the turn`）
+
+変えていません。Blood 版は、出力を読むスレッドがそのまま状態のロックを取って記録し、主スレッドを経由する列はありません。手本（`acp_rpc.rs` の読み手がハンドラーを直接呼ぶ。`input` は届いた行を先に処理しない）にも、本番では同じ競争があります。手本の試験が落ちないのは、代役と daemon が 1 本のスレッドで動くためと読んでいます（実行では確かめていません）。
