@@ -19,7 +19,7 @@ use crate::accounts::Agent;
 use crate::log;
 use crate::orchestration::Task;
 use crate::orchestration::limits::{Hit, Window, near, windows_of_antigravity, windows_of_claude, windows_of_codex};
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// How old what was read may be to go by it; as long, a plan is not asked for again, nor after it did not answer.
 const FRESH_MS: i64 = 5 * 60_000;
@@ -186,7 +186,10 @@ impl Daemon {
             // Of its own: it goes on when it is no longer waited for.
             tokio::spawn(async move {
                 if let Err(e) = d.usage_of(Some(kind), Some(&account)).await {
-                    log!("could not read the usage limits of {kind}'s account {account}; its models are used: {e}");
+                    log!(
+                        "could not read the usage limits of {kind}'s account {account}; its models are used: {e}",
+                        e = aside(&e)
+                    );
                 }
             })
         });

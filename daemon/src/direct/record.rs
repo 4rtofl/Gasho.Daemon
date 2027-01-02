@@ -14,6 +14,8 @@ use gasho_protocol::{HandoverRequest, SidebarItemsPrefs, WorktreeHeading};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::util::json_error;
+
 const FILE: &str = "direct.json";
 const LOG_FILE: &str = "direct-log.json";
 
@@ -69,13 +71,14 @@ pub fn file_of(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
 }
 
-/// The record kept; None when there is none. Err: it cannot be read, and is not to be written over.
+/// The record kept; None when there is none. Err: it cannot be read, and is not to be written over; why, as a line of the
+/// log has it (`util::aside`).
 pub fn read(state_dir: &Path) -> Result<Option<Record>, String> {
     let file = file_of(state_dir);
     match std::fs::read_to_string(&file) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)
-            .map_err(|e| format!("{}: {e}", file.display())),
+            .map_err(|e| format!("{}: {}", file.display(), json_error(&e))),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }

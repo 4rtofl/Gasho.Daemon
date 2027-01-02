@@ -38,7 +38,7 @@ use crate::screen::{
 use crate::terminal::BoxFuture;
 use crate::tool_hold::{HeldTools, ToolHold};
 use crate::transcript::{OpenCall, Question, TranscriptMeta, TranscriptTail, find_transcript};
-use crate::util::{clip, now_ms};
+use crate::util::{aside, clip, now_ms};
 
 /// How long a message typed while Claude works holds its next tool call at most, under the 5 s Claude Code waits for a
 /// hook.
@@ -265,7 +265,7 @@ impl Daemon {
                     log!(
                         "{name}: the hook of Claude's question «{}» ended before an answer (Claude Code's timeout); \
                          Claude Code asks it in the terminal now{}",
-                        clip(&gone.summary, 80),
+                        aside(clip(&gone.summary, 80)),
                         if reachable {
                             ", where Gasho answers it"
                         } else {
@@ -284,7 +284,7 @@ impl Daemon {
         Some(Hold { reply, dropped })
     }
 
-    /// A session's name for the log, with its id; its id alone when it has none.
+    /// A session's name for the log (util::named), with its id; its id alone when it has none.
     pub(crate) fn session_label(&self, session_id: &str) -> String {
         let name = self
             .managed()
@@ -300,7 +300,7 @@ impl Daemon {
                     .and_then(|i| i.name.clone())
             });
         match name {
-            Some(n) => format!("{n} ({session_id})"),
+            Some(n) => crate::util::named(&n, session_id),
             None => session_id.to_string(),
         }
     }
@@ -566,7 +566,10 @@ impl Daemon {
                 return false;
             }
             if renamed {
-                log!("{session_id} is now named \"{name}\" (recorded by Claude Code)");
+                log!(
+                    "{session_id} is now named \"{}\" (recorded by Claude Code)",
+                    aside(&name)
+                );
             }
         }
         self.save_managed().await;
@@ -621,7 +624,7 @@ impl Daemon {
             renamed
         };
         if renamed {
-            log!("{session_id} is named \"{name}\" after its first message");
+            log!("{session_id} is named \"{}\" after its first message", aside(&name));
             self.save_managed().await;
         }
         // Usually still busy with the first message: then a refresh once it is done sends the /rename.
@@ -629,7 +632,7 @@ impl Daemon {
         let id = session_id.to_string();
         tokio::spawn(async move {
             if let Err(e) = d.flush_input(&id).await {
-                log!("could not send /rename to {id} yet {e}");
+                log!("could not send /rename to {id} yet {e}", e = aside(&e));
             }
         });
         renamed
@@ -1123,7 +1126,7 @@ impl Daemon {
         let mut why = "前のモードに戻れなかったため、Plan のままにしています。";
         for _ in 0..MODES_ROUND {
             if let Err(e) = self.l().terminals.keys(terminal, &["Shift Tab"]).await {
-                log!("{session_id}: could not press Shift+Tab {e}");
+                log!("{session_id}: could not press Shift+Tab {e}", e = aside(&e));
                 why = "この端末は、更新する前の gasho-daemon が用意したもので、Shift+Tab を送れません。セッションが休止して再開したあとは、切り替えられます。";
                 break;
             }

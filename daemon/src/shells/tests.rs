@@ -377,6 +377,35 @@ fn a_terminal_of_no_session_and_one_shell_too_many_are_refused() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn why_a_shell_did_not_start_is_told_whole_to_the_screen_and_the_files_of_the_log_have_its_hosts_exit_code_alone() {
+    rt().block_on(async {
+        let (state, work) = (temp(), temp());
+        let host = state.path().join("host");
+        crate::util::write_program(
+            &host,
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho 'no room for Lucerne' >&2\nexit 3\n",
+        );
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        f.shells.open("t-lucerne".into(), folder(&work), 80, 24).await;
+        let name = shell_name(&folder(&work).unwrap());
+        let error = format!(
+            "シェルを起動できませんでした: the terminal {name} did not start (it exited (code 3)):\nno room for Lucerne"
+        );
+        assert_eq!(f.opened("t-lucerne"), Some(Some(error.clone())));
+        let line = format!(
+            "terminal t-lucerne: could not open the shell of {}: ",
+            folder(&work).unwrap()
+        );
+        assert_eq!(crate::util::shown_with(&line), [format!("{line}{error}")]);
+        let kept = crate::util::kept_with(&line);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].ends_with(" did not start (it exited (code 3)):\n…"), "{kept:?}");
+        assert_eq!(crate::util::kept_with("Lucerne"), Vec::<String>::new());
+    });
+}
+
 /// How long the Gasho server waits for the answer to terminal.open.
 const SERVER_WAIT: Duration = Duration::from_secs(15);
 

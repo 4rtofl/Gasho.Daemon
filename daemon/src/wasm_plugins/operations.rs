@@ -11,7 +11,7 @@ use gasho_wasm_host::core::LaunchOptions;
 use serde_json::{Value, json};
 
 use super::imports::{PartCtx, SUMMARY_MAX, in_short};
-use crate::log;
+use crate::util::{aside, shown_and_kept, write_log_as};
 
 /// The plugin API whose parts' changes are told.
 const SINCE: &str = "2.2";
@@ -33,8 +33,8 @@ impl Origin {
 }
 
 /// Runs `change`, whose value is its command.result (an error: why it was not tried), and tells of it when it was done.
-/// In a task of its own: it goes on, and is told of, also when the part stops waiting for it. `summary` is asked before,
-/// while what goes is still there.
+/// In a task of its own: it goes on, and is told of, also when the part stops waiting for it. `summary`, as a line of the
+/// log has it, is asked before, while what goes is still there.
 pub async fn changed(
     ctx: &PartCtx,
     origin: Origin,
@@ -42,21 +42,25 @@ pub async fn changed(
     change: BoxFuture<'static, Result<Value, String>>,
 ) -> Result<Value, String> {
     let note = origin.told.map(|request_id| {
-        let summary = in_short(&summary(ctx), SUMMARY_MAX);
+        // Each is cut on its own: a cut within a name would leave nothing to tell the name by.
+        let (told, kept) = shown_and_kept(&summary(ctx));
+        let [told, kept] = [told, kept].map(|s| in_short(&s, SUMMARY_MAX));
+        let line = |s: &str| format!("plugin {}: {s}", ctx.id);
+        let lines = (line(&told), line(&kept));
         let m = DaemonToHub::PluginOperation {
             plugin: ctx.id.clone(),
             request_id,
-            summary: summary.clone(),
+            summary: told,
         };
-        (ctx.id.clone(), ctx.send.clone(), summary, m)
+        (ctx.send.clone(), lines, m)
     });
     let done = tokio::spawn(async move {
         let r = change.await;
-        if let Some((id, send, summary, m)) = note
+        if let Some((send, (told, kept), m)) = note
             && r.as_ref().is_ok_and(|r| r["ok"] == json!(true))
         {
             // Also here: what is done while the Gasho server cannot be reached is not told later.
-            log!("plugin {id}: {summary}");
+            write_log_as(None, module_path!(), &told, &kept);
             send(m);
         }
         r
@@ -86,9 +90,34 @@ pub fn worktree_removed(ctx: &PartCtx, path: &str, branch: Option<&str>) -> Stri
     }
 }
 
+/// A session, told by its name, which the files of the log do not keep, and its folder.
 fn named(name: Option<&str>, cwd: &str) -> String {
     match name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => format!("{n}（{cwd}）"),
+        Some(n) => format!("{}（{cwd}）", aside(n)),
         None => cwd.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_has_what_was_done_and_where_and_its_files_not_the_name_of_the_session() {
+        let of = |name: Option<&str>| {
+            let line = launched(&LaunchOptions {
+                cwd: "/src/app".into(),
+                name: name.map(String::from),
+                ..Default::default()
+            });
+            (crate::util::shown(&line), crate::util::kept(&line))
+        };
+        let told = |who: &str| format!("セッションを起動：{who}");
+        assert_eq!(
+            of(Some("#7 を（急いで）レビュー")),
+            (told("#7 を（急いで）レビュー（/src/app）"), told("…（/src/app）"))
+        );
+        // Without a name, the folder stands for it.
+        assert_eq!(of(None), (told("/src/app"), told("/src/app")));
     }
 }

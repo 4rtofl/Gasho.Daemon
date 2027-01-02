@@ -866,6 +866,7 @@ impl Daemon {
             // nothing else may start meanwhile (runtime() in main.rs).
             crate::hooks::fit_hooks_to_current(u.layout(), &|s| log!("{s}"));
         }
+        crate::runlog::stopped(code);
         std::process::exit(code);
     }
 
@@ -880,9 +881,11 @@ impl Daemon {
             u.stopped_on_trial();
         }
         self.exit().await;
+        crate::runlog::stopped_to_run_anew();
         let e = crate::direct::exec().await;
         // Its service starts it again.
         log!("could not run gasho-daemon anew: {e}");
+        crate::runlog::stopped(crate::self_update::UPDATE_EXIT_CODE);
         std::process::exit(crate::self_update::UPDATE_EXIT_CODE);
     }
 

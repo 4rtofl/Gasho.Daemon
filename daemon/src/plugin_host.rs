@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
-use crate::log;
+use crate::log_local;
 use crate::plugin_runs::{RunAsk, RunOf, Runs};
 use crate::util::js_len;
 
@@ -174,7 +174,7 @@ fn log_lines<R: tokio::io::AsyncRead + Unpin + Send + 'static>(stream: Option<R>
                     let line = String::from_utf8_lossy(&buf);
                     let line = line.trim_end_matches('\n');
                     if !line.trim().is_empty() {
-                        log!("{prefix}{line}");
+                        log_local!("{prefix}{line}");
                     }
                 }
             }
@@ -858,6 +858,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (p, _events) = start("daemon-sdk-1.31.0.mjs", dir.path(), json!({}));
         assert_eq!(p.ready().await, Err(OLD_SDK.to_string()));
+    }
+
+    // 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
+    #[tokio::test]
+    async fn what_a_plugin_prints_is_on_stdout_and_not_in_the_files_of_the_log() {
+        log_lines(Some(&b"the person asked about Contoso\n"[..]), "plugin talker: ".into());
+        let has = |l: &String| l == "plugin talker: the person asked about Contoso";
+        for _ in 0..200 {
+            if crate::util::LOGGED.lock().unwrap().iter().any(has) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(crate::util::LOGGED.lock().unwrap().iter().any(has));
+        assert_eq!(crate::util::kept_with("the person asked about"), Vec::<String>::new());
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ use crate::log;
 use crate::mcp::StartOptions;
 use crate::orchestration::Switched;
 use crate::orchestration::access::Subtask;
-use crate::util::{js_len, now_ms};
+use crate::util::{js_len, json_error, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
 pub const MAX_PREVIOUS_IDS: usize = 20;
@@ -408,7 +408,7 @@ fn session_of(v: Value) -> Result<ManagedSession, String> {
         (_, Some(Value::String(t))) => (t, false),
         _ => (String::new(), false),
     };
-    let mut m: ManagedSession = serde_json::from_value(Value::Object(o)).map_err(|e| e.to_string())?;
+    let mut m: ManagedSession = serde_json::from_value(Value::Object(o)).map_err(|e| json_error(&e))?;
     m.terminal = terminal;
     m.zellij = zellij;
     Ok(m)
@@ -434,7 +434,7 @@ pub fn read_saved(file: &Path) -> Option<Vec<ManagedSession>> {
     })
 }
 
-/// managed.json as read: none when there is none yet, or why it cannot be read.
+/// managed.json as read: none when there is none yet, or why it cannot be read, as a line of the log has it.
 fn saved_of(file: &Path) -> Result<Option<Vec<ManagedSession>>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
@@ -492,8 +492,8 @@ impl ManagedSessions {
                 .partition(|i| i.saved_at.is_some_and(|at| now - at.0 > INPUT_EXPIRY_MS));
             if !old.is_empty() {
                 log!(
-                    "{} ({id}): dropping {} input(s) saved more than a day ago, not typed",
-                    m.name,
+                    "{}: dropping {} input(s) saved more than a day ago, not typed",
+                    crate::util::named(&m.name, &id),
                     old.len()
                 );
                 self.expired.insert(id.clone(), old);

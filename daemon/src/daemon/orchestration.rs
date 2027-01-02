@@ -27,6 +27,7 @@ use crate::orchestration::limits::reason_of;
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
+use crate::util::shown;
 
 mod collect;
 pub(super) mod delegate;
@@ -264,7 +265,7 @@ impl Daemon {
                 Err(_) => format!("{} 秒待っても、モデルの一覧を答えませんでした。", MODELS_WAIT.as_secs()),
             };
             log!("could not read the models of {agent} {why}");
-            Some(json!({ "agent": agent, "reason": why }))
+            Some(json!({ "agent": agent, "reason": shown(&why) }))
         }));
         unread.await.into_iter().flatten().collect()
     }

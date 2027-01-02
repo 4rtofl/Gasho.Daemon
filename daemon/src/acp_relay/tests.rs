@@ -428,6 +428,29 @@ async fn a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_
     assert_eq!(files(&dir.path().join("relays")), Vec::<String>::new());
 }
 
+// 4rtofl/Gasho.Daemon#637: the log of a relay may have what its agent was given, as the rules of a session.
+#[tokio::test(start_paused = true)]
+async fn what_the_log_of_a_relay_that_does_not_start_says_is_on_stdout_and_not_in_the_files_of_the_log() {
+    let dir = tempfile::Builder::new()
+        .prefix("gr")
+        .tempdir_in(gasho_os::fs::short_temp())
+        .unwrap();
+    let launch: Launch = Arc::new(|cfg: RelayConfig| {
+        Box::pin(async move {
+            std::fs::write(cfg.log(), "agy acp: no such option\n--rules-of-Alpine\n").unwrap();
+            Ok(None)
+        })
+    });
+    let relays = Relays::new(dir.path().join("relays"), launch);
+    let started = relays.start("Antigravity", command(dir.path()), hearing().0).await;
+    let e = started.err().unwrap();
+    assert_eq!(
+        crate::util::shown(&e),
+        "中継が起動しませんでした：\nagy acp: no such option\n--rules-of-Alpine"
+    );
+    assert_eq!(crate::util::kept(&e), "中継が起動しませんでした：\n…");
+}
+
 /// Waits (by the machine's clock, not tokio's) until `f`, or for 5 s: whether it came.
 #[cfg(unix)]
 fn came(f: impl Fn() -> bool) -> bool {

@@ -893,6 +893,35 @@ fn a_chosen_state_folder_is_closed_to_others_and_what_else_it_holds_is_left() {
     assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "kept");
 }
 
+// 4rtofl/Gasho.Daemon#637: the log is opened before anything else is made in the state folder, and is in it where
+// GASHO_DAEMON_CONFIG chose the folder. One that is not there yet is made for this user alone all the same.
+#[test]
+fn the_files_of_the_log_are_this_users_alone_and_so_is_the_state_folder_they_are_the_first_in() {
+    let m = Machine::new("log");
+    let everyone = Command::new("icacls.exe")
+        .arg(&m.home)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+        .output()
+        .unwrap();
+    assert!(everyone.status.success(), "{everyone:?}");
+    let state = m.home.join("まだ無い");
+    let config = state.join("daemon.json");
+    let _d = m.run_with(&[("GASHO_DAEMON_CONFIG", config.to_str().unwrap())]);
+    let folder = state.join("logs").join("gasho-daemon");
+    let file = until("the start in the files of the log", || {
+        let files = walk(&folder).into_iter();
+        files
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+            .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains(" started (pid ")))
+    });
+    until("the lock of the state folder", || {
+        state.join("daemon.lock").is_file().then_some(())
+    });
+    for own in [&state, &folder, &file, &state.join("daemon.lock")] {
+        assert!(fs::is_private(own).unwrap(), "{}", own.display());
+    }
+}
+
 /// A screen connected directly: what it was told, and the machine as it knows it.
 struct Screen {
     ws: WebSocket<LocalStream>,

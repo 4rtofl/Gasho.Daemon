@@ -38,7 +38,7 @@ PR が変えるファイルが、次の一覧に入るものだけのときは�
 
 一覧は `scripts/light.ts` の `LIGHT` にあり、CI の `changes` が判定します。
 
-- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`・`windows-x64`・`install.ps1 (windows-x64)`（job ごと飛ばす）
+- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`gasho-log (windows-x64)`・`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`・`windows-x64`・`install.ps1 (windows-x64)`（job ごと飛ばす）
 - **省かないもの**：`fmt`（`reuse lint` も）・`install-worker`・`protocol`。`scripts/*.test.ts` は、省いたときは `test (linux-x64)` の中で流す
 - **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push、base が main でない PR
 - base が main でない PR（ほかの PR に積んだ PR）では判定しません。下の PR との差だけで省くと、base を main に変えたあとも（CI は流れ直さない）、下のコードを確かめていない成功のチェックが残るためです

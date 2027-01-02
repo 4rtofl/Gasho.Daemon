@@ -62,10 +62,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
-use crate::log;
 use crate::media::MediaFailed;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
+use crate::util::{aside, shown_and_kept, write_log_as};
+use crate::{log, log_local};
 pub use assets::Assets;
 pub use attachments::Attachments;
 use commands::Commands;
@@ -893,7 +894,7 @@ impl WasmPlugins {
         let id = entry.id.clone();
         let wasi = gasho_wasm_host::sandbox::wasi(
             &data_dir,
-            Arc::new(move |stream, line| log!("plugin {id} ({stream}): {line}")),
+            Arc::new(move |stream, line| log_local!("plugin {id} ({stream}): {line}")),
         )
         .map_err(|e| format!("{e:#}"))?;
         let mut store = Store::new(
@@ -974,7 +975,7 @@ impl WasmPlugins {
             slot.failed = Some((s.version, error.into(), retry));
             slot.refuse_waiting(error);
         }
-        log!("plugin {id}: its component does not run: {}", cut(&why.logged));
+        log_why(&format!("plugin {id}: its component does not run"), &why);
         if retry {
             self.restart_later(id, serial);
         }
@@ -983,7 +984,7 @@ impl WasmPlugins {
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
-        let (error, logged) = (cut(&why.said), cut(&why.logged));
+        let error = cut(&why.said);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -997,14 +998,14 @@ impl WasmPlugins {
             slot.part = None;
             if !wanted {
                 // Another version is made ready, or could not be: that one is started, not this.
-                log!("plugin {id}: the component before stopped: {logged}");
+                log_why(&format!("plugin {id}: the component before stopped"), &why);
                 drop(inner);
                 return (self.opts.changed)();
             }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its component stopped: {logged}");
+            log_why(&format!("plugin {id}: its component stopped"), &why);
             if slot.crashes.len() >= MAX_CRASHES {
                 slot.failed = Some((Some(part.version.clone()), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
@@ -1231,7 +1232,7 @@ impl WasmPlugins {
                 }
                 Ok(None) => None,
                 Err(e) => {
-                    log!("plugin {id}: session-stopped failed: {}", e.error);
+                    log!("plugin {id}: session-stopped failed: {}", aside(&e.error));
                     None
                 }
             }
@@ -1499,7 +1500,7 @@ fn visible(f: &Fail) -> String {
     if f.user {
         f.error.clone()
     } else {
-        log!("plugin: {}", f.error);
+        log!("plugin: {}", aside(&f.error));
         FAILED.into()
     }
 }
@@ -1543,6 +1544,14 @@ struct Serve {
     exceeded: Arc<AtomicBool>,
 }
 
+/// Logs `what` happened, and why: what stdout has of it and what the files of the log have are cut each on its own, as
+/// the marks around what the plugin said are no characters of it.
+fn log_why(what: &str, why: &Why) {
+    let (shown, kept) = shown_and_kept(&why.logged);
+    let line = |why: &str| format!("{what}: {}", cut(why));
+    write_log_as(None, module_path!(), &line(&shown), &line(&kept));
+}
+
 impl Serve {
     /// Why it ended.
     fn why(&self, e: &wasmtime::Error) -> Why {
@@ -1567,7 +1576,10 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error.into()));
+                                // What the plugin says itself is not for the files of the log.
+                                let said = Fail::of(e).error;
+                                let logged = aside(&said);
+                                let _ = ready.send(Err(Why { said, logged }));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1581,7 +1593,7 @@ impl Serve {
                     let mut run = std::pin::pin!(async {
                         match lifecycle.call_run(a).await? {
                             Ok(()) => {}
-                            Err(e) => log!("plugin: run failed: {}", Fail::of(e).error),
+                            Err(e) => log!("plugin: run failed: {}", aside(Fail::of(e).error)),
                         }
                         Ok::<_, wasmtime::Error>(())
                     });
@@ -1764,7 +1776,7 @@ impl Serve {
 /// What a part asked of a screen, as the protocol has it; none (and a line of the log) when it is not that.
 fn screen_actions(actions: Vec<Value>) -> Option<Vec<PluginScreenAction>> {
     serde_json::from_value(Value::Array(actions))
-        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {e}"))
+        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {}", aside(e)))
         .ok()
 }
 

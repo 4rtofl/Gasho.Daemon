@@ -941,6 +941,30 @@ mod merge;
 
 const FORK: &str = "33333333-2222-3333-4444-777777777777";
 
+// 4rtofl/Gasho.Daemon#637: stdout has the sentences it had before the files of the log were kept, and the files an id
+// in place of a name.
+#[test]
+fn a_fork_is_told_on_stdout_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let s = setup().await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, Some("確かめるコピー"), None, None).await;
+        assert!(r.ok, "{r:?}");
+        crate::util::assert_logged(
+            &format!("forked 眠るセッション ({SID}) as \"確かめるコピー\" ({FORK})"),
+            &format!("forked … ({SID}) as \"…\" ({FORK})"),
+        );
+
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, Some("始まらないコピー"), None, None).await.ok);
+        let shown = "could not start a terminal for \"始まらないコピー\" no terminal";
+        assert_eq!(crate::util::shown_with("始まらないコピー\" no"), [shown]);
+        // Its terminal, whose name has no name of a session in it but for what is put aside.
+        let kept = crate::util::kept_with("could not start a terminal for \"…\" (gasho-…-");
+        assert!(kept.iter().any(|l| l.ends_with(") no terminal")), "{kept:?}");
+    });
+}
+
 #[test]
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
@@ -1871,6 +1895,10 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
             s.term.t().started[0].args[..3],
             ["--remote-control=前の作業の題", "--resume", old]
         );
+        crate::util::assert_logged(
+            &format!("resumed {old} as \"前の作業の題\" ({old})"),
+            &format!("resumed {old} as \"…\" ({old})"),
+        );
         let (name, auto) = {
             let mg = s.d.managed();
             let m = mg.get(old).unwrap();
@@ -2093,6 +2121,35 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
         assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
         s.d.probe_models_when_stale(&HashSet::new()).await;
         assert_eq!(s.term.entered(), ["/model"]);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_picker_that_could_not_be_read_is_told_by_the_name_of_the_session_on_stdout_and_by_its_id_in_the_files_of_the_log()
+{
+    rt().block_on(async {
+        let tries = [
+            (
+                "Adatum との合併",
+                Esc::Taken,
+                "; trying again in a day",
+                "; trying again in a day",
+            ),
+            ("Adatum の買収", Esc::Fails, " no terminal", " …"),
+        ];
+        for (name, esc, shown, kept) in tries {
+            let s = setup().await;
+            s.d.state.lock().unwrap().models = None;
+            s.d.managed().get_mut(SID).unwrap().name = name.into();
+            s.term.t().esc = esc;
+            s.d.probe_models_when_stale(&HashSet::new()).await;
+            crate::util::assert_logged(
+                &format!("could not read the model names in {name}{shown}"),
+                &format!("could not read the model names in … ({SID}){kept}"),
+            );
+        }
+        assert_eq!(crate::util::kept_with("Adatum"), Vec::<String>::new());
     });
 }
 

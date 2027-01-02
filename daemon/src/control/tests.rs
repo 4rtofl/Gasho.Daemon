@@ -99,7 +99,9 @@ fn a_socket_left_behind_by_a_daemon_that_ended_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let file = control_socket_of(dir.path());
         // A daemon killed while it listened leaves its socket file, which nobody answers on.
-        drop(std::os::unix::net::UnixListener::bind(&file).unwrap());
+        // Made by a socket that nobody can connect to: a child that another test starts at that moment may get it, and
+        // keep it open (macOS opens no socket that a child does not get).
+        drop(std::os::unix::net::UnixDatagram::bind(&file).unwrap());
         assert!(file.exists());
         let handler: Handler = Arc::new(|_| boxed(async { json!({ "ok": true, "sessions": [] }) }));
         start_control_server(&file, handler).await.unwrap();

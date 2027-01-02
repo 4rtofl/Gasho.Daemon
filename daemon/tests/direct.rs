@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
 const WAIT: Duration = Duration::from_secs(90);
+/// What the Gasho server of these tests says of a handover it does not take: the token, and words of its own.
+const SERVER_SAID: &str = "full (secret), as of the merger with Contoso";
 /// What the scenario /mock:ask says once it was allowed.
 const DONE: &str = "gasho-mock.txt を作りました";
 
@@ -133,6 +135,22 @@ impl Home {
             UnixStream::connect(self.state().join("control.sock")).ok()
         });
         d
+    }
+
+    /// The lines in the files of its log (docs/logs.md), the oldest first: also those of the day before, which are
+    /// compressed at midnight.
+    fn kept(&self) -> Vec<gasho_log::Line> {
+        let q = gasho_log::Query {
+            limit: 10_000,
+            ..Default::default()
+        };
+        let page = gasho_log::Reader::new(self.state().join("logs/gasho-daemon"))
+            .page(&q)
+            .unwrap();
+        assert!(page.next.is_none() && page.skipped == 0, "{page:?}");
+        let mut lines = page.lines;
+        lines.reverse();
+        lines
     }
 
     /// The direct way, once it is open.
@@ -269,7 +287,8 @@ impl Screen {
             Ok(Message::Close(f)) => Some(f.map_or((1005, String::new()), |f| (f.code.into(), f.reason.to_string()))),
             Ok(_) => None,
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => None,
-            Err(_) => Some((1006, String::new())),
+            // No close: it broke off, and why.
+            Err(e) => Some((1006, e.to_string())),
         }
     }
 
@@ -301,8 +320,16 @@ impl Screen {
         }
     }
 
+    /// The close. What came before it is read without a pause, as a screen does: a Unix socket of macOS holds 8 KB, and
+    /// gasho-daemon does not wait long for the rest to be read before it goes on.
     fn closed(&mut self) -> (u16, String) {
-        until("the direct way to close", || self.read())
+        let end = Instant::now() + WAIT;
+        loop {
+            if let Some(close) = self.read() {
+                return close;
+            }
+            assert!(Instant::now() < end, "timed out waiting for the direct way to close");
+        }
     }
 
     /// The result of what is asked with a requestId.
@@ -489,7 +516,7 @@ fn answer(c: TcpStream, asked: &Asked, refuses: &AtomicBool, open: &Mutex<Vec<bo
             assert_eq!(auth, "Bearer m1.secret");
             open.lock().unwrap().push(UnixStream::connect(direct).is_ok());
             if refuses.load(Ordering::SeqCst) {
-                ("500 Internal Server Error", json!({ "error": "full" }))
+                ("500 Internal Server Error", json!({ "error": SERVER_SAID }))
             } else {
                 ("200 OK", json!({ "ok": true }))
             }
@@ -805,6 +832,18 @@ fn a_registration_hands_over_what_is_kept_and_only_then_closes_the_direct_way() 
     });
     assert!(!home.socket().exists());
     d.still_runs();
+    // In its log it did not just break off before it started again (4rtofl/Gasho.Daemon#637).
+    let kept = home.kept();
+    let at = |what: &str| {
+        let lines = kept.iter().enumerate();
+        lines
+            .filter(|(_, l)| l.text.contains(what))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let (starts, stops) = (at(" started (pid "), at(" stopped, to run anew"));
+    assert_eq!((starts.len(), stops.len()), (2, 1), "{kept:#?}");
+    assert!(starts[0] < stops[0] && stops[0] < starts[1], "{kept:#?}");
     let status = home.direct("enable");
     assert!(!status.status.success(), "{status:?}");
     assert_eq!(hub.asked("/api/handover").len(), 1);
@@ -829,7 +868,25 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
         (&answer["registered"], &answer["handedOver"]),
         (&json!(true), &json!(false))
     );
-    assert!(answer["error"].as_str().unwrap().contains("full"), "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains(SERVER_SAID), "{answer}");
+    // Its log has why: the status, and neither the token it was given while it ran nor the words of the Gasho server's
+    // own (4rtofl/Gasho.Daemon#637). Nor has its stdout, a file here.
+    let kept = home.kept();
+    let why = kept
+        .iter()
+        .find(|l| l.text.contains("direct: not handed over to"))
+        .unwrap();
+    assert_eq!(why.level, gasho_log::Level::Warn, "{why:?}");
+    assert!(why.text.contains("（500）"), "{why:?}");
+    // And which Gasho server: the ":" after its port is the line's.
+    let to = format!("direct: not handed over to {}: ", hub.url);
+    assert!(why.text.starts_with(&to), "{why:?}");
+    assert!(d.log().contains(&why.text), "{}", d.log());
+    for l in &kept {
+        assert!(!l.text.contains("(secret") && !l.text.contains("Contoso"), "{l:?}");
+    }
+    assert!(!why.text.contains("secret"), "{why:?}");
+    assert!(!d.log().contains("Contoso"), "{}", d.log());
 
     // The screen goes on, with what it had.
     screen.done(json!({ "type": "heading.add", "title": "あとで" }));

@@ -18,7 +18,7 @@ use crate::log;
 use crate::machine::Models;
 use crate::model_catalog::{ALIASES, alias};
 use crate::screen::{PickerOption, model_picker_options, switch_question, typed_in_box};
-use crate::util::now_ms;
+use crate::util::{aside, by_name, now_ms};
 
 /// How long the model names read from the /model picker are trusted before an idle session is asked again.
 const MODELS_MAX_AGE_MS: i64 = 24 * 3_600_000;
@@ -188,7 +188,11 @@ impl Daemon {
             return;
         }
         if let Err(e) = self.close_picker(terminal).await {
-            log!("could not close the /model picker in {terminal} {e}");
+            log!(
+                "could not close the /model picker in {} {e}",
+                crate::util::terminal_label(terminal),
+                e = aside(&e)
+            );
         }
         self.launched.flushing.lock().unwrap().remove(terminal);
     }
@@ -254,7 +258,10 @@ impl Daemon {
             Ok(Probe::Read) => {}
             Ok(probe) => {
                 *self.launched.asleep.next_models_probe.lock().unwrap() = now_ms() + MODELS_MAX_AGE_MS;
-                log!("could not read the model names in {name}; trying again in a day");
+                log!(
+                    "could not read the model names in {}; trying again in a day",
+                    by_name(name, id)
+                );
                 // The picker may open later still; it is closed when it does (see close_probe_picker).
                 if probe == Probe::Unsure {
                     self.launched
@@ -267,7 +274,11 @@ impl Daemon {
             }
             Err(e) => {
                 *self.launched.asleep.next_models_probe.lock().unwrap() = now_ms() + MODELS_MAX_AGE_MS;
-                log!("could not read the model names in {name} {e}");
+                log!(
+                    "could not read the model names in {} {e}",
+                    by_name(name, id),
+                    e = aside(&e)
+                );
             }
         }
         self.launched.flushing.lock().unwrap().remove(terminal);

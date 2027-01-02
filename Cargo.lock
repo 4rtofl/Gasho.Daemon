@@ -644,6 +644,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "g2rusl",
+ "gasho-log",
  "gasho-machine",
  "gasho-os",
  "gasho-protocol",
@@ -689,6 +690,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gasho-log"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

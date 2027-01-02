@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-log"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The log of Gasho's programs: files of a line of JSON each, switched by day and size, compressed, removed with age, and without secrets"
+
+[dependencies]
+serde_json = "1"
+
+# Where there are no files (wasm32: an app's web view), only the lines and the hiding of secrets are built.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Compresses a segment that nothing writes any more, and reads it again.
+flate2 = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tempfile = "3"

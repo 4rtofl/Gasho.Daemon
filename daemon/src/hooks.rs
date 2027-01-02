@@ -30,7 +30,7 @@ use tokio::sync::oneshot;
 
 use crate::agent_commands::program_before;
 use crate::log;
-use crate::util::{clip, input_summary, non_empty, str_of};
+use crate::util::{aside, clip, input_summary, non_empty, str_of};
 
 pub const SECRET_HEADER: &str = "x-gasho-secret";
 pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
@@ -691,7 +691,10 @@ async fn handle(
         let origin = String::from_utf8_lossy(origin.as_bytes()).into_owned();
         return Ok(rejections.reject(
             StatusCode::FORBIDDEN,
-            format!("with an Origin header ({}), sent by a web page", clip(&origin, 100)),
+            format!(
+                "with an Origin header ({}), sent by a web page",
+                aside(clip(&origin, 100))
+            ),
         ));
     }
     let ty = headers
@@ -707,7 +710,7 @@ async fn handle(
     {
         return Ok(rejections.reject(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            format!("that is not application/json ({})", clip(&ty, 100)),
+            format!("that is not application/json ({})", aside(clip(&ty, 100))),
         ));
     }
     if let Some(secret) = &secret
@@ -887,7 +890,9 @@ mod tests {
         let socket = hook_socket_of(dir.path(), 7741);
         assert_eq!(socket, dir.path().join("hooks-7741.sock"));
         // Left by a gasho-daemon that ended: replaced.
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        // Made by a socket that nobody can connect to: a child that another test starts at that moment may get it, and
+        // keep it open (macOS opens no socket that a child does not get).
+        drop(std::os::unix::net::UnixDatagram::bind(&socket).unwrap());
         start_hook_socket(&socket, None, nothing()).await.unwrap();
         assert_eq!(mode(dir.path()), 0o700);
         assert_eq!(mode(&socket), 0o600);
