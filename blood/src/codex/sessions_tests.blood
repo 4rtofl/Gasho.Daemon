@@ -92,6 +92,7 @@ priv fn Setup.drain(mut t: Setup) {
                     .ModelsChanged => {}
                     .Starting { key: _, cwd: _ } => {}
                     .Started { key: _ } => {}
+                    .Answer { request_id: _, result: _ } => {}
                 }
             }
             .Err(_) => { break }
