@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.browser
+
+// chromium.rs: "Chromium を置けませんでした：{e}" with std::io::Error's words.
+test "an error of the file system at placing Chromium is in the system's words" {
+    provide { std.sys.Host } {
+        match try { std.sys.Fs.make_dir_all("/dev/null/x")? } {
+            .Ok(_) => assert false
+            .Err(e) => assert io_words(e) == "Not a directory (os error 20)"
+        }
+    }
+}

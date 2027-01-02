@@ -2182,3 +2182,15 @@ test "fast mode follows the latest of the transcript and the status line" {
         end_loop(move l)
     }
 }
+
+// terminal.rs in_zellij is shared: the thread that types into a terminal knows it is a zellij session.
+test "what a flow's thread gets knows the zellij sessions" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gz")?
+        defer dir.close() catch { _ => {} }
+        let d = busy_daemon(dir.path(), .Idle)
+        assert ctx_of(d).zellij.len() == 0
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "old".clone(), name: "old".clone(), cwd: dir.path().clone(), terminal: "gasho-old".clone(), pid: 2i64, zellij: true })
+        assert ctx_of(d).zellij == ["gasho-old".clone()]
+    }
+}

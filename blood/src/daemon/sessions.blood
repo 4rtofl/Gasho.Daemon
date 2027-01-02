@@ -23,6 +23,8 @@ pub struct State {
     pub worktrees: Map<str, CachedWorktree>
     /// Folders a session needs the details of that are not kept: read on a thread after what is being handled.
     pub folders_wanted: Vec<str>
+    /// Read with the list being taken in (see Event.Listed).
+    pub left_behind: Vec<LeftBehind>
     pub can_launch: bool
     pub claude: Option<ClaudeInfo>
     pub folders: Vec<str>
@@ -164,6 +166,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         repos: Map.new(),
         worktrees: Map.new(),
         folders_wanted: Vec.new(),
+        left_behind: Vec.new(),
         can_launch: false,
         claude: .None,
         folders: Vec.new(),
@@ -289,7 +292,8 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Sessions).
 pub enum Event {
     /// `claude agents --json` was read (see refresh).
-    Listed { rows: Vec<gasho.sessions.sessions.AgentRow>, error: Option<str>, folders: Vec<FolderFound> }
+    /// `left`: what the earlier conversations of sessions that went on under a new id say (read_left).
+    Listed { rows: Vec<gasho.sessions.sessions.AgentRow>, error: Option<str>, folders: Vec<FolderFound>, left: Vec<LeftBehind> }
     /// The folders asked for were read (sessions_folders.blood).
     Folders { found: Vec<FolderFound> }
     /// The first read of a long transcript ended (see follow_with).
@@ -321,9 +325,10 @@ pub fn drop_event(move e: Event) {
             let _ = ask
             reply.release()
         }
-        .Listed { rows, error: _, folders } => {
+        .Listed { rows, error: _, folders, left } => {
             let _ = rows
             let _ = folders
+            let _ = left
         }
         .Folders { found } => { let _ = found }
         .FirstRead { session_id: _, file: _, followed } => { let _ = followed }
@@ -343,9 +348,11 @@ pub fn drop_event(move e: Event) {
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
-        .Listed { rows, error, folders } => {
+        .Listed { rows, error, folders, left } => {
             keep_folders(mut d, folders)
+            d.sessions.left_behind = move left
             refreshed_with(mut d, mut l, move rows, move error)
+            d.sessions.left_behind = Vec.new()
         }
         .Folders { found } => folders_read(mut d, found)
         .FirstRead { session_id, file, followed } => first_read_done(mut d, mut l, session_id, file, move followed)

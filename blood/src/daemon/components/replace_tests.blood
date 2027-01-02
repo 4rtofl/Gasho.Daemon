@@ -508,3 +508,23 @@ test "no command starts once gasho-daemon ends" {
         assert r.h.children.closed
     }
 }
+
+// wasm_plugins.rs retire (drain): a call whose caller has given up goes on in the old part, which is not ended before it.
+test "a retired part goes on with a call whose caller has given up" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["sh"])])
+            r.running("probe")
+            let given_up = r.send("probe", "run", "{\"command\":\"sh\",\"args\":[\"-c\",\"sleep 3; echo done >mark\"]}", 1000i64, false)
+            assert error_of(r.answer_of("probe", "run", given_up)) == NO_ANSWER
+            r.update([r.entry("probe", r.next, ["process"], ["sh"])])
+            r.running("probe")
+            r.sleep(4000)
+            assert gasho.fsx.read_text("${r.dir}/data/probe/mark") == .Some("done\n".clone())
+        }
+    }
+}

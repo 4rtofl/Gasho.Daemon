@@ -124,3 +124,44 @@ test "it ends when the socket closes" {
         gasho.c.C.fd_close(listener)
     }
 }
+
+// main.rs: once every part has stopped, what is still to be written has 2 seconds, not what the parts had too.
+test "it does not wait for the parts' time when none is left to stop and nothing is read" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gph")?
+        defer dir.close() catch { _ => {} }
+        let path = "${dir.path()}/s"
+        let listener = gasho.c.C.unix_listen(std.bytes.of_str(path)).to_i32()
+        assert listener >= 0
+        let client = gasho.c.C.unix_connect(std.bytes.of_str(path), 5000u64).to_i32()
+        let server = gasho.c.C.unix_accept(listener).to_i32()
+        assert client >= 0 && server >= 0
+        // Nothing of what it says fits: the socket is full before it starts.
+        gasho.c.C.fd_nonblock(server, 1u8)
+        let junk = Vec.filled<u8>(4096, 120u8)
+        while gasho.c.C.fd_write(server, junk) > 0 {}
+        let args: Vec<str> = ["/bin/sh".clone(), "-c".clone(), "exec \"$$0\" --cache-dir \"$$1\" 3<&0 </dev/null".clone(), host_binary(), "${dir.path()}/cache"]
+        let env: Vec<str> = []
+        let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: ["/bin/sh".clone()], args: args, env: env }
+        let bytes = match try spec.encode() {
+            .Ok(b) => b.clone()
+            .Err(_) => Vec.new()
+        }
+        let pid = gasho.c.C.spawn(bytes, server, -2i32, -2i32, 0u8).to_i32()
+        assert pid > 0
+        gasho.c.C.fd_close(server)
+        gasho.testhost.sleep_ms(1000u64)
+        let asked = std.sys.Clock.now()
+        let _ = gasho.c.C.kill(pid, 15i32)
+        let status: i64 = -2
+        while status == -2 && std.sys.Clock.now() < asked + 20000000000u64 {
+            status = gasho.c.C.waitpid(pid, 0u8)
+            if status == -2 { gasho.testhost.sleep_ms(10u64) }
+        }
+        if status == -2 { let _ = gasho.c.C.kill(pid, 9i32) }
+        assert status == 0
+        assert std.sys.Clock.now() - asked < 5000000000u64
+        gasho.c.C.fd_close(client)
+        gasho.c.C.fd_close(listener)
+    }
+}

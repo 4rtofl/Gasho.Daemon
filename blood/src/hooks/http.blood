@@ -70,7 +70,7 @@ pub fn parse(received: [u8], max_body: u64) -> Parsed {
 }
 
 /// An answer: `json` says whether it is said to be JSON.
-pub fn answer(status: u16, json: bool, body: str) -> std.bytes.Bytes {
+pub fn answer(status: u16, json: bool, body: str, now_ms: i64) -> std.bytes.Bytes {
     let reason = match status {
         200u16 => "OK"
         401u16 => "Unauthorized"
@@ -82,7 +82,7 @@ pub fn answer(status: u16, json: bool, body: str) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("HTTP/1.1 $status $reason\r\n")
     if json { out.push_str("content-type: application/json\r\n") }
-    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\n\r\n")
+    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\ndate: ${gasho.time.http_date(now_ms)}\r\n\r\n")
     out.push_str(body)
     out
 }

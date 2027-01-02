@@ -257,6 +257,8 @@ pub enum Want {
     Github { req: u64, write: bool, ask: gasho.github.Ask }
     /// read-attachment: attached.
     Attachment { req: u64, url: str }
+    /// files.*: read away from the loop (`files_answer`, wasm_plugins/files.rs), then files_read.
+    Files { req: u64, home: str, func: str, path: str }
     /// A command as the Gasho server's (session.input, ...): commanded.
     Command { req: u64, command: gasho.json.Value }
     /// session.launch: launched.
@@ -1189,8 +1191,21 @@ fn Host.stop_ended(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.S
     h.end_if_drained(inst)
 }
 
+/// Whether a call it was given has not ended.
+fn Part.calls_on(p: Part) -> bool {
+    if p.views.busy() { return true }
+    let keys = p.whats.keys_view()
+    for i in 0..keys.len() {
+        if p.whats.get_view(keys[i]) is .Some(w) {
+            if w is .Call { .. } || w is .Changed { return true }
+        }
+    }
+    false
+}
+
 fn Host.end_if_drained(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
-    let over = match h.parts.get_view(inst) { .Some(p) => p.phase == .Retiring && p.stop_done && p.owed == 0, .None => false }
+    // A call whose caller has given up goes on too (DRAIN at most), as the Rust version's calls do.
+    let over = match h.parts.get_view(inst) { .Some(p) => p.phase == .Retiring && p.stop_done && p.owed == 0 && !p.calls_on(), .None => false }
     if over { h.close_part(inst) }
 }
 
@@ -1296,6 +1311,11 @@ fn Host.visible(mut h: Host, e: gasho.json.Value) -> str {
 }
 
 fn Host.done(mut h: Host, inst: u64, call: u64, ok: gasho.json.Value, error: Option<gasho.wasm.Trap>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    h.take_done(inst, call, ok, error)
+    h.end_if_drained(inst)
+}
+
+fn Host.take_done(mut h: Host, inst: u64, call: u64, ok: gasho.json.Value, error: Option<gasho.wasm.Trap>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let outcomes: Vec<gasho.wasm.Outcome> = Vec.new()
     let views_took = false
     let what: Option<What> = .None

@@ -125,7 +125,9 @@ fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value nee
         .Err(e) => { fail gasho.wasm.Fail { message: h.internal.clone() ?? e.message.clone() } }
     }
     h.line("{\"type\":\"plugin.view.render\",\"requestId\":\"ok\",\"plugin\":\"check\",\"instance\":\"check\",\"view\":{\"slot\":\"page\",\"id\":\"ok\",\"app\":{\"kind\":\"check\",\"revision\":2,\"narrow\":false,\"settings\":{}}}}")
-    let tree = checked(h.answer("plugin.view.tree", 31000))?
+    // The Rust version gives the tree as the part drew it: one the protocol cannot carry is no failure once drawn.
+    let told = h.answer("plugin.view.tree", 31000)
+    if h.drawn is .None { let _ = checked(move told)? }
     h.stop_all()
     let until = std.sys.Clock.now() + 7000000000
     while !h.stopped() && std.sys.Clock.now() < until {
@@ -134,7 +136,6 @@ fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value nee
     }
     let out = gasho.json.object_new()
     out.set("echo", echo.get("result") ?? gasho.json.Value.Null)
-    let _ = tree
     out.set("tree", h.drawn.clone() ?? gasho.json.Value.Null)
     out.set("startedInMs", gasho.json.num(ran.to_i64()))
     out

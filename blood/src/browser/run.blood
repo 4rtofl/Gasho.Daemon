@@ -152,10 +152,12 @@ pub struct Run {
     pub failed: Vec<Finished>
     /// The process group, while its Chromium runs.
     pub group: Option<i32>
+    /// Tabs whose targets are to be asked for (Run.settle).
+    to_create: Vec<str>
 }
 
 pub fn run_new(key: u64, folder: str) -> Run {
-    Run { key: key, folder: folder.clone(), ending: false, forget: false, status: .Resting, proc: no_proc(), holding: false, held: Vec.new(), launching: .None, epoch: 0u64, tabs: Vec.new(), tab_ids: 0u64, last_tab: .None, unclaimed: Vec.new(), views: Vec.new(), frames: 0u64, lists: 0u64, state_due: false, frames_due: false, unused_since: .None, idle_armed: .None, flush_armed: false, joins: Vec.new(), joined: 0u64, failed: Vec.new(), group: .None }
+    Run { key: key, folder: folder.clone(), ending: false, forget: false, status: .Resting, proc: no_proc(), holding: false, held: Vec.new(), launching: .None, epoch: 0u64, tabs: Vec.new(), tab_ids: 0u64, last_tab: .None, unclaimed: Vec.new(), views: Vec.new(), frames: 0u64, lists: 0u64, state_due: false, frames_due: false, unused_since: .None, idle_armed: .None, flush_armed: false, joins: Vec.new(), joined: 0u64, failed: Vec.new(), group: .None, to_create: Vec.new() }
 }
 
 // --- Small helpers ---
@@ -940,7 +942,7 @@ priv fn Run.tend(mut r: Run, mut c: Common, id: str) needs { gasho.c.C, std.sys.
     }
     if r.tabs[t].creating || !(watched || r.tabs[t].going.is_some()) { return }
     r.tabs[t].creating = true
-    r.call(mut c, .None, "Target.createTarget", pair("url", jtext("about:blank")), Then.Created { tab: id.clone() }, CALL_WAIT_MS)
+    r.to_create.push(id.clone())
 }
 
 /// The tab has its target: it goes where it was told to, or back to where it was.
@@ -1903,6 +1905,14 @@ pub fn Run.on_fd(mut r: Run, mut c: Common, fd: i32) -> bool needs { std.sys.Fs,
 
 /// Tells the others what they see of it, and arms what is due. Calls that ended are heard first.
 pub fn Run.settle(mut r: Run, mut c: Common) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    // Asked after what was told while the message was handled: the Rust version asks from a task of its own.
+    while r.to_create.len() > 0 {
+        let id = r.to_create[0].clone()
+        let _ = try r.to_create.remove(0)
+        if r.proc.on && r.proc.ready {
+            r.call(mut c, .None, "Target.createTarget", pair("url", jtext("about:blank")), Then.Created { tab: id.clone() }, CALL_WAIT_MS)
+        }
+    }
     while r.failed.len() > 0u64 {
         let first: Vec<Finished> = []
         let _ = first

@@ -226,6 +226,8 @@ pub struct DriveTask {
     pub claude_dir: str = ""
     pub claude_bin: str = ""
     pub state_dir: str = ""
+    /// The terminal is a zellij session.
+    pub zellij: bool = false
 }
 
 /// What came of pressing the keys: `error` is what Gasho is told when they were not (None: done).
@@ -392,6 +394,7 @@ priv fn drive_work(move job: DriveJob) needs { std.sys.Fs, std.sys.Process, std.
         let zellij_env = own.clone()
         let built_in = gasho.terminals.Terminals.new(task.state_dir, own, gasho.terminals.native_host(), true)
         let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
+        if task.zellij { terminals.use_zellij(task.terminal.clone()) }
         provide { Term.Real(terminals, task.terminal.clone(), task.pid, task.claude_dir.clone(), task.claude_bin.clone(), env) } {
             outcome = drive(task)
         }
@@ -500,11 +503,12 @@ priv struct Seat {
     pid: i64
     name: str
     hibernated: bool
+    zellij: bool
 }
 
 priv fn seat(d: gasho.daemon.Daemon, id: str) -> Option<Seat> {
     let i = managed_index(d, id)?
-    .Some(Seat { terminal: d.sessions.managed.list[i].terminal.clone(), pid: d.sessions.managed.list[i].pid, name: d.sessions.managed.list[i].name.clone(), hibernated: d.sessions.managed.list[i].hibernated.is_some() })
+    .Some(Seat { terminal: d.sessions.managed.list[i].terminal.clone(), pid: d.sessions.managed.list[i].pid, name: d.sessions.managed.list[i].name.clone(), hibernated: d.sessions.managed.list[i].hibernated.is_some(), zellij: d.sessions.managed.list[i].zellij })
 }
 
 /// Answers a question shown from the transcript (see open_question). Esc closes Claude Code's dialog, as in the terminal:
@@ -531,6 +535,7 @@ priv fn answer_question(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
         permission_id: given.permission_id.clone(),
         terminal: s.terminal.clone(),
         pid: s.pid,
+        zellij: s.zellij,
         name: s.name.clone(),
         who: move who,
         message: move message,
@@ -563,6 +568,7 @@ priv fn answer_expired(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
         permission_id: given.permission_id.clone(),
         terminal: s.terminal.clone(),
         pid: s.pid,
+        zellij: s.zellij,
         name: s.name.clone(),
         who: move who,
         message: move message,
@@ -630,6 +636,7 @@ priv fn answer_dialog(mut d: gasho.daemon.Daemon, move who: Answerer, move given
         permission_id: given.permission_id.clone(),
         terminal: s.terminal.clone(),
         pid: s.pid,
+        zellij: s.zellij,
         name: s.name.clone(),
         who: move who,
         message: move message,
@@ -659,7 +666,7 @@ priv fn answered_log(mut d: gasho.daemon.Daemon, name: str, with_message: bool) 
 /// The keys of a task were pressed, or not.
 pub fn driven(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask, move outcome: Drove) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let at = gasho.time.now_ms()
-    let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, request_id, claude_dir: _, claude_bin: _, state_dir: _ } = move task
+    let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, request_id, claude_dir: _, claude_bin: _, state_dir: _, zellij: _ } = move task
     if outcome.log is .Some(line) { d.hub.notes.push(line.clone()) }
     if outcome.error is .Some(e) {
         let error = e.clone()

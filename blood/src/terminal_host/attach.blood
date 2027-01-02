@@ -115,7 +115,7 @@ pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
     if gasho.c.C.isatty(0i32) == 0 || gasho.c.C.isatty(1i32) == 0 { fail Failed { message: "attach needs a terminal".clone() } }
     let socket = gasho.util.join(gasho.terminals.terminals_dir(state_dir), "$name.sock")
     let got = gasho.c.C.unix_connect(std.bytes.of_str(socket), 0u64)
-    if got < 0 { fail Failed { message: "$socket: ${gasho.tn.os_error(got)} (os error ${0i64 - got})" } }
+    if got < 0 { fail Failed { message: "$socket: ${gasho.tn.os_error(got)}" } }
     let fd = got.to_i32()
     // Before the first size is read, so that no change of it is missed.
     let resized = gasho.c.C.signal_pipe(1u64 << SIGWINCH).to_i32()
@@ -126,7 +126,7 @@ pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
     hello.set("rows", gasho.json.Value.UInt(size.1))
     if !send(fd, hello) {
         gasho.c.C.fd_close(fd)
-        fail Failed { message: "$socket: the request could not be written" }
+        fail Failed { message: "Broken pipe (os error 32)".clone() }
     }
     let raw = gasho.c.C.raw_on(0i32)
     let seen = Seen { ended: "".clone() }

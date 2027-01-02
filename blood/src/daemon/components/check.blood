@@ -25,6 +25,7 @@ priv fn check_wants(mut h: Host, bytes: Vec<u8>) needs { gasho.wasm.Shim, gasho.
                 let limits = gasho.github.limits_of(ask)
                 h.github_done(req, gasho.github.exec("gh", ask.args, limits.timeout_ms, limits.max_buffer))
             }
+            .Files { req, home, func, path } => h.files_read(req, files_answer(home, func, path))
             .Attachment { req, url: _ } => h.attached(req, gasho.plugins.AttAnswer.Failed("wasm-check".clone()))
             .Command { req, command: _ } => h.commanded(req, check_refused(), .None)
             .Launch { req, plugin: _, options: _ } => h.commanded(req, check_refused(), .None)

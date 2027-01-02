@@ -139,6 +139,42 @@ test "files of a repository are read only with files.read" {
     }
 }
 
+// wasm_plugins/files.rs reads with spawn_blocking: the read is asked of gasho-daemon, which does it on a thread, so that the
+// import is not answered on the thread that runs the parts.
+test "a file a part reads is not read on the thread that runs the parts" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "reads", ["files.read"])])
+            r.running("reads")
+            let root = gasho.fsx.canonical(r.dir)?
+            std.sys.Fs.make_dir_all("$root/repo/.git/objects")?
+            gasho.testhost.write_program("$root/repo/.git/HEAD", "ref: refs/heads/main\n")
+            gasho.testhost.write_program("$root/repo/a.txt", "中身")
+            r.h.request("f1".clone(), "reads".clone(), Option<gasho.wasm.Session>.None, "read-text".clone(), Option.Some(json_of(path_params(root, "repo/a.txt"))), 15000i64, false, "app".clone())
+            // The host alone, without what gasho-daemon does for it.
+            for _ in 0..50 {
+                r.h.events()
+                r.h.fire()
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            for m in r.h.out {
+                let written = gasho.proto.DaemonToHub.write(m.clone())
+                assert text_of(written, "type") != "plugin.response"
+            }
+            let m = r.reply_of("plugin.response", "f1".clone())
+            assert text_of(m, "error") == ""
+            match m.get("result") {
+                .Some(x) => assert text_of(x.clone(), "text") == "中身"
+                .None => assert "no result" == ""
+            }
+        }
+    }
+}
+
 // Rust: messages_are_given_only_with_session_read_and_50_at_most
 test "messages are given only with session.read, and 50 at most" {
     provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {

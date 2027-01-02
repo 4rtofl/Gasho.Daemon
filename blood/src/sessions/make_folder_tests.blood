@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.sessions.model_catalog
+
+// model_catalog.rs: "cannot make {dir} {e}".
+test "the folder for the models that cannot be made says the system's words" {
+    provide { std.sys.Host } {
+        let said = ""
+        try {
+            make_folder("/dev/null/x")?
+        } catch {
+            gasho.terminals.Failed { message } => { said = message.clone() }
+        }
+        assert said == "cannot make /dev/null/x Not a directory (os error 20)"
+    }
+}

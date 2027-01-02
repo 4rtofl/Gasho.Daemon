@@ -51,6 +51,17 @@ pub fn iso(ms: i64) -> str {
     "${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(rest / 3600, 2)}:${pad(rest % 3600 / 60, 2)}:${pad(rest % 60, 2)}.${pad(rem_euclid(ms, 1000), 3)}Z"
 }
 
+/// An HTTP date (RFC 9110), as hyper writes it: Tue, 15 Nov 1994 08:12:31 GMT.
+pub fn http_date(ms: i64) -> str {
+    let written = iso(ms)
+    let days = div_euclid(div_euclid(ms, 1000), 86400)
+    // 1970-01-01 was a Thursday.
+    let weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month: Option<u64> = try std.num.parse_u64(written[5..7].clone())
+    "${weekdays[rem_euclid(days, 7).to_u64()]}, ${written[8..10]} ${months[(month ?? 1u64) - 1]} ${written[0..4]} ${written[11..19]} GMT"
+}
+
 /// The offset of local time from UTC (ms) at `ms`.
 pub fn zone_offset_ms(ms: i64) -> i64 needs { std.sys.Clock } {
     // A time the nanoseconds of which are out of range (a server's, far from now) has no offset: it must not stop the daemon.

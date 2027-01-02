@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/imports.rs run: how a command of process.run that went wrong is told and stopped.
+
+namespace gasho.daemon.components
+
+// Rust shows an ExitStatus as "signal: 11 (SIGSEGV) (core dumped)"; 128 is the wait status's mark of a core.
+test "a command that dumped its core says so" {
+    assert signal_text(15) == "signal: 15 (SIGTERM)"
+    assert signal_text(11 + 128) == "signal: 11 (SIGSEGV) (core dumped)"
+}
+
+// read_capped: a stream over its limit is closed, and the group is stopped only once both streams have ended.
+test "a command over its output goes on until its other stream ends" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["sh"])])
+            r.running("probe")
+            let said = r.call("run", "{\"command\":\"sh\",\"args\":[\"-c\",\"head -c 2000 /dev/zero; sleep 0.5; echo done >mark\"],\"maxOutput\":1000,\"lengths\":true}")
+            assert text_of(said, "error") == "sh の出力が 1000 バイトを超えました。"
+            assert gasho.fsx.read_text("${r.dir}/data/probe/mark") == .Some("done\n".clone())
+        }
+    }
+}

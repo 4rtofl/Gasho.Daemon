@@ -21,6 +21,8 @@ pub struct Request {
     pub max_redirects: u64 = 10u64
     /// The most bytes of a body that are read; a longer one fails.
     pub max_body: u64 = 10485760u64
+    /// The body of an answer other than 200 is not read (the caller has no use for it).
+    pub only_ok_body: bool = false
 }
 
 pub struct Response {
@@ -193,7 +195,7 @@ pub fn request(r: Request) -> Response needs { std.sys.Net, std.sys.Dns, std.sys
     let hops: u64 = 0
     while true {
         let u = parse_url(url)?
-        let res = once(u, method, headers, body, r.max_body, deadline)?
+        let res = once(u, method, headers, body, r.max_body, r.only_ok_body, deadline)?
         let moved = res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308
         if moved && r.max_redirects > 0 {
             if res.header("location") is .Some(to) {
@@ -232,9 +234,9 @@ priv fn next_url(u: Url, to: str) -> str {
     "$scheme://${u.authority}${u.target[0..(cut + 1)]}$to"
 }
 
-priv fn once(u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, deadline: u64) -> Response needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+priv fn once(u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, only_ok_body: bool, deadline: u64) -> Response needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     let conn = open(u, deadline)?
-    let res = try exchange(mut conn, u, method, headers, body, max_body, deadline)
+    let res = try exchange(mut conn, u, method, headers, body, max_body, only_ok_body, deadline)
     conn.close()
     match res {
         .Ok(r) => r
@@ -249,7 +251,7 @@ priv fn has(headers: Vec<Header>, name: str) -> bool {
     false
 }
 
-priv fn exchange(mut conn: gasho.net.Conn, u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, deadline: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
+priv fn exchange(mut conn: gasho.net.Conn, u: Url, method: str, headers: Vec<Header>, body: Vec<u8>, max_body: u64, only_ok_body: bool, deadline: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
     let head = "$method ${u.target} HTTP/1.1\r\n"
     if !has(headers, "host") { head.push("Host: ${u.authority}\r\n") }
     if !has(headers, "user-agent") { head.push("User-Agent: ureq/3\r\n") }
@@ -313,7 +315,7 @@ priv fn exchange(mut conn: gasho.net.Conn, u: Url, method: str, headers: Vec<Hea
     let at = split + 4
     let chunked = gasho.config.lower(res.header("transfer-encoding") ?? "".clone()).contains("chunked")
     let length = res.header("content-length")
-    let no_body = method == "HEAD" || status == 204 || status == 304
+    let no_body = method == "HEAD" || status == 204 || status == 304 || (only_ok_body && status != 200)
     if no_body {
     } else if chunked {
         let chunks = Chunks.new()

@@ -62,6 +62,7 @@ pub fn Calls.call(mut k: Calls, iface: str, func: str, move args: Vec<gasho.json
 
 struct RenderWait {
     token: u64
+    instance: str
     /// The view-context to give the part, and its key.
     context: gasho.json.Value
     key: str
@@ -125,6 +126,11 @@ pub fn Views.has(v: Views, instance: str) -> bool {
     v.all.contains(instance)
 }
 
+/// Whether a call into a view, or one of the contributions, is still under way.
+pub fn Views.busy(v: Views) -> bool {
+    v.pending.len() > 0
+}
+
 /// The views there are now.
 pub fn Views.instances(v: Views) -> Vec<str> {
     let out: Vec<str> = Vec.new()
@@ -169,7 +175,7 @@ priv fn view_failed(token: u64, message: str) -> Outcome {
 
 /// Starts what is due for a waiting render of the view `serial`: the constructor, an update, or the render.
 priv fn Views.advance(mut v: Views, mut k: Calls, serial: u64, instance: str, move w: RenderWait, mut out: Vec<Outcome>) needs { Shim, std.mem.Arena } {
-    let RenderWait { token, context, key } = move w
+    let RenderWait { token, instance: _, context, key } = move w
     let made: Option<u64> = .None
     let shows = "".clone()
     if v.views.get_view(serial) is .Some(view) {
@@ -251,13 +257,13 @@ pub fn Views.render(mut v: Views, mut k: Calls, token: u64, instance: str, move 
         let next = move view
         next.using += 1
         if next.making {
-            next.waiting.push(RenderWait { token: token, context: context.clone(), key: key.clone() })
+            next.waiting.push(RenderWait { token: token, instance: instance.clone(), context: context.clone(), key: key.clone() })
             waiting = true
         }
         let _ = v.views.put(serial, move next)
     }
     if waiting { return }
-    v.advance(mut k, serial, instance, RenderWait { token: token, context: move context, key: key.clone() }, mut out)
+    v.advance(mut k, serial, instance, RenderWait { token: token, instance: instance.clone(), context: move context, key: key.clone() }, mut out)
 }
 
 /// ui.contributions.
@@ -403,15 +409,11 @@ priv fn Views.resume(mut v: Views, mut k: Calls, serial: u64, mut out: Vec<Outco
             }
             let _ = v.views.put(serial, move back)
         }
-        let instance = "".clone()
-        let keys = v.all.keys_view()
-        for i in 0..keys.len() {
-            if v.all.get_view(keys[i]) is .Some(s) {
-                if s == serial { instance = keys[i].clone() }
-            }
-        }
         match move next {
-            .Some(w) => v.advance(mut k, serial, instance, move w, mut out),
+            .Some(w) => {
+                let instance = w.instance.clone()
+                v.advance(mut k, serial, instance, move w, mut out)
+            }
             .None => break,
         }
     }

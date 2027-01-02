@@ -637,6 +637,7 @@ fn Host.read_pipe(mut h: Host, serial: u64, out: bool) -> bool needs { gasho.was
         if stream is .Some(s) {
             if h.engine is .Some(e) { e.stream_close(inst, s) }
         }
+        h.stop_if_over(serial)
         h.finish_run(serial)
         return false
     }
@@ -655,7 +656,7 @@ fn Host.read_pipe(mut h: Host, serial: u64, out: bool) -> bool needs { gasho.was
             gasho.c.C.fd_close(fd)
             if out { h.children.all[i].out.fd = -1i32 } else { h.children.all[i].err.fd = -1i32 }
             h.children.all[i].over = true
-            h.stop_child(serial)
+            h.stop_if_over(serial)
             h.finish_run(serial)
         }
     } else if stream is .Some(s) {
@@ -663,6 +664,15 @@ fn Host.read_pipe(mut h: Host, serial: u64, out: bool) -> bool needs { gasho.was
         if h.engine is .Some(e) { e.stream_write(inst, s, chunk[0..got]) }
     }
     true
+}
+
+/// A command of process.run over its output is stopped once both of its streams have ended, as read_capped's are.
+fn Host.stop_if_over(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return }
+    }
+    if h.children.all[i].over && h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 { h.stop_child(serial) }
 }
 
 /// SIGTERM to the group, and SIGKILL later if it is still there.
@@ -742,7 +752,10 @@ fn Host.abandon(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sy
     h.keep_polling()
 }
 
-priv fn signal_text(n: i64) -> str {
+/// `ExitStatus`'s words for a signal; 128 more is one that dumped core.
+fn signal_text(status: i64) -> str {
+    let n = status % 128
+    let core = if status >= 128 { " (core dumped)" } else { "" }
     let name = match n {
         1 => "SIGHUP"
         2 => "SIGINT"
@@ -777,7 +790,7 @@ priv fn signal_text(n: i64) -> str {
         31 => "SIGSYS"
         _ => ""
     }
-    if name.is_empty() { "signal: $n" } else { "signal: $n ($name)" }
+    if name.is_empty() { "signal: $n$core" } else { "signal: $n ($name)$core" }
 }
 
 /// Answers process.run once both outputs ended and the command was reaped.
@@ -832,7 +845,7 @@ fn Host.finish_run(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm
 priv fn exit_value(code: Option<i64>, signal: Option<i64>) -> gasho.json.Value {
     let o = gasho.json.object_new()
     o.set("code", match code { .Some(c) => gasho.json.num(c), .None => gasho.json.Value.Null })
-    o.set("signal", match signal { .Some(c) => gasho.json.num(c), .None => gasho.json.Value.Null })
+    o.set("signal", match signal { .Some(c) => gasho.json.num(c % 128), .None => gasho.json.Value.Null })
     o
 }
 
@@ -874,7 +887,7 @@ fn Host.poll_children(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.
             .None => { continue }
         }
         if h.children.all[i].exit.is_some() { continue }
-        let status = gasho.c.C.waitpid(h.children.all[i].pid, 0u8)
+        let status = gasho.c.C.waitpid_core(h.children.all[i].pid, 0u8)
         if status == -2i64 { continue }
         let code: Option<i64> = if status >= 0 && status < 65536 { .Some(status) } else { .None }
         let signal: Option<i64> = if status >= 65536 { .Some(status - 65536) } else { .None }

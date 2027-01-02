@@ -172,7 +172,7 @@ pub fn discover_hub(server: str) -> Result<str, NoNewUrl> needs { std.sys.Net, s
 }
 
 /// A failed request in the words of the Rust build's HTTP client (ureq).
-priv fn fetch_error(message: str) -> str {
+pub fn fetch_error(message: str) -> str {
     if message.starts_with("unsupported URL scheme: ") { return "bad uri: unknown scheme: ${message[24..message.len()]}" }
     if !message.starts_with("os error ") { return message.clone() }
     let said = match message[9..message.len()].clone() {

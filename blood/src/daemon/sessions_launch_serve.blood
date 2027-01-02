@@ -117,6 +117,7 @@ priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Threads, std.sy
         let zellij_env = own.clone()
         let built_in = gasho.terminals.Terminals.new(c.state_dir, own, gasho.terminals.native_host(), true)
         let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
+        for name in c.zellij { terminals.use_zellij(name.clone()) }
         provide { Tty.Real(terminals) } {
             provide { Main.Thread(post) } {
                 run_flow(c, move flow)

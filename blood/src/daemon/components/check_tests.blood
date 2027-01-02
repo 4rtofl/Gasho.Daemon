@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins.rs check_main: the line it prints has the keys in the order the Rust version writes them.
+
+namespace gasho.daemon.components
+
+test "wasm-check writes its keys in the order the Rust version writes them" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        match std.sys.Env.var("GASHO_WASM_PROBE") {
+            .Some(probe) => match check_main([probe.clone()]) {
+                .Ok(line) => {
+                    assert line.starts_with("{\"echo\":{\"caller\":\"app\",\"kind\":\"read\",\"machine\":")
+                    assert line.contains(",\"session\":null},\"tree\":{\"nodes\":[{\"part\":{\"tag\":\"button\",\"val\":{\"label\":\"a\",\"press\":{\"tag\":\"action\",\"val\":\"a\"},\"style\":\"primary\",\"busy\":false,\"disabled\":false}}},{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"instance check\",\"style\":\"mono\",\"tone\":\"merged\",\"selectable\":false}}}")
+                    assert line.contains("},\"startedInMs\":")
+                    assert line.contains(",\"parts\":1,\"maxRssBefore\":") && line.contains(",\"maxRssAfter\":")
+                }
+                .Err(e) => { assert e == "" }
+            }
+            .None => { assert "no GASHO_WASM_PROBE" == "" }
+        }
+    }
+}

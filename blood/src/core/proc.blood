@@ -170,9 +170,5 @@ pub fn run(cmd: str, args: Vec<str>, o: Run) -> Ran needs { std.sys.Process, std
 }
 
 priv fn kind_name(k: std.sys.IoKind) -> str {
-    match k {
-        .NotFound => "No such file or directory (os error 2)".clone()
-        .Denied => "Permission denied (os error 13)".clone()
-        _ => "could not be started".clone()
-    }
+    gasho.fsx.rust_error(k)
 }

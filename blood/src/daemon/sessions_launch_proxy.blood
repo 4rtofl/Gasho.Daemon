@@ -131,10 +131,17 @@ pub struct Ctx {
     pub native_host: str
     pub enter_wait_ms: u64
     pub end_wait_ms: u64
+    /// The terminals that are zellij sessions (started by gasho-daemon 0.10 or before).
+    pub zellij: Vec<str>
 }
 
 pub fn ctx_of(d: gasho.daemon.Daemon) -> Ctx needs { std.sys.Fs } {
+    let zellij: Vec<str> = []
+    for m in d.sessions.managed.list {
+        if m.zellij { zellij.push(m.terminal.clone()) }
+    }
     Ctx {
+        zellij: move zellij,
         claude_dir: d.cfg.claude_dir.clone(),
         claude_bin: d.cfg.claude_bin.clone(),
         claude_tmp_dir: d.cfg.claude_tmp_dir.clone(),
