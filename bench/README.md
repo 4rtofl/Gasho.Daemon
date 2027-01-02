@@ -77,7 +77,7 @@ node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<work
 項目と命令の表は `build.json` です。worktree は `all.sh` では `exp-bench-rust`・`exp-bench-zig`・`exp-bench-blood` です（変える行を足すので、ほかの作業のフォルダーは渡さないでください）。
 
 - **初回の全ビルド**（release と開発用）：依存のソースを先に取り（`cargo fetch`）、cargo の target、Zig の global と local の cache、Blood の `XDG_CACHE_HOME` をすべて回ごとの新しいフォルダー（`exp-target-bench/build-*`）にします
-- **接着層**：Zig の `shim/` と Blood の `native/`（どちらも `wasm-shim` を含む）は、`glue` として先に別に測ってから、言語のビルドを測ります。表の「接着層込み」は時間と CPU 時間を足し、最大メモリーは大きい方です。Rust 版には接着層が無いので、「接着層なし」の列は、依存を作り済みにして自分の crate だけを作り直した時間（`own`）です。`wasm-shim` だけの初回ビルドも別に測ります
+- **接着層**：Zig の `shim/` と Blood の `native/`（どちらも `wasm-shim` を含む）は、`glue` として先に別に測ってから、言語のビルドを測ります。表の「接着層込み」は時間と CPU 時間を足し、最大メモリーは大きい方です。Rust 版には接着層が無いので、「接着層なし」の列は、依存を作り済みにして自分の crate だけを作り直した時間（`own`）です。`wasm-shim` だけの初回ビルドも別に測ります（基準の Rust の commit には無いので、Zig の worktree のものを作ります）
 - **1 行変えたあと**：役割を対応させた 3 か所を変えて作り直し、元に戻して作り直してから次を測ります。途中で止めても元に戻します（始める前にも `git checkout` で戻します）
 
   | 場所 | 役割 | Rust | Zig | Blood | 変えること |

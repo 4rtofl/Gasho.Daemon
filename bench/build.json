@@ -30,7 +30,7 @@
   },
   "entries": {
     "wasm-shim": {
-      "src": "rust",
+      "src": "zig",
       "cwd": "wasm-shim",
       "fetch": "\"$CARGO\" fetch --locked",
       "release": "\"$CARGO\" build --release --locked --offline -j$JOBS",
@@ -42,7 +42,7 @@
       "fetch": "\"$CARGO\" fetch --locked",
       "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host",
       "dev": "\"$CARGO\" build --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host",
-      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p gasho-g2rusl -p gasho-protocol -p gasho-wasm-host",
+      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p g2rusl -p gasho-protocol -p gasho-wasm-host",
       "check": "\"$CARGO\" check --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host"
     },
     "rust-3": {
@@ -51,7 +51,7 @@
       "sameDevAndCheck": "rust-s",
       "fetch": "\"$CARGO\" fetch --locked",
       "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host --config profile.release.opt-level=3",
-      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p gasho-g2rusl -p gasho-protocol -p gasho-wasm-host"
+      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p g2rusl -p gasho-protocol -p gasho-wasm-host"
     },
     "zig-safe": {
       "daemon": { "release": "$CACHE/prefix/bin/gasho-daemon", "dev": "$CACHE/prefix/bin/gasho-daemon" },
