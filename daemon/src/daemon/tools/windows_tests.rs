@@ -67,7 +67,8 @@ static class P {
 
 /// Windows PowerShell, which every Windows has.
 fn powershell(line: &str, file: &Path) -> String {
-    let out = Command::new("powershell.exe")
+    let root = std::env::var("SystemRoot").unwrap();
+    let out = Command::new(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", line])
         .env_remove("PSModulePath")
         .env("FILE", file)
