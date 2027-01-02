@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::event::Event;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term;
-use alacritty_terminal::vte::ansi::Handler;
 use serde_json::json;
 
 use super::*;

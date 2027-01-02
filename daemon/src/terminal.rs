@@ -23,9 +23,10 @@ use gasho_os::process;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 
+use crate::host_lines::{HOST_LINE_LIMIT, HostLine, HostLines};
 use crate::log;
 use crate::managed::{NO_EXPANSION, scope_args, signal};
 use crate::screen::{Screen, read_screen};
@@ -155,19 +156,27 @@ pub async fn request(socket: &Path, req: &Value, timeout: Duration) -> Result<Va
             kind: Some(e.kind()),
             message: e.to_string(),
         })?;
-        let mut reader = BufReader::new(c);
-        let mut buf = String::new();
-        let n = reader.read_line(&mut buf).await.map_err(|e| RequestError {
+        let mut lines = HostLines::new(c, HOST_LINE_LIMIT);
+        let line = lines.next_line().await.map_err(|e| RequestError {
             kind: Some(e.kind()),
             message: e.to_string(),
         })?;
-        if n == 0 || !buf.ends_with('\n') {
-            return Err(RequestError {
-                kind: None,
-                message: format!("{} closed the connection", socket.display()),
-            });
-        }
-        serde_json::from_str::<Value>(&buf).map_err(|_| RequestError {
+        let answer = match line {
+            Some(HostLine::Text(l)) => l,
+            Some(HostLine::TooLong) => {
+                return Err(RequestError {
+                    kind: None,
+                    message: format!("the answer from {} is too large", socket.display()),
+                });
+            }
+            None => {
+                return Err(RequestError {
+                    kind: None,
+                    message: format!("{} closed the connection", socket.display()),
+                });
+            }
+        };
+        serde_json::from_str::<Value>(&answer).map_err(|_| RequestError {
             kind: None,
             message: format!("a bad answer from {}", socket.display()),
         })
