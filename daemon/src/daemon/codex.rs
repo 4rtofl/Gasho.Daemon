@@ -224,6 +224,8 @@ pub(super) fn codex_parts(
                 .map(|d| d.reading.token_days.lock().unwrap().of(session_id))
                 .unwrap_or_default()
         }),
+        probe_sandbox: cfg!(target_os = "linux"),
+        sandbox_probe_timeout: crate::codex_sandbox::RPC_PROBE_TIMEOUT,
     })
 }
 

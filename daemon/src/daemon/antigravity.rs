@@ -21,7 +21,9 @@ use crate::acp_relay::{AgentCommand, Launch, Relays, process_launch};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{
     AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
+    SandboxProbe,
 };
+use crate::codex_sandbox::{PROBE_TIMEOUT, Probed};
 use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
@@ -33,7 +35,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::{aside, js_len, now_ms, shown};
+use crate::util::{Run, aside, js_len, now_ms, run_both, shown};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
@@ -182,6 +184,36 @@ pub(crate) fn agent_env(
     env
 }
 
+/// Runs /bin/true in Codex's sandbox (`codex sandbox`), in its sandbox_mode `mode` and in `cwd`, with an account's
+/// environment: codex-acp has no request to run a command with, as the app-server has (codex_sandbox.rs).
+async fn probe_codex_sandbox(bin: &str, account_env: &[(String, String)], mode: &str, cwd: &Path) -> Probed {
+    let mut env = own_clean_env();
+    env.extend(account_env.iter().cloned());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let sandbox_mode = format!("sandbox_mode=\"{mode}\"");
+    let run = Run {
+        cwd: Some(cwd),
+        timeout: PROBE_TIMEOUT,
+        env: &env,
+        own_group: true,
+        clear_env: true,
+        ..Run::default()
+    };
+    match run_both(bin, &["sandbox", "-c", &sandbox_mode, "--", "/bin/true"], &run).await {
+        Ok(_) => Probed::Works,
+        Err(e) => {
+            let probed = match e.code {
+                Some(code) if !e.not_found && !e.killed && !e.unstarted => Probed::of(code, &e.stderr),
+                _ => Probed::Unknown,
+            };
+            if probed == Probed::Unknown {
+                log!("could not probe Codex's sandbox {}", e.logged());
+            }
+            probed
+        }
+    }
+}
+
 /// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
 /// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
 pub(super) fn acp_parts(
@@ -226,6 +258,20 @@ pub(super) fn acp_parts(
                 }
             }
         }
+    };
+    let sandbox_probe: Option<SandboxProbe> = if codex && cfg!(target_os = "linux") {
+        let (account_env, codex_bin) = (account_env.clone(), cfg.codex_bin.clone());
+        Some(Arc::new(move |mode: &'static str, cwd: &str, account: Option<&str>| {
+            let (env, bin, cwd) = (account_env(account), codex_bin.clone(), cwd.to_string());
+            Box::pin(async move {
+                match env {
+                    Ok(env) => probe_codex_sandbox(&bin, &env, mode, Path::new(&cwd)).await,
+                    Err(_) => Probed::Unknown,
+                }
+            })
+        }))
+    } else {
+        None
     };
     // The agent a session runs, and the environment of its account (also in the command's).
     let commands = Arc::new(
@@ -387,6 +433,7 @@ pub(super) fn acp_parts(
             Arc::new(move |account: Option<&str>| daemon().map(|d| d.agy_account(account)).unwrap_or_default())
                 as crate::antigravity::ResolveAccount
         }),
+        sandbox_probe,
         describe: {
             let daemon = daemon.clone();
             Arc::new(move |cwd: String| {

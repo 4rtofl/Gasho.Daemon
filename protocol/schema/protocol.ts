@@ -101,6 +101,19 @@ export interface FolderRepo {
   worktreeCount: Int;
 }
 
+/** Why a session's sandbox could not start (SessionInfo.sandboxProblem). */
+export type SandboxProblemKind = "bwrap" | "setup";
+
+/**
+ * The sandbox of a Codex session could not start on this machine (4rtofl/Gasho.Epic#1841).
+ * Absent while the sandbox works, is not used, could not be probed, and from an older gasho-daemon.
+ */
+export interface SandboxProblem {
+  kind: SandboxProblemKind;
+  /** The clipped stderr of the failed probe, when non-empty. */
+  detail?: string;
+}
+
 export interface SessionInfo {
   /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation. */
   sessionId: string;
@@ -239,6 +252,8 @@ export interface SessionInfo {
   hibernation?: "hibernated" | "resuming";
   /** Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept. */
   resumeError?: string;
+  /** The sandbox of a session of Codex could not start on this machine: see SandboxProblem for when it is absent. */
+  sandboxProblem?: SandboxProblem;
   /**
    * Sessions started with `gasho-daemon session launch` from another session's Claude Code (a session's Agent sets
    * up a worktree and starts a session in it; see the skill gasho:launch-gasho-session): that session. Absent for

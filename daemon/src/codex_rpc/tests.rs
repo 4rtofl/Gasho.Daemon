@@ -22,6 +22,9 @@ pub const THREAD: &str = "thread-1";
 /// Answers a request the test chose to answer itself: a result, or an error's message.
 pub type Answer = Arc<dyn Fn(&Value, &Fake) -> Result<Value, String> + Send + Sync>;
 
+/// An answer kept back (hold), and whom it is for.
+type Held = (mpsc::UnboundedSender<Message>, Message);
+
 struct Client {
     id: u64,
     out: mpsc::UnboundedSender<Message>,
@@ -34,6 +37,8 @@ struct FakeState {
     answers: Vec<Value>,
     clients: Vec<Client>,
     handlers: HashMap<String, Answer>,
+    /// The methods whose answers are kept back (hold), and those answers.
+    held: HashMap<String, Vec<Held>>,
     status: Value,
     next_client: u64,
 }
@@ -151,7 +156,25 @@ impl Fake {
             Ok(result) => json!({ "id": id, "result": result }),
             Err(message) => json!({ "id": id, "error": { "code": -32600, "message": message } }),
         };
-        let _ = out.send(Message::text(reply.to_string()));
+        let reply = Message::text(reply.to_string());
+        if let Some(held) = self.state.lock().unwrap().held.get_mut(method) {
+            held.push((out.clone(), reply));
+            return;
+        }
+        let _ = out.send(reply);
+    }
+
+    /// Keeps the answers to `method` back from now on, until `release`.
+    pub fn hold(&self, method: &str) {
+        self.state.lock().unwrap().held.entry(method.into()).or_default();
+    }
+
+    /// Sends the answers kept back, the newest first, and keeps none back from now on.
+    pub fn release(&self, method: &str) {
+        let held = self.state.lock().unwrap().held.remove(method).unwrap_or_default();
+        for (out, reply) in held.into_iter().rev() {
+            let _ = out.send(reply);
+        }
     }
 
     fn answer(&self, method: &str, params: &Value) -> Value {
@@ -407,4 +430,61 @@ fn the_files_of_the_log_have_the_code_of_an_agent_s_error_and_the_daemon_s_own_e
         assert_eq!(crate::util::shown(&e.logged()), shown);
         assert_eq!(crate::util::kept(&e.logged()), kept);
     }
+}
+
+// 4rtofl/Gasho.Epic#1841
+#[tokio::test]
+async fn a_request_past_its_own_timeout_is_no_longer_waited_for_and_its_late_answer_is_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeAppServer::start(dir.path().join("s.sock"));
+    let rpc = CodexRpc::connect(server.socket.to_str().unwrap(), "0.0.0", heard().0)
+        .await
+        .unwrap();
+    // An answer in time is the request's.
+    let soon = Duration::from_secs(10);
+    let r = rpc.request_with_timeout("thread/start", json!({}), soon).await;
+    assert_eq!(r.unwrap()["model"], "gpt-test");
+    assert!(rpc.waiting.lock().unwrap().is_empty());
+
+    server.hold("command/exec");
+    let r = rpc
+        .request_with_timeout("command/exec", json!({}), Duration::from_millis(50))
+        .await;
+    assert_eq!(
+        r,
+        Err(RpcError::Other("Codex が command/exec に答えませんでした。".into()))
+    );
+    assert!(rpc.waiting.lock().unwrap().is_empty());
+    until("the request", 2000, || server.called("command/exec").len() == 1).await;
+    server.release("command/exec");
+    // The connection goes on, and the answer of the next request is its own.
+    let r = rpc.request("thread/start", json!({})).await;
+    assert_eq!(r.unwrap()["model"], "gpt-test");
+    assert!(rpc.open());
+}
+
+// 4rtofl/Gasho.Epic#1841
+#[tokio::test]
+async fn a_request_given_up_on_is_no_longer_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeAppServer::start(dir.path().join("s.sock"));
+    let rpc = CodexRpc::connect(server.socket.to_str().unwrap(), "0.0.0", heard().0)
+        .await
+        .unwrap();
+    server.hold("command/exec");
+    let asking = {
+        let rpc = rpc.clone();
+        tokio::spawn(async move {
+            rpc.request_with_timeout("command/exec", json!({}), Duration::from_secs(60))
+                .await
+        })
+    };
+    until("the request", 2000, || server.called("command/exec").len() == 1).await;
+    assert_eq!(rpc.waiting.lock().unwrap().len(), 1);
+    asking.abort();
+    assert!(asking.await.unwrap_err().is_cancelled());
+    assert!(rpc.waiting.lock().unwrap().is_empty());
+    server.release("command/exec");
+    let r = rpc.request("thread/start", json!({})).await;
+    assert_eq!(r.unwrap()["model"], "gpt-test");
 }

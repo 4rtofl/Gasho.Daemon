@@ -3118,3 +3118,39 @@ async fn the_gassho_mode_asked_for_on_the_screen_reaches_antigravity_and_qwen_co
         }
     }
 }
+
+// 4rtofl/Gasho.Epic#1841: with a stand-in for `codex`, never the real one.
+#[tokio::test]
+async fn the_sandbox_of_codex_is_probed_with_codex_sandbox_in_the_account_s_folder() {
+    use crate::codex_sandbox::Probed;
+    let tmp = tempfile::tempdir().unwrap();
+    let (codex, asked) = (tmp.path().join("codex"), tmp.path().join("asked"));
+    let env = [("CODEX_HOME".to_string(), "/accounts/work".to_string())];
+    let probe = async |end: &str| {
+        let words = format!("printf '%s\\n' \"$CODEX_HOME\" \"$@\" > '{}'", asked.display());
+        crate::util::write_program(&codex, &format!("#!/bin/sh\n{words}\n{end}\n"));
+        super::probe_codex_sandbox(codex.to_str().unwrap(), &env, "read-only", tmp.path()).await
+    };
+    let denied = "bwrap: setting up uid map: Permission denied";
+    assert_eq!(
+        probe(&format!("echo '{denied}' >&2; exit 1")).await,
+        Probed::of(1, denied)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap(),
+        "/accounts/work\nsandbox\n-c\nsandbox_mode=\"read-only\"\n--\n/bin/true\n"
+    );
+    assert_eq!(probe("exit 0").await, Probed::Works);
+    // A codex without the command, one that is stopped, and none.
+    assert_eq!(
+        probe("echo 'unrecognized subcommand' >&2; exit 2").await,
+        Probed::Unknown
+    );
+    assert_eq!(
+        probe(&format!("echo '{denied}' >&2; kill -9 $$")).await,
+        Probed::Unknown
+    );
+    std::fs::remove_file(&codex).unwrap();
+    let none = super::probe_codex_sandbox(codex.to_str().unwrap(), &env, "read-only", tmp.path()).await;
+    assert_eq!(none, Probed::Unknown);
+}
