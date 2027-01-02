@@ -518,11 +518,14 @@ impl Daemon {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use gasho_protocol::{HubToDaemon, UsageAgent};
     use serde_json::{Value, json};
 
+    use super::super::new_session_for_tests;
     use super::super::trial::tests::{last_of, make};
     use crate::accounts::{Accounts, AccountsOptions};
     use crate::plan_usage::PlanUsageReader;
@@ -1003,5 +1006,253 @@ echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://githu
         let r = listed(&d, &mut sent, root).await;
         assert_eq!(names(&r), all);
         assert_eq!(r["folders"]["truncated"], json!(true));
+    }
+
+    // The git graph of a repository inside the session's folder runs no command of that repository's config
+    // (4rtofl/Gasho.Daemon#682). Each test asks the daemon by git.graph.get, and first runs git itself, to know that
+    // the repository it made does run the command.
+
+    /// A folder with the session's folder `work` in it, whose repository `repo` has the branch main with one commit of
+    /// the files `a` and `b`, and the program `mark`, which leaves the file `ran` when it is run.
+    struct Graphs {
+        dir: tempfile::TempDir,
+        work: PathBuf,
+        repo: PathBuf,
+        mark: String,
+    }
+
+    impl Graphs {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work");
+            let repo = work.join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            let ran = dir.path().join("ran");
+            let mark = script(
+                &dir.path().join("mark"),
+                &format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", ran.display()),
+            );
+            let g = Graphs { dir, work, repo, mark };
+            g.git(&["init", "-q", "-b", "main"]);
+            std::fs::write(g.repo.join("a"), "1\n").unwrap();
+            std::fs::write(g.repo.join("b"), "1\n").unwrap();
+            g.git(&["add", "a", "b"]);
+            g.git(&["commit", "-q", "-m", "one"]);
+            g
+        }
+
+        fn command(&self, args: &[&str]) -> std::process::Command {
+            let mut c = std::process::Command::new("git");
+            c.args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-C"])
+                .arg(&self.repo)
+                .args(args);
+            c
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let o = self.command(args).output().unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        }
+
+        fn set(&self, key: &str, value: &str) {
+            self.git(&["config", key, value]);
+        }
+
+        fn ran(&self) -> bool {
+            self.dir.path().join("ran").exists()
+        }
+
+        /// git itself, with `args`, runs the program on this repository.
+        fn runs_with_git(&self, args: &[&str]) {
+            self.command(args).output().unwrap();
+            assert!(self.ran(), "{args:?} runs no command: the test would prove nothing");
+            std::fs::remove_file(self.dir.path().join("ran")).unwrap();
+        }
+
+        /// The git.graph the daemon answers for a session in `cwd`.
+        async fn ask(&self, cwd: &Path, repo: Option<&str>) -> Value {
+            let (d, mut sent) = make(self.dir.path());
+            d.state
+                .lock()
+                .unwrap()
+                .tracked
+                .insert("s1".into(), new_session_for_tests("s1", &cwd.to_string_lossy()));
+            d.on_hub_message(HubToDaemon::GitGraphGet {
+                request_id: "g".into(),
+                session_id: "s1".into(),
+                repo: repo.map(String::from),
+            });
+            loop {
+                let m = tokio::time::timeout(Duration::from_secs(60), sent.recv()).await;
+                let m: Value = serde_json::from_str(&m.expect("no git.graph").unwrap()).unwrap();
+                if m["type"] == "git.graph" {
+                    return m;
+                }
+            }
+        }
+
+        /// The graph of `repo`, inside the session's folder.
+        async fn nested(&self) -> Value {
+            self.ask(&self.work, Some("repo")).await
+        }
+
+        fn partial_clone(&self) {
+            self.set("core.repositoryformatversion", "1");
+            self.set("extensions.partialClone", "origin");
+            self.set("remote.origin.promisor", "true");
+        }
+
+        fn remove_object(&self, hash: &str) {
+            let (folder, name) = hash.split_at(2);
+            std::fs::remove_file(self.repo.join(".git/objects").join(folder).join(name)).unwrap();
+        }
+    }
+
+    fn subjects(m: &Value) -> Vec<&str> {
+        let commits = m["graph"]["commits"].as_array();
+        let commits = commits.unwrap_or_else(|| panic!("no graph: {m}"));
+        commits.iter().map(|c| c["subject"].as_str().unwrap()).collect()
+    }
+
+    /// The graph came with its branch main and its one commit.
+    fn shows_main(m: &Value) {
+        assert!(m.get("error").is_none(), "{m}");
+        assert_eq!(subjects(m), ["one"]);
+        assert_eq!(m["graph"]["head"], "main");
+        assert_eq!(m["graph"]["branches"][0]["name"], "main");
+    }
+
+    #[tokio::test]
+    async fn the_graph_of_a_repository_inside_runs_no_command_of_its_status() {
+        let g = Graphs::new();
+        g.set("core.fsmonitor", &g.mark);
+        std::fs::write(g.repo.join("a"), "2\n").unwrap();
+        g.runs_with_git(&["status", "--porcelain=v2"]);
+
+        let m = g.nested().await;
+        assert!(!g.ran());
+        shows_main(&m);
+    }
+
+    #[tokio::test]
+    async fn the_graph_of_a_repository_inside_runs_no_filter_of_its_config() {
+        let g = Graphs::new();
+        g.set("filter.any.clean", &g.mark);
+        std::fs::write(g.repo.join(".git/info/attributes"), "* filter=any\n").unwrap();
+        std::fs::write(g.repo.join("a"), "2\n").unwrap();
+        g.runs_with_git(&["status", "--porcelain=v2"]);
+        std::fs::write(g.repo.join("a"), "3\n").unwrap();
+
+        let m = g.nested().await;
+        assert!(!g.ran());
+        shows_main(&m);
+    }
+
+    // A partial clone fetches the objects it does not have, with the command its remote names: git log does so for
+    // the blob of mailmap.blob.
+    #[tokio::test]
+    async fn the_graph_of_a_partial_clone_inside_fetches_nothing_for_its_log() {
+        let g = Graphs::new();
+        g.partial_clone();
+        g.set("remote.origin.url", &g.dir.path().join("none").to_string_lossy());
+        g.set("remote.origin.uploadpack", &g.mark);
+        g.set("mailmap.blob", &"1".repeat(40));
+        g.runs_with_git(&["log", "--format=%s"]);
+
+        let m = g.nested().await;
+        assert!(!g.ran());
+        shows_main(&m);
+    }
+
+    // for-each-ref reads the object of an annotated tag, and fetches it when it is not there; over ssh, with
+    // core.sshCommand.
+    #[tokio::test]
+    async fn the_graph_of_a_partial_clone_inside_fetches_nothing_for_its_branches_and_tags() {
+        let g = Graphs::new();
+        g.git(&["tag", "-a", "v1", "-m", "v1"]);
+        g.remove_object(&g.git(&["rev-parse", "v1"]));
+        g.partial_clone();
+        g.set("remote.origin.url", "ssh://example.invalid/repo");
+        g.set("core.sshCommand", &g.mark);
+        g.set("protocol.ssh.allow", "always");
+        g.runs_with_git(&["for-each-ref", "--format=%(*objectname)", "refs/tags"]);
+
+        g.nested().await;
+        assert!(!g.ran());
+    }
+
+    #[tokio::test]
+    async fn the_graph_of_a_repository_inside_checks_no_signature() {
+        let g = Graphs::new();
+        let tree = g.git(&["rev-parse", "HEAD^{tree}"]);
+        // A commit with a signature of each kind git checks, each with its own program.
+        for (branch, kind) in [
+            ("pgp", "PGP SIGNATURE"),
+            ("x509", "SIGNED MESSAGE"),
+            ("ssh", "SSH SIGNATURE"),
+        ] {
+            let commit = format!(
+                "tree {tree}\nauthor T <t@example.com> 1700000000 +0000\ncommitter T <t@example.com> 1700000000 +0000\ngpgsig -----BEGIN {kind}-----\n \n abc\n -----END {kind}-----\n\n{branch}\n"
+            );
+            let file = g.dir.path().join(branch);
+            std::fs::write(&file, commit).unwrap();
+            let hash = g.git(&["hash-object", "-t", "commit", "-w", &file.to_string_lossy()]);
+            g.git(&["update-ref", &format!("refs/heads/{branch}"), &hash]);
+        }
+        let signers = g.dir.path().join("signers");
+        std::fs::write(&signers, "").unwrap();
+        g.set("log.showSignature", "true");
+        g.set("gpg.ssh.allowedSignersFile", &signers.to_string_lossy());
+        for (key, branch) in [
+            ("gpg.program", "pgp"),
+            ("gpg.x509.program", "x509"),
+            ("gpg.ssh.program", "ssh"),
+        ] {
+            g.set(key, &g.mark);
+            g.runs_with_git(&["log", "--format=%s", branch]);
+        }
+
+        let m = g.nested().await;
+        assert!(!g.ran());
+        let mut got = subjects(&m);
+        got.sort_unstable();
+        assert_eq!(got, ["one", "pgp", "ssh", "x509"]);
+    }
+
+    /// One staged change, one unstaged one and one untracked file.
+    fn change(g: &Graphs) {
+        std::fs::write(g.repo.join("a"), "22\n").unwrap();
+        g.git(&["add", "a"]);
+        std::fs::write(g.repo.join("b"), "22\n").unwrap();
+        std::fs::write(g.repo.join("c"), "new\n").unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_graph_of_a_repository_inside_has_no_counts_of_changes_and_is_the_same_otherwise() {
+        let g = Graphs::new();
+        g.git(&["tag", "-a", "v1", "-m", "v1"]);
+        change(&g);
+
+        let nested = g.nested().await;
+        shows_main(&nested);
+        assert!(nested["graph"].get("changes").is_none(), "{nested}");
+        let mut own = g.ask(&g.repo, None).await;
+        own["graph"].as_object_mut().unwrap().remove("changes");
+        assert_eq!(nested["graph"], own["graph"]);
+    }
+
+    #[tokio::test]
+    async fn the_graph_of_the_sessions_own_repository_counts_its_changes() {
+        let g = Graphs::new();
+        change(&g);
+
+        let m = g.ask(&g.repo, None).await;
+        shows_main(&m);
+        assert_eq!(
+            m["graph"]["changes"],
+            json!({ "staged": 1, "unstaged": 1, "untracked": 1 })
+        );
     }
 }
