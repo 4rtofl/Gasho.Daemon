@@ -14,16 +14,25 @@ Gasho.Daemon で作業するエージェント（Claude Code・Codex など）�
 
 - Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには、Gasho.Epic の Issue につながない Issue を立てません。各リポジトリでの作業は、取りかかる人（エージェントも含む）が、そのリポジトリに sub-issue を立て、Gasho.Epic の親の Issue につなぎます。作業は、その sub-issue で行います
 - 内容が、Gasho.Epic の親の Issue を 2 つ以上に分けて進める大きさなら、それらを束ねる親も立てます。束ねる親は、題の先頭に `[EpicGames]` を付け、ラベル `EpicGames` と `board` を付けます。sub-issue が多くても、親の Issue 1 つで済むなら付けません。分け方は、立てる前に利用者に確かめます
-- 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）と、それを束ねる `[EpicGames]` の Issue にも、まだ入っていなければ自分を Assign します。2 人目以降が、同じ親の別の sub-issue に取りかかるときも同じです。親の Issue の Status は、最初の sub-issue に取りかかる人が「In progress」にします
+- 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）と、それを束ねる `[EpicGames]` の Issue にも、まだ入っていなければ自分を Assign します。2 人目以降が、同じ親の別の sub-issue に取りかかるときも同じです。親の Issue と、それを束ねる `[EpicGames]` の Issue の Status も、Backlog か Todo なら「In progress」にします。In review まで進んでいるものは戻しません
+- sub-issue の無い Issue（計測や調査など、リポジトリの変更が無く、Gasho.Epic の Issue だけで進めるもの）に取りかかるときも、作業を始める前に、その Issue に自分を Assign し、Status を「In progress」にします。それを束ねる `[EpicGames]` の Issue があれば、上の項目と同じように、Assign し、Status を「In progress」にします。起票しただけで取りかからない Issue の Status は変えません
 
 ```sh
-gh issue edit <番号> -R 4rtofl/<リポジトリ> --add-assignee @me
-gh api graphql \
-  -f query='mutation($issue: ID!) { setIssueStatus(input: {issueId: $issue, statusId: "IS_kgAE"}) { clientMutationId } }' \
-  -f issue="$(gh issue view <番号> -R 4rtofl/<リポジトリ> --json id -q .id)"
-# 親の Issue と、それを束ねる [EpicGames] の Issue（無ければ何もしない）にも Assign する
-gh issue edit <親の番号> -R 4rtofl/Gasho.Epic --add-assignee @me
-games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2>/dev/null) && gh issue edit "$games" -R 4rtofl/Gasho.Epic --add-assignee @me
+# 自分を Assign し、Status が Backlog か Todo なら In progress にする
+start_issue() { # <リポジトリ> <番号>
+  gh issue edit "$2" -R "4rtofl/$1" --add-assignee @me
+  id=$(gh api graphql -f r="$1" -F n="$2" \
+    -f query='query($r: String!, $n: Int!) { repository(owner: "4rtofl", name: $r) { issue(number: $n) { id status { name } } } }' \
+    -q '.data.repository.issue | select((.status.name // "Todo") | IN("Backlog", "Todo")) | .id')
+  [ -z "$id" ] || gh api graphql \
+    -f query='mutation($issue: ID!) { setIssueStatus(input: {issueId: $issue, statusId: "IS_kgAE"}) { clientMutationId } }' \
+    -f issue="$id"
+}
+# 作業する sub-issue と、その親の Issue。sub-issue の無い Issue なら、すぐ下の行を流さず、<親の番号> をその Issue の番号にする
+start_issue <リポジトリ> <番号>
+start_issue Gasho.Epic <親の番号>
+# 束ねる [EpicGames] の Issue（無ければ何もしない）
+games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2>/dev/null) && start_issue Gasho.Epic "$games"
 ```
 
 `IS_kgAE` は「In progress」の ID です（値は組織 4rtofl で共通）。
