@@ -143,9 +143,6 @@ release の manifest の不正な platform の名前、`daemon.status` の `home
 | 追記の読みで、手本は 1 MiB ごとに yield する | 言語に yield が無い（解析は手本も主スレッド） |
 | daemon.mjs の保存と古い版の削除が同期（手本は `tokio::fs`） | 量が小さい |
 | `make_dir_all` の失敗が「File exists」になる場合がある（手本は「Not a directory」） | 標準ライブラリーの作り |
-| 保存ファイルの任意の欄の型違いを、その欄だけ無視する | 今回は直していない |
-| codex-acp のアカウント用プロセスをすぐ SIGKILL する、中継の Hello の型違いと不正な UTF-8 を通す、Antigravity・Qwen のターンは最後のものだけ | Codex・ACP の担当の範囲 |
-| 中断の 3 場面（`agents/*-interrupt`） | 代役との時間の違い（`blood-agents.md`） |
 | macOS は型の検査だけ | 実機が無い |
 
 ### 言語の作りが違うだけで、外から見えないもの
