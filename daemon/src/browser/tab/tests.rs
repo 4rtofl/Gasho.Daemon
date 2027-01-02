@@ -128,3 +128,111 @@ fn addresses_too_long_to_be_passed_on_are_cut_and_say_so() {
     let url = format!("http://localhost/?{}", "a".repeat(20_000));
     assert_eq!(at(&url).info().url, url);
 }
+
+/// A tab whose pictures are taken, and what Chromium is told.
+fn cast_tab() -> (Tab, tokio::io::DuplexStream) {
+    let (ours, chromium) = tokio::io::duplex(1 << 20);
+    let (read, write) = tokio::io::split(ours);
+    let mut t = tab();
+    t.at = "http://localhost/".into();
+    t.take(Cdp::over(read, write).0, "T".into(), "S".into());
+    t.cast(true);
+    (t, chromium)
+}
+
+/// How often the pictures were begun since this was last asked.
+async fn begun(t: &Tab, chromium: &mut tokio::io::DuplexStream) -> usize {
+    use tokio::io::AsyncReadExt;
+    t.tell("End.ofThese", json!({}));
+    let mut told = Vec::new();
+    while !String::from_utf8_lossy(&told).contains("End.ofThese") {
+        chromium.read_buf(&mut told).await.unwrap();
+    }
+    String::from_utf8_lossy(&told).matches("Page.startScreencast").count()
+}
+
+fn picture(n: u64, data: &str) -> Frame {
+    Frame {
+        n,
+        data: data.into(),
+        width: 800,
+        height: 600,
+        css_width: 800.0,
+        css_height: 600.0,
+        scroll: (0.0, 0.0),
+    }
+}
+
+// 4rtofl/Gasho.Daemon#670
+#[tokio::test]
+async fn after_a_row_of_pictures_it_is_looked_once_whether_the_last_was_dropped() {
+    let (mut t, mut chromium) = cast_tab();
+    let soon = Duration::from_millis(1);
+    assert_eq!(begun(&t, &mut chromium).await, 1);
+    let latest = |t: &Tab| t.latest.as_ref().map(|f| f.n);
+
+    // Fewer than Chromium has on their way: none was dropped.
+    t.show(picture(1, "a"));
+    t.show(picture(2, "b"));
+    t.recast(Instant::now() + LULL * 10);
+    assert_eq!(begun(&t, &mut chromium).await, 0);
+
+    // Not while they come.
+    t.show(picture(3, "c"));
+    t.recast(Instant::now());
+    assert_eq!(begun(&t, &mut chromium).await, 0);
+    t.recast(Instant::now() + LULL + soon);
+    assert_eq!(begun(&t, &mut chromium).await, 1);
+    // The page is not as it was last seen: it is shown.
+    t.show(picture(4, "d"));
+    assert_eq!(latest(&t), Some(4));
+    t.recast(Instant::now() + LULL * 10);
+    assert_eq!(begun(&t, &mut chromium).await, 0);
+
+    // Another row, whose last came: the same picture is not another.
+    t.show(picture(5, "e"));
+    t.show(picture(6, "f"));
+    t.recast(Instant::now() + LULL + soon);
+    assert_eq!(begun(&t, &mut chromium).await, 1);
+    t.show(picture(7, "f"));
+    assert_eq!(latest(&t), Some(6));
+    t.recast(Instant::now() + LULL * 10);
+    assert_eq!(begun(&t, &mut chromium).await, 0);
+    // But one that Chromium gives by itself is.
+    t.show(picture(8, "f"));
+    assert_eq!(latest(&t), Some(8));
+}
+
+#[tokio::test]
+async fn a_look_that_chromium_does_not_answer_is_made_again() {
+    let (mut t, mut chromium) = cast_tab();
+    for n in 1..=3 {
+        t.show(picture(n, "a"));
+    }
+    let mut at = Instant::now() + LULL * 2;
+    t.recast(at);
+    for _ in 0..3 {
+        at += RECAST * 20;
+        t.recast(at);
+    }
+    assert_eq!(begun(&t, &mut chromium).await, 1 + 1 + 3);
+}
+
+// On a slow machine the picture of a look comes after it was made again: each of them gives one.
+#[tokio::test]
+async fn the_same_picture_from_each_look_made_again_is_not_another() {
+    let (mut t, mut chromium) = cast_tab();
+    for n in 1..=3 {
+        t.show(picture(n, "a"));
+    }
+    let at = Instant::now() + LULL * 2;
+    t.recast(at);
+    t.recast(at + RECAST * 20);
+    assert_eq!(begun(&t, &mut chromium).await, 3);
+    t.show(picture(4, "a"));
+    t.show(picture(5, "a"));
+    assert_eq!(t.latest.as_ref().map(|f| f.n), Some(3));
+    // Those looks have given theirs: what comes now is Chromium's own.
+    t.show(picture(6, "a"));
+    assert_eq!(t.latest.as_ref().map(|f| f.n), Some(6));
+}

@@ -1186,6 +1186,31 @@ async fn the_same_component_is_got_and_compiled_once() {
     );
 }
 
+/// The lines with `what` in the files of the log, once there is one.
+async fn kept_soon(what: &str) -> Vec<String> {
+    crate::plugin_host::testing::until(|| !crate::util::kept_with(what).is_empty()).await;
+    crate::util::kept_with(what)
+}
+
+// 4rtofl/Gasho.Daemon#670: a part is seen to run before the line that says so is written.
+#[tokio::test]
+async fn a_line_written_after_the_state_is_seen_is_waited_for() {
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::log_local!("plugin later (info): of a conversation");
+        crate::log!("plugin later: its component 0 runs");
+    });
+    assert_eq!(
+        kept_soon("plugin later: its component ").await,
+        ["plugin later: its component 0 runs"]
+    );
+    assert_eq!(
+        crate::util::shown_with("plugin later (info): of a conversation").len(),
+        1
+    );
+    assert_eq!(crate::util::kept_with("plugin later (info)"), Vec::<String>::new());
+}
+
 // 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log() {
@@ -1198,12 +1223,9 @@ async fn what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log() {
         shown.iter().any(|l| l == "plugin says (info): probe: init"),
         "{shown:?}"
     );
-    let kept = crate::util::KEPT.lock().unwrap().clone();
-    assert!(
-        kept.iter()
-            .any(|(_, _, l)| l.starts_with("plugin says: its component "))
-    );
-    assert!(!kept.iter().any(|(_, _, l)| l.contains("probe: init")));
+    // Written after what `init` said: once it is there, that would be too.
+    assert_eq!(kept_soon("plugin says: its component ").await.len(), 1);
+    assert_eq!(crate::util::kept_with("probe: init"), Vec::<String>::new());
 }
 
 // 完了の条件 11: ui-host.refresh tells the Gasho server (plugin.view.refresh), and invalidate the view.

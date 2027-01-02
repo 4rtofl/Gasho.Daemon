@@ -76,6 +76,8 @@ const IDLE_STOP_MS: i64 = 0;
 const LIST_RETRY_AFTER: i64 = 5 * 60_000;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
+/// Why nothing is saved any more (Inner::left).
+const LEFT: &str = "gasho-daemon は終わるところです。";
 const NO_SESSION: &str = "このセッションは見つかりません。";
 const TASK_ENDED: &str = "このタスクは、もう終わっています。";
 const NO_STOP_SHELL: &str = "Codex のバックグラウンドのシェルは、Gasho からは止められません。";
@@ -643,6 +645,9 @@ struct Inner {
     /// The threads whose turn was under way when the app-server of their account was left (see leave): told so once
     /// loaded again, rather than only that they stopped.
     switched: HashSet<String>,
+    /// gasho-daemon is ending, and has written the threads for the last time (detach_all): their file is that of the
+    /// gasho-daemon that starts next.
+    left: bool,
 }
 
 /// The app-server of an account, and the connection to it.
@@ -1550,17 +1555,18 @@ impl CodexSessions {
 
     /// Leaves the app-servers as gasho-daemon ends: they run on, with their turns, for the gasho-daemon that starts next.
     pub async fn detach_all(&self) {
-        let (left, working) = {
+        let (left, any) = {
             let mut inner = self.lock();
             let left: Vec<_> = inner.servers.values_mut().filter_map(|s| s.rpc.take()).collect();
-            (left, inner.threads.values().any(|t| t.active() || t.was_active))
+            (left, !inner.threads.is_empty())
         };
         for rpc in left {
             rpc.close();
         }
-        // What the browsers were told of the turns under way.
-        if working {
-            self.save().await;
+        // What the browsers were told of the turns under way, and what those that end with the connection would still
+        // save: nothing is written after this, over what the next gasho-daemon writes.
+        if any && let Err(e) = self.write(None, true).await {
+            log!("could not save {} {e}", self.o.file.display());
         }
     }
 
@@ -2722,19 +2728,26 @@ impl CodexSessions {
         self.describe(id, serial).await;
         self.catch_up(rpc, id, serial, turn.as_ref()).await?;
         self.recheck_sent(rpc, id, serial).await?;
-        let (said, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
-            t.was_active = false;
-            t.resume_retry_ms = RETRY_MIN;
-            let woke = t.hibernated.take().is_some();
-            if woke {
-                // Counted as launched now, as Claude Code's sessions are once woken: one woken without an input is not
-                // hibernated again at the next check, its last activity being long past.
-                t.launched_at = now_ms();
+        let (said, woke) = {
+            let mut inner = self.lock();
+            // The file says that the turn was under way: the next gasho-daemon tells its end, which is told once.
+            if inner.left {
+                return Ok(());
             }
-            t.waking = false;
-            t.resume_error = None;
-            (event_summary(t.said.as_deref()), woke)
-        });
+            inner.thread(id, serial).map_or((None, false), |t| {
+                t.was_active = false;
+                t.resume_retry_ms = RETRY_MIN;
+                let woke = t.hibernated.take().is_some();
+                if woke {
+                    // Counted as launched now, as Claude Code's sessions are once woken: one woken without an input is
+                    // not hibernated again at the next check, its last activity being long past.
+                    t.launched_at = now_ms();
+                }
+                t.waking = false;
+                t.resume_error = None;
+                (event_summary(t.said.as_deref()), woke)
+            })
+        };
         if woke {
             log!("Codex's thread {id} is loaded again");
         }
@@ -4051,7 +4064,9 @@ impl CodexSessions {
     }
 
     async fn save(&self) {
-        if let Err(e) = self.try_save().await {
+        if let Err(e) = self.try_save().await
+            && e != LEFT
+        {
             log!("could not save {} {e}", self.o.file.display());
         }
     }
@@ -4061,100 +4076,111 @@ impl CodexSessions {
         self.save_with(None).await
     }
 
-    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one. With `given`, the
-    /// thread of that id (and serial) has those permissions in the file, and then here: until they are written nothing
-    /// sees them, and when they cannot be, the thread has what it had.
+    /// With `given`, the thread of that id (and serial) has those permissions in the file, and then here: until they are
+    /// written nothing sees them, and when they cannot be, the thread has what it had.
     async fn save_with(&self, given: Option<(&str, u64, Permission)>) -> Result<(), String> {
+        self.write(given, false).await
+    }
+
+    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one. None comes after
+    /// the `last`.
+    async fn write(&self, given: Option<(&str, u64, Permission)>, last: bool) -> Result<(), String> {
         let _one = self.saving.lock().await;
-        let list: Vec<Value> = self
-            .lock()
-            .threads
-            .values()
-            .map(|t| {
-                let mut o = Map::new();
-                o.insert("threadId".into(), json!(t.info.session_id));
-                o.insert("cwd".into(), json!(t.info.cwd));
-                if let Some(name) = t.info.name.as_ref().filter(|n| !n.is_empty()) {
-                    o.insert("name".into(), json!(name));
-                }
-                o.insert("launchedAt".into(), json!(t.launched_at));
-                o.insert("account".into(), json!(t.account));
-                if let Some(p) = &t.info.launched_by {
-                    o.insert("launchedBy".into(), json!(p));
-                }
-                if t.auto_name {
-                    o.insert("autoName".into(), json!(true));
-                }
-                if t.tools.visuals {
-                    o.insert("visuals".into(), json!(true));
-                }
-                if t.tools.steps {
-                    o.insert("steps".into(), json!(true));
-                }
-                if t.tools.no_screen {
-                    o.insert("noScreen".into(), json!(true));
-                }
-                if t.tools.table {
-                    o.insert("tables".into(), json!(true));
-                }
-                if t.tools.browser {
-                    o.insert("browser".into(), json!(true));
-                }
-                if t.tools.g2rusl {
-                    o.insert("g2rusl".into(), json!(true));
-                }
-                if t.info.simplify == Some(true) {
-                    o.insert("simplify".into(), json!(true));
-                }
-                if t.info.fast == Some(true) {
-                    o.insert("fast".into(), json!(true));
-                }
-                if t.info.plan == Some(true) {
-                    o.insert("plan".into(), json!(true));
-                }
-                if t.tools.orchestration {
-                    o.insert("orchestration".into(), json!(true));
-                }
-                if !t.orchestration.is_default() {
-                    o.insert("switched".into(), json!(t.orchestration));
-                }
-                if t.gassho_mode {
-                    o.insert("gasshoMode".into(), json!(true));
-                }
-                if t.gassho_told {
-                    o.insert("gasshoTold".into(), json!(true));
-                }
-                if let Some(s) = &t.subtask {
-                    o.insert("subtask".into(), json!(s));
-                }
-                let permission = match &given {
-                    Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
-                    _ => &t.permission,
-                };
-                if !permission.is_unknown() {
-                    o.insert("permission".into(), json!(permission));
-                }
-                if let Some(p) = &t.info.profile {
-                    o.insert("profile".into(), json!(crate::chat::word_of(p)));
-                }
-                if let Some(at) = t.hibernated {
-                    o.insert("hibernated".into(), json!({ "at": at }));
-                }
-                if t.active() || t.was_active {
-                    o.insert("turn".into(), json!(true));
-                    if !t.told.is_empty() {
-                        o.insert("told".into(), json!(t.told));
+        let list: Vec<Value> = {
+            let mut inner = self.lock();
+            if inner.left {
+                return Err(LEFT.into());
+            }
+            inner.left = last;
+            inner
+                .threads
+                .values()
+                .map(|t| {
+                    let mut o = Map::new();
+                    o.insert("threadId".into(), json!(t.info.session_id));
+                    o.insert("cwd".into(), json!(t.info.cwd));
+                    if let Some(name) = t.info.name.as_ref().filter(|n| !n.is_empty()) {
+                        o.insert("name".into(), json!(name));
                     }
-                }
-                if !t.queue.is_empty() {
-                    o.insert("inputs".into(), json!(t.queue));
-                }
-                if let Some(u) = &t.usage {
-                    o.insert("usage".into(), u.to_json());
-                }
-                Value::Object(o)
-            })
-            .collect();
+                    o.insert("launchedAt".into(), json!(t.launched_at));
+                    o.insert("account".into(), json!(t.account));
+                    if let Some(p) = &t.info.launched_by {
+                        o.insert("launchedBy".into(), json!(p));
+                    }
+                    if t.auto_name {
+                        o.insert("autoName".into(), json!(true));
+                    }
+                    if t.tools.visuals {
+                        o.insert("visuals".into(), json!(true));
+                    }
+                    if t.tools.steps {
+                        o.insert("steps".into(), json!(true));
+                    }
+                    if t.tools.no_screen {
+                        o.insert("noScreen".into(), json!(true));
+                    }
+                    if t.tools.table {
+                        o.insert("tables".into(), json!(true));
+                    }
+                    if t.tools.browser {
+                        o.insert("browser".into(), json!(true));
+                    }
+                    if t.tools.g2rusl {
+                        o.insert("g2rusl".into(), json!(true));
+                    }
+                    if t.info.simplify == Some(true) {
+                        o.insert("simplify".into(), json!(true));
+                    }
+                    if t.info.fast == Some(true) {
+                        o.insert("fast".into(), json!(true));
+                    }
+                    if t.info.plan == Some(true) {
+                        o.insert("plan".into(), json!(true));
+                    }
+                    if t.tools.orchestration {
+                        o.insert("orchestration".into(), json!(true));
+                    }
+                    if !t.orchestration.is_default() {
+                        o.insert("switched".into(), json!(t.orchestration));
+                    }
+                    if t.gassho_mode {
+                        o.insert("gasshoMode".into(), json!(true));
+                    }
+                    if t.gassho_told {
+                        o.insert("gasshoTold".into(), json!(true));
+                    }
+                    if let Some(s) = &t.subtask {
+                        o.insert("subtask".into(), json!(s));
+                    }
+                    let permission = match &given {
+                        Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
+                        _ => &t.permission,
+                    };
+                    if !permission.is_unknown() {
+                        o.insert("permission".into(), json!(permission));
+                    }
+                    if let Some(p) = &t.info.profile {
+                        o.insert("profile".into(), json!(crate::chat::word_of(p)));
+                    }
+                    if let Some(at) = t.hibernated {
+                        o.insert("hibernated".into(), json!({ "at": at }));
+                    }
+                    if t.active() || t.was_active {
+                        o.insert("turn".into(), json!(true));
+                        if !t.told.is_empty() {
+                            o.insert("told".into(), json!(t.told));
+                        }
+                    }
+                    if !t.queue.is_empty() {
+                        o.insert("inputs".into(), json!(t.queue));
+                    }
+                    if let Some(u) = &t.usage {
+                        o.insert("usage".into(), u.to_json());
+                    }
+                    Value::Object(o)
+                })
+                .collect()
+        };
         let file = &self.o.file;
         let tmp = PathBuf::from(format!("{}.tmp", file.display()));
         let text = format!("{}\n", stringify_pretty(&Value::Array(list)));
