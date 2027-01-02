@@ -358,6 +358,35 @@ test "a claude code whose file has its id and state at once is launched within 2
     }
 }
 
+// The Blood version's own: the Rust version goes on as soon as the refresh says it has ended; here the launch asks
+// whether it has, and must not begin with a long wait.
+test "the launch waits only briefly before it first asks again whether the refresh has ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        lt_program(f.claude, "#!/bin/sh\n")
+        let d = lt_daemon(f)
+        let start = lt_start_new(f)
+        start.trusted = true
+        start.registry = .Some("${f.claude_dir}/sessions/${lt_own_pid()}.json")
+        let st = std.sync.Shared.new_mutex(move start)
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let r = lt_launch(mut d, mut l, fake, lt_req(f, "clone-test", false))
+        assert lt_at(r, "sessionId") == "\"$LT_SID\""
+        let first: u64 = 0
+        std.sync.Shared.with_mutex(st, { mut s =>
+            // The first wait is for the session itself; the one after it, if any, is the first for the refresh.
+            if s.slept.len() > 1 { first = s.slept[1] }
+        })
+        assert first <= 1u64
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
 /// Claude Code's file has the session id, but not yet its state, before the question whether to trust the folder is
 /// drawn.
 priv fn lt_id_first(f: LtFix) -> std.sync.Shared<std.sync.Mutex<LtStart>> needs { gasho.c.C } {
