@@ -520,7 +520,7 @@ test "a retired part goes on with a call whose caller has given up" {
             r.update([r.entry("probe", r.sha, ["process"], ["sh"])])
             r.running("probe")
             let given_up = r.send("probe", "run", "{\"command\":\"sh\",\"args\":[\"-c\",\"sleep 3; echo done >mark\"]}", 1000i64, false)
-            assert error_of(r.answer_of("probe", "run", given_up)) == NO_ANSWER
+            assert error_of(r.answer_of("probe", "run", given_up)) == gasho.wasm.TIMED_OUT
             r.update([r.entry("probe", r.next, ["process"], ["sh"])])
             r.running("probe")
             r.sleep(4000)

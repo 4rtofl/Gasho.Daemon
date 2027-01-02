@@ -362,7 +362,7 @@ priv fn fetch_big(n: u64) -> Result<AttReply, str> needs { std.sys.Net, std.sys.
     fetch_answer(big_answer(n))
 }
 
-priv fn fetch_answer(answer: Vec<u8>) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.native.Native, gasho.c.C } {
+priv fn fetch_answer(move answer: Vec<u8>) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.native.Native, gasho.c.C } {
     let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
         .Ok(l) => move l
         .Err(_) => { return .Err("listen".clone()) }

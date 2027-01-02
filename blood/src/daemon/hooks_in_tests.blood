@@ -473,8 +473,10 @@ test "a hook port that is taken is told in the system's words" {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-taken-")?
         defer dir.close() catch { _ => {} }
         let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(taken) catch { _ => { 0u16 } }
+        defer std.sys.Net.close_quiet(move taken)
         let d = held_daemon(dir.path())
-        d.cfg.hook_port = std.sys.Net.local_port(taken) catch { _ => { 0u16 } }
+        d.cfg.hook_port = port
         let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
         match hook_listeners(mut l, d.cfg) {
             .Ok(h) => {
@@ -483,7 +485,6 @@ test "a hook port that is taken is told in the system's words" {
             }
             .Err(_) => assert false
         }
-        std.sys.Net.close_quiet(move taken)
         gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }

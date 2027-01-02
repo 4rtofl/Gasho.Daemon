@@ -11,8 +11,8 @@ test "wasm-check writes its keys in the order the Rust version writes them" {
         match std.sys.Env.var("GASHO_WASM_PROBE") {
             .Some(probe) => match check_main([probe.clone()]) {
                 .Ok(line) => {
-                    assert line.starts_with("{\"echo\":{\"caller\":\"app\",\"kind\":\"read\",\"machine\":")
-                    assert line.contains(",\"session\":null},\"tree\":{\"nodes\":[{\"part\":{\"tag\":\"button\",\"val\":{\"label\":\"a\",\"press\":{\"tag\":\"action\",\"val\":\"a\"},\"style\":\"primary\",\"busy\":false,\"disabled\":false}}},{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"instance check\",\"style\":\"mono\",\"tone\":\"merged\",\"selectable\":false}}}")
+                    assert line.starts_with("{\"echo\":{\"caller\":\"app\",\"kind\":\"read\",\"params\":{\"check\":true},\"session\":null},\"tree\":{\"nodes\":[")
+                    assert line.contains("{\"part\":{\"tag\":\"button\",\"val\":{\"label\":\"a\",\"press\":{\"tag\":\"action\",\"val\":\"a\"},\"style\":\"primary\",\"busy\":false,\"disabled\":false}}},{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"instance check\",\"style\":\"mono\",\"tone\":\"merged\",\"selectable\":false}}}")
                     assert line.contains("},\"startedInMs\":")
                     assert line.contains(",\"parts\":1,\"maxRssBefore\":") && line.contains(",\"maxRssAfter\":")
                 }

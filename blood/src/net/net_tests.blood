@@ -170,7 +170,9 @@ test "http and websocket clients against a local server" {
 test "a wait a signal stopped goes on until its time" {
     provide { std.sys.Host, gasho.native.Native, gasho.c.C } {
         let signals = std.sys.Signals.open([std.sys.Signal.Usr1])?
+        defer std.sys.Signals.close(move signals) catch { _ => {} }
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
         let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
         try {
             let c = gasho.net.connect("127.0.0.1", port, false, gasho.net.after_ms(5000))?
@@ -188,7 +190,5 @@ test "a wait a signal stopped goes on until its time" {
             gasho.net.Bad { .. } => { assert false }
             std.sys.IoError { .. } => { assert false }
         }
-        std.sys.Net.close_quiet(move listener)
-        std.sys.Signals.close(move signals)?
     }
 }
