@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::sync::Mutex;
 
 use super::*;
+use crate::accept::fake::Flaky;
 
 const SID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
@@ -89,6 +90,26 @@ fn the_control_socket_answers_one_json_line_per_request_only_for_its_owner_and_c
                 .await
                 .unwrap_err()
                 .contains("another gasho-daemon answers")
+        );
+    });
+}
+
+// 4rtofl/Gasho.Daemon#681
+#[test]
+fn the_control_socket_answers_after_connections_that_could_not_be_taken() {
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = control_socket_of(dir.path());
+        let listener = LocalListener::bind(&file).unwrap();
+        let handler: Handler = Arc::new(|_| boxed(async { json!({ "ok": true, "sessions": [] }) }));
+        tokio::spawn(serve_control(
+            Flaky::new(listener, 3, "no file descriptor is left"),
+            handler,
+        ));
+        let req = json!({ "op": "session.list" });
+        assert_eq!(
+            control_request(&file, &req, Duration::from_secs(5)).await.unwrap(),
+            json!({ "ok": true, "sessions": [] })
         );
     });
 }

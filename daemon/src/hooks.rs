@@ -867,8 +867,10 @@ fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::accept::fake::Flaky;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -1087,6 +1089,163 @@ mod tests {
             }
             assert_eq!(*dropped.lock().unwrap(), 1);
         });
+    }
+
+    const STOP: &str = r#"{"hook_event_name":"Stop","session_id":"s1"}"#;
+
+    /// A hook server on a socket in `dir` with these limits, which holds every PermissionRequest.
+    async fn holding_server(dir: &Path, limits: Limits) -> (PathBuf, Held) {
+        let held = Held::default();
+        let keep = held.clone();
+        let on: OnReceived = Arc::new(move |r| {
+            let Received::Hook(p) = r else { return None };
+            if p["hook_event_name"] != "PermissionRequest" {
+                return None;
+            }
+            let (tx, reply) = oneshot::channel();
+            keep.lock().unwrap().push(tx);
+            Some(Hold { reply, dropped: None })
+        });
+        let socket = hook_socket_of(dir, 7741);
+        start_hook_socket_with(&socket, None, on, limits).await.unwrap();
+        (socket, held)
+    }
+
+    type Held = Arc<Mutex<Vec<oneshot::Sender<Option<Value>>>>>;
+
+    async fn wait_for_held(held: &Held, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while held.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// What comes on a connection until the server closes it, if it does so in `wait`.
+    async fn until_closed(c: &mut LocalStream, wait: Duration) -> Option<String> {
+        let mut out = Vec::new();
+        let read = tokio::time::timeout(wait, c.read_to_end(&mut out)).await.ok()?;
+        // A connection closed with something unread may end in an error.
+        let _ = read;
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    async fn is_answered(socket: &Path, wait: Duration) -> bool {
+        let stop = serde_json::from_str(STOP).unwrap();
+        let mut c = post(socket, &stop).await;
+        until_closed(&mut c, wait)
+            .await
+            .is_some_and(|said| said.starts_with("HTTP/1.1 200 OK\r\n"))
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test(start_paused = true)]
+    async fn a_hook_listener_that_keeps_failing_is_tried_again_with_a_pause_and_logged_a_few_times() {
+        let error = "the hook listener has no file descriptor (test)";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = Flaky::new(listener, usize::MAX, error);
+        let tries = listener.tries();
+        let server = Server::new(Via::Socket, None, nothing());
+        tokio::spawn(serve_hooks(listener, server, Limits::default()));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let tries = tries.load(Ordering::SeqCst);
+        assert!((2..=101).contains(&tries), "{tries}");
+        let lines = crate::util::shown_with(error);
+        assert!((1..=3).contains(&lines.len()), "{lines:?}");
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn the_hook_socket_answers_after_connections_that_could_not_be_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        let listener = Flaky::new(LocalListener::bind(&socket).unwrap(), 3, "no file descriptor is left");
+        let server = Server::new(Via::Socket, None, nothing());
+        tokio::spawn(serve_hooks(listener, server, Limits::default()));
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_connection_that_does_not_send_its_headers_in_time_is_closed() {
+        assert_eq!(Limits::default().header_wait, Duration::from_secs(10));
+        assert_eq!(Limits::default().connections, 256);
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            header_wait: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let (socket, _held) = holding_server(dir.path(), limits).await;
+        let mut silent = LocalStream::connect(&socket).await.unwrap();
+        let mut half = LocalStream::connect(&socket).await.unwrap();
+        half.write_all(b"POST /hooks HTTP/1.1\r\nhost: x\r\n").await.unwrap();
+        assert_eq!(until_closed(&mut silent, Duration::from_millis(200)).await, None);
+        assert_eq!(until_closed(&mut half, Duration::from_millis(200)).await, None);
+        assert!(until_closed(&mut silent, Duration::from_secs(5)).await.is_some());
+        assert!(until_closed(&mut half, Duration::from_secs(5)).await.is_some());
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_held_hook_outlives_the_time_for_its_headers_and_gets_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            header_wait: Duration::from_millis(300),
+            ..Limits::default()
+        };
+        let (socket, held) = holding_server(dir.path(), limits).await;
+        let body = r#"{"hook_event_name":"PermissionRequest","session_id":"s1"}"#;
+        let mut c = LocalStream::connect(&socket).await.unwrap();
+        // Without "connection: close": the server closes it after the answer by itself.
+        let request = format!(
+            "POST /hooks HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        c.write_all(request.as_bytes()).await.unwrap();
+        wait_for_held(&held, 1).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let reply = held.lock().unwrap().remove(0);
+        reply.send(Some(json!({ "allowed": true }))).unwrap();
+        let said = until_closed(&mut c, Duration::from_secs(5)).await.unwrap();
+        assert!(said.ends_with(r#"{"allowed":true}"#), "{said}");
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn held_hooks_do_not_count_against_the_connections_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            connections: 2,
+            header_wait: Duration::from_secs(60),
+        };
+        let (socket, held) = holding_server(dir.path(), limits).await;
+        let permission = json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" });
+        let _first = post(&socket, &permission).await;
+        let _second = post(&socket, &permission).await;
+        wait_for_held(&held, 2).await;
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_hook_past_the_connections_at_once_waits_for_one_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            connections: 2,
+            header_wait: Duration::from_secs(60),
+        };
+        let (socket, _held) = holding_server(dir.path(), limits).await;
+        let first = LocalStream::connect(&socket).await.unwrap();
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+        let _second = LocalStream::connect(&socket).await.unwrap();
+        let stop = serde_json::from_str(STOP).unwrap();
+        let mut third = post(&socket, &stop).await;
+        assert_eq!(until_closed(&mut third, Duration::from_millis(500)).await, None);
+        drop(first);
+        let said = until_closed(&mut third, Duration::from_secs(5)).await.unwrap();
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
     }
 
     // 4rtofl/Gasho.Daemon#410: what is told to Claude with a message, asked at /prompt.
