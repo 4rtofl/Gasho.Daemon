@@ -46,6 +46,22 @@ PR が変えるファイルが、次の一覧に入るものだけのときは�
 - 一覧に足すのは、製品のビルドにも、省く試験にも読まれないと、コードを検索して確かめたファイルだけです。`scripts/`（`install.sh` は配布物で、Rust の試験も読む）・`claude-plugin/`（`.md` も製品に入る）・PR をビルドする workflow（`ci.yml`・`build.yml`）は入れません
 - `ci.yml` の重い job に手順を足すときは、`if` に `needs.changes.outputs.light != 'true'` を付けます。忘れると `scripts/light.test.ts` が落ちます
 
+### 再実行で通った CI の、元の失敗を見る
+
+CI のジョブが落ち、同じ実行の再実行で通ると、`.github/workflows/reruns.yml`（`Reruns`）が、ジョブの名前、落ちた試験の名前、元の失敗へのリンクを、`Reruns` の実行のサマリーと Artifact `reruns`（`reruns.json`。90 日）に残します（[4rtofl/Gasho.Epic#2316](https://github.com/4rtofl/Gasho.Epic/issues/2316)）。通ったジョブがあった実行だけが Artifact を持ちます。次で、まとめて受け取れます。
+
+```sh
+gh api 'repos/4rtofl/Gasho.Daemon/actions/artifacts?name=reruns&per_page=30' \
+  --jq '.artifacts[] | select(.expired | not) | "\(.created_at) https://github.com/4rtofl/Gasho.Daemon/actions/runs/\(.workflow_run.id)"'
+gh run download <上の実行の ID> -R 4rtofl/Gasho.Daemon -n reruns -D <受け取るフォルダー>
+```
+
+- キャンセル・未実行（skipped）・再度の失敗は、通ったと数えません。キャンセルされたジョブは、落ちたとも数えません（ジョブの時間の上限で止まったものも、GitHub ではキャンセルになる）
+- 試験の名前は、試験を流す道具が「落ちた」と挙げたものだけです。ビルドの失敗や時間切れなどで読めないときは、`unread` にわけが入ります
+- 前の実行や、漏れた実行は、`gh workflow run reruns.yml -R 4rtofl/Gasho.Daemon -f run=<CI の実行の ID>` で記録できます
+- 記録は、失敗を調べるためのものです。`Reruns` は必須のチェックではなく、何も流し直さず、Issue や PR にも書きません
+- 流れた試験の数・結果・所要時間は、CI の実行のサマリーに、Linux・macOS・Windows のそれぞれで出ます（`scripts/run-tests.ts`）
+
 必須のチェックや、下の「手元で確かめる」のコマンドを変えたときは、このファイルを同じ PR で直します。[Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) の必須のチェックの表も、同じ親の Issue の中で直します（[この決まりを変えるとき](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md#この決まりを変えるとき)）。
 
 ## 手元で確かめる

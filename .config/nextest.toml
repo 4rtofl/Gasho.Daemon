@@ -4,7 +4,10 @@
 
 # How cargo-nextest runs the tests on Windows (the job windows-x64 of .github/workflows/ci.yml).
 [profile.default]
-test-threads = 8
+# As many as the runner has cores. With 8, the tests that start a gasho-daemon (daemon/tests/windows.rs) slowed each other:
+# a median of 41 s and of 19 s in two runs, and of 12 s in two with 4, while the whole took no less (195 and 175 s, and
+# 152 and 190 s; 4rtofl/Gasho.Epic#2316).
+test-threads = 4
 fail-fast = false
 # Each test is named with how it ended, and what a failed one said follows at once.
 status-level = "all"
