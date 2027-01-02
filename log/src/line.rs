@@ -86,11 +86,13 @@ impl Line {
 
 /// A line as a person reads it, in a terminal (`logs_command`) and in what an app saves:
 /// `2027-01-02 12:04:05.678 warn hub: <text>`, with the time where local time is `offset_ms` ahead of UTC. What follows a
-/// line break in the text is set in by four spaces. Any other control character than a tab is written as U+FFFD: a terminal
-/// would act on it.
+/// line break in the text is set in by four spaces. Any other control character than a tab is written as U+FFFD, as a
+/// terminal would act on it; and so are those that turn the direction of the text, which would have it read as what it is
+/// not.
 pub fn line_text(at_ms: i64, offset_ms: i64, level: Level, from: &str, text: &str) -> String {
     let shown = |c: char| {
-        if c.is_control() && c != '\t' { '\u{fffd}' } else { c }
+        let acts = c.is_control() && c != '\t' || turns(c);
+        if acts { '\u{fffd}' } else { c }
     };
     let mut line = written(at_ms.saturating_add(offset_ms), ' ');
     line.push_str(&format!(" {level} "));
@@ -103,4 +105,12 @@ pub fn line_text(at_ms: i64, offset_ms: i64, level: Level, from: &str, text: &st
         line.extend(part.chars().map(shown));
     }
     line
+}
+
+/// Whether `c` turns the direction of the text about it (Unicode's Bidi_Control).
+fn turns(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
