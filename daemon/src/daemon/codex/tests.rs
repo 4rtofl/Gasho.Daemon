@@ -193,6 +193,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             profile: None,
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -465,6 +466,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             profile: None,
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -617,6 +619,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         profile: None,
         account: None,
         tables: None,
+        browser: None,
         g2rusl: None,
         gassho_mode: None,
         orchestration: None,
@@ -882,6 +885,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             profile: None,
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -954,6 +958,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             profile: None,
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -1472,6 +1477,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             profile: None,
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -1696,6 +1702,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,
@@ -1770,6 +1777,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         profile: None,
         account: account.map(String::from),
         tables: None,
+        browser: None,
         g2rusl: None,
         gassho_mode: None,
         orchestration: None,
@@ -1922,6 +1930,46 @@ async fn the_app_server_of_an_account_outlives_gasho_daemon_and_the_next_one_sto
     assert_eq!(asked().first().map(String::as_str), Some("stop"));
 }
 
+// 4rtofl/Gasho.Daemon#430: Gasho's MCP server runs on in that app-server, with the key and the socket of its start.
+#[tokio::test]
+async fn the_browser_tools_in_an_app_server_that_outlived_gasho_daemon_are_answered_by_the_next_one() {
+    for asked_for in [true, false] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (work, _asked) = with_work_started_once(&f);
+        let (d, mut sent) = f.daemon();
+        let mut launch = launch_codex(&f.folder.to_string_lossy(), "work", Some(WORK));
+        if let HubToDaemon::SessionLaunch {
+            browser, orchestration, ..
+        } = &mut launch
+        {
+            *browser = Some(asked_for);
+            // So that its server has a key either way.
+            *orchestration = Some(true);
+        }
+        let r = ask(&d, &mut sent, &mut Vec::new(), launch).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let env = work.called("thread/start")[0]["config"]["mcp_servers.gasho"]["env"].clone();
+        d.exit().await;
+        until("left", 5000, || work.clients() == 0).await;
+
+        let (d, _sent) = f.daemon();
+        d.start_codex().await;
+        until("loaded again", 5000, || work.called("thread/resume").len() == 1).await;
+        let again = work.called("thread/resume")[0]["config"]["mcp_servers.gasho"]["env"].clone();
+        assert_eq!(env["GASHO_SCREEN_SOCKET"], again["GASHO_SCREEN_SOCKET"]);
+        // By the key of its start, and by the one it is given as it is loaded again. It is told what is wrong with the
+        // call; no Chromium starts for that.
+        for env in [env, again] {
+            let call = json!({ "op": "screen.call", "key": env["GASHO_SCREEN_KEY"], "tool": "browser_open",
+                "arguments": { "url": "file:///etc/passwd" } });
+            let said = d.on_control(call).await["result"]["content"][0]["text"].to_string();
+            assert!(!said.contains("見分けられません"), "{said}");
+            assert_eq!(said.contains("ブラウザーの道具がありません"), !asked_for, "{said}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_next_gasho_daemon_stops_the_app_server_of_an_account_no_session_runs_with_any_more() {
     let f = Fixture::new();
@@ -2012,6 +2060,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         profile: None,
         account: account.map(String::from),
         tables: None,
+        browser: None,
         g2rusl: None,
         gassho_mode: None,
         orchestration: None,
@@ -2103,6 +2152,36 @@ async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_an
         .to_string();
     assert!(text.starts_with("<bash-input>echo ここ</bash-input>"), "{text}");
     assert!(text.ends_with("!ls"), "{text}");
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_session_over_codex_acp_that_was_given_the_browser_tools_may_call_them() {
+    for asked in [true, false] {
+        let mut f = Fixture::new();
+        let (acp, _) = with_codex_acp(&mut f);
+        codex_acp_on(&f);
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon();
+        let mut seen = Vec::new();
+        let folder = f.folder.to_string_lossy().into_owned();
+        let mut launch = launch_codex(&folder, "launch", None);
+        if let HubToDaemon::SessionLaunch { browser, .. } = &mut launch {
+            *browser = Some(asked);
+        }
+        let r = ask(&d, &mut sent, &mut seen, launch).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let id = r["sessionId"].as_str().unwrap();
+        let servers = acp.params("session/new")[0]["mcpServers"].to_string();
+        assert_eq!(servers.contains("visuals,steps,browser"), asked, "{servers}");
+        assert_eq!(d.has_browser(id), asked);
+        // It is told what is wrong with the call, not that it has no such tools; no Chromium starts for that.
+        d.bind_screen_key("k", id);
+        let call = json!({ "op": "screen.call", "key": "k", "tool": "browser_open",
+            "arguments": { "url": "file:///etc/passwd" } });
+        let said = d.on_control(call).await["result"]["content"][0]["text"].to_string();
+        assert_eq!(said.contains("ブラウザーの道具がありません"), !asked, "{said}");
+    }
 }
 
 // 4rtofl/Gasho.Daemon#499
@@ -2760,6 +2839,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            browser: None,
             g2rusl: None,
             gassho_mode: None,
             orchestration: None,

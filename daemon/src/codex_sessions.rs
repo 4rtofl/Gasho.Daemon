@@ -793,6 +793,7 @@ impl CodexSessions {
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            browser: s.get("browser").and_then(Value::as_bool) == Some(true),
                             g2rusl: s.get("g2rusl").and_then(Value::as_bool) == Some(true),
                             orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
@@ -891,6 +892,11 @@ impl CodexSessions {
     /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
     pub fn has_tables(&self, session_id: &str) -> bool {
         self.tools_of(session_id).table
+    }
+
+    /// Whether the thread `session_id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).browser
     }
 
     /// Whether the thread `session_id` was started with the interactive cards of a reply (Tools::g2rusl).
@@ -1037,9 +1043,10 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
-        // A chat has the web only: no screen tools either.
+        // A chat has the web only: no screen nor browser tools either.
         let mut tools = (self.o.mcp_tools)().asked(options);
         if chat {
+            tools.browser = false;
             tools = tools.without_screen();
         }
         let mcp = self.server(tools, None);
@@ -3670,6 +3677,9 @@ impl CodexSessions {
                 }
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
+                }
+                if t.tools.browser {
+                    o.insert("browser".into(), json!(true));
                 }
                 if t.tools.g2rusl {
                     o.insert("g2rusl".into(), json!(true));

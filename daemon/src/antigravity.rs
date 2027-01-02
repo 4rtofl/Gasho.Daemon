@@ -2474,6 +2474,11 @@ impl AgySessions {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
     }
 
+    /// Whether the session `id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
     /// Whether the session `id` was started with the interactive cards of a reply (Tools::g2rusl).
     pub fn has_g2rusl(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.g2rusl)
@@ -4395,9 +4400,9 @@ impl AgySessions {
         params: &Map<String, Value>,
     ) {
         // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in):
-        // gasho-daemon asks the person about the screen tools itself (senju.rs), the orchestration tools let a subtask
-        // do no more than the session, and the others change nothing. Codex's sessions without the orchestration tools
-        // still ask the person.
+        // gasho-daemon asks the person about the screen and the browser tools itself (senju.rs, browser/leave.rs), the
+        // orchestration tools let a subtask do no more than the session, and the others change nothing. Codex's sessions
+        // without the orchestration tools still ask the person.
         if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
             && (self.o.flavor.kind != AgentKind::Codex || self.orchestration(id).is_some())
@@ -5415,6 +5420,7 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
         None => (None, None),
     };
     let info = PermissionRequestInfo {
+        browser: None,
         always: always_said,
         answer_as_message: None,
         unanswerable: None,
@@ -5561,6 +5567,7 @@ pub(crate) fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequ
         .map(|q| json!({ "question": q.question, "options": q.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>() }))
         .collect();
     let info = PermissionRequestInfo {
+        browser: None,
         always: None,
         answer_as_message: None,
         unanswerable: None,

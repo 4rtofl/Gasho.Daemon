@@ -179,7 +179,7 @@ impl Setup {
                 steps: steps.load(Ordering::SeqCst),
                 ..Tools::default()
             }),
-            screen_keys: None,
+            screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
             start: Arc::new(move |cwd, chat, _account, instructions, read_only, handler| {
                 if missing.load(Ordering::SeqCst) {
                     return Err("command not found".into());
@@ -2634,6 +2634,41 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     assert!(s.info(&id).hibernation.is_none());
 }
 
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
+    let mut s = Setup::new();
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"],
+        "env": [{ "name": "GASHO_SCREEN_KEY", "value": "k" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/s" }] }]);
+    let mut ids = Vec::new();
+    for (at, (chat, browser)) in [(false, true), (false, false), (true, true)].into_iter().enumerate() {
+        let options = StartOptions {
+            browser,
+            ..StartOptions::default()
+        };
+        let started = s
+            .sessions
+            .start(&s.cwd, None, None, None, None, None, chat, &options, None)
+            .await;
+        let (id, _) = started.unwrap();
+        let given = browser && !chat;
+        let want = if given { server.clone() } else { json!([]) };
+        assert_eq!(s.agy.received("session/new")[at]["params"]["mcpServers"], want);
+        assert_eq!(s.sessions.has_browser(&id), given);
+        ids.push((id, want));
+    }
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.start_again().await;
+    for (id, want) in &ids[..2] {
+        s.sessions.wake(id);
+        until(|| s.info(id).hibernation.is_none()).await;
+        let opened = s.agy.received("session/load");
+        let opened = opened.iter().find(|m| m["params"]["sessionId"] == *id).unwrap();
+        assert_eq!(opened["params"]["mcpServers"], *want);
+    }
+}
+
 // ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
 
 /// What agy 1.6.2 tells of a call of a tool of an MCP server: what its own tool was given has what the tool was.
@@ -3476,6 +3511,26 @@ async fn a_session_started_without_the_orchestration_tools_is_opened_again_with_
         assert_eq!(opened_with(&s.agy.received("session/resume").pop().unwrap()), with_them);
         assert_eq!(s.info(&id).orchestration, Some(true));
     }
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_session_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    let s = Setup::new();
+    let options = StartOptions {
+        browser: true,
+        ..StartOptions::default()
+    };
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    sent(&s, &id, "一つめ", &AgySwitch::default()).await;
+    sent(&s, &id, "任せて", &orchestration(true)).await;
+    let (words, _) = opened_with(&s.agy.received("session/resume")[0]);
+    assert_eq!(words, "browser,orchestration");
+    assert!(s.sessions.has_browser(&id));
 }
 
 #[tokio::test]

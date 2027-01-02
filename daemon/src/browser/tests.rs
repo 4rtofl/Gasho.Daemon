@@ -9,14 +9,16 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 
 use gasho_protocol::{
-    BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserPort,
-    BrowserSelectList, BrowserStatus as Status, BrowserTab,
+    BrowserAgent, BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind,
+    BrowserPort, BrowserSelectList, BrowserStatus as Status, BrowserTab, Int,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::util::write_program;
+
+mod agent;
 
 /// How long anything may take on a busy machine.
 const WAIT: Duration = Duration::from_secs(60);
@@ -63,7 +65,7 @@ fn site(pages: &[(&str, &str)]) -> Site {
 }
 
 /// The Chromium of this machine; None, outside CI, when there is none.
-fn program() -> Option<PathBuf> {
+pub fn program() -> Option<PathBuf> {
     let found = chromium::find(Path::new("/nonexistent"));
     if found.is_none() {
         assert!(std::env::var_os("CI").is_none(), "CI has no Chromium to test with");
@@ -88,6 +90,7 @@ struct State {
     tabs: Vec<BrowserTab>,
     tab: Option<String>,
     error: Option<String>,
+    agent: Option<BrowserAgent>,
 }
 
 impl State {
@@ -97,11 +100,11 @@ impl State {
     }
 }
 
-/// The browsers, and an app that opens views on them. It acknowledges each picture unless told not to.
+/// The browsers, and an app that opens views on them. It acknowledges each picture, but those of the view `late`.
 struct Rig {
-    browsers: Browsers,
+    browsers: Arc<Browsers>,
     got: UnboundedReceiver<DaemonToHub>,
-    acks: bool,
+    late: Option<&'static str>,
     /// The last state of each view.
     states: HashMap<String, State>,
     /// The last picture of the view `v`.
@@ -148,9 +151,9 @@ impl Rig {
             Arc::new(|| {}),
         );
         Rig {
-            browsers,
+            browsers: Arc::new(browsers),
             got,
-            acks: true,
+            late: None,
             states: HashMap::new(),
             last: None,
             addresses: Vec::new(),
@@ -242,10 +245,11 @@ impl Rig {
             self.last = Some(p);
         }
         match m {
-            DaemonToHub::BrowserFrame { seq, view, .. } if self.acks => {
+            DaemonToHub::BrowserFrame { seq, view, .. } if self.late != Some(view.as_str()) => {
                 self.ask(view, "frame.ack", json!({ "seq": seq.0 }));
             }
             DaemonToHub::BrowserState {
+                agent,
                 error,
                 status,
                 tab,
@@ -259,6 +263,7 @@ impl Rig {
                     tabs: tabs.clone(),
                     tab: tab.clone(),
                     error: error.clone(),
+                    agent: agent.clone(),
                 };
                 self.states.insert(view.clone(), state);
             }
@@ -312,10 +317,13 @@ impl Rig {
         self.until(what, |m| picture_of("v", m).filter(|p| f(p))).await
     }
 
-    /// The pictures of the view that come until none has for a while.
+    /// The pictures of the view that come until none has for a while. (One comes at each blink of a caret: never while
+    /// a field has the focus.)
     async fn settle(&mut self) -> Vec<Picture> {
         let mut out = Vec::new();
+        let end = Instant::now() + WAIT;
         while let Ok(Some(m)) = tokio::time::timeout(QUIET, self.got.recv()).await {
+            assert!(Instant::now() < end, "it never settles; the last: {m:?}");
             self.note(&m);
             out.extend(picture_of("v", &m));
         }
@@ -495,21 +503,21 @@ async fn a_page_is_shown_and_changes_as_it_is_clicked_and_typed_in() {
     assert!(!logged.contains("日本b") && !logged.contains(&s.url));
 }
 
-/// Changes many times a second for `ms` milliseconds; the title then says so.
-fn moving(ms: u32) -> String {
-    format!(
-        r#"<!doctype html><title>moving</title><h1 id="n">0</h1><script>
-        const from = performance.now(); let i = 0;
-        const step = () => {{ n.textContent = ++i;
-            if (performance.now() - from < {ms}) requestAnimationFrame(step); else document.title = "still"; }};
-        requestAnimationFrame(step);</script>"#
-    )
-}
+/// Changes at each frame, full of text, until the mouse is pressed: it is empty from then on.
+const MOVING: &str = r#"<!doctype html><title>moving</title><body style="margin: 0; height: 600px"><p id="n"></p><script>
+    let i = 0, moves = true;
+    addEventListener("mousedown", () => { moves = false; });
+    const step = () => {
+        if (!moves) return n.remove();
+        n.textContent = `${++i} `.repeat(600);
+        requestAnimationFrame(step);
+    };
+    step();</script>"#;
 
 // 2
 #[tokio::test]
 async fn nothing_is_sent_while_nobody_watches_nor_while_nothing_changes() {
-    let s = site(&[("/", &moving(3_600_000)), ("/still", FORM)]);
+    let s = site(&[("/", MOVING), ("/still", FORM)]);
     let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
         return;
     };
@@ -550,30 +558,41 @@ async fn nothing_is_sent_while_nobody_watches_nor_while_nothing_changes() {
 // 3
 #[tokio::test]
 async fn late_acknowledgements_thin_the_pictures_and_the_last_one_arrives() {
-    let s = site(&[("/", &moving(2500))]);
+    let s = site(&[("/", MOVING)]);
     let Some(mut rig) = Rig::new().await else { return };
-    rig.acks = false;
+    // Told by its size: some 4,000 characters, and 80,000 and more with the text.
+    let empty = |p: &Picture| p.data.len() < 30_000;
+    rig.late = Some("v");
     rig.open("v", "s", Some(format!("{}/", s.url))).await;
     let mut pictures = Vec::new();
-    // The page changes some hundred times; three pictures are sent.
-    let title = rig.states.get("v").map(|s| s.shown().title.clone());
-    assert_ne!(title.as_deref(), Some("still"));
-    let end = Instant::now() + WAIT;
-    while rig.states.get("v").is_none_or(|s| s.shown().title != "still") {
-        let m = tokio::time::timeout_at(end, rig.got.recv()).await.unwrap().unwrap();
-        rig.note(&m);
-        pictures.extend(picture_of("v", &m));
-    }
     while pictures.len() < 3 {
         pictures.push(rig.picture("three pictures", |_| true).await);
     }
+    // The page goes on changing, however slowly this machine draws it, as another view of the tab is shown: this one is
+    // sent no fourth, nor the page as it is at last.
+    rig.browsers.open("w".into(), "s", (800, 600, 1.0), None);
+    for _ in 0..5 {
+        rig.until("the page that goes on, in the other view", |m| {
+            pictures.extend(picture_of("v", m));
+            picture_of("w", m).filter(|p| !empty(p))
+        })
+        .await;
+    }
+    rig.click(400, 300);
+    rig.until("the page as it is at last, in the other view", |m| {
+        pictures.extend(picture_of("v", m));
+        picture_of("w", m).filter(empty)
+    })
+    .await;
     pictures.extend(rig.settle().await);
     let seqs: Vec<i64> = pictures.iter().map(|p| p.seq).collect();
     assert_eq!(seqs, [1, 2, 3]);
     // Acknowledged at last: the page as it is now comes, once.
+    rig.late = None;
     rig.ask("v", "frame.ack", json!({ "seq": 3 }));
     let last = rig.picture("the page as it is now", |_| true).await;
     assert_eq!(rig.settle().await, []);
+    assert!(empty(&last));
     assert_ne!(last.data, pictures[2].data);
     rig.ask("v", "show", json!({ "shown": true }));
     let again = rig.picture("the same once more", |_| true).await;
@@ -1695,7 +1714,8 @@ async fn the_browser_unused_for_the_longest_makes_room() {
             live,
             in_use,
             used: Instant::now() - Duration::from_millis(ago),
-            tabs: None,
+            info: None,
+            questions: Vec::new(),
             group: None,
         };
         ctx.slots.lock().unwrap().insert(key, slot);

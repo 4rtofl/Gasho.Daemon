@@ -52,3 +52,25 @@ fn why_a_page_did_not_open_is_told_by_its_kind() {
         assert_eq!(why(net).0, kind, "{net}");
     }
 }
+
+#[test]
+fn the_addresses_in_a_text_are_told_whole_only_when_their_site_is_open() {
+    let open = |site: &str| site == "https://a.example";
+    for (text, told) in [
+        (
+            "Failed to load resource: net::ERR_FAILED",
+            "Failed to load resource: net::ERR_FAILED",
+        ),
+        (
+            "Access to fetch at 'https://ads.example/x?token=1#f' from origin 'https://a.example' is blocked、https://a.example/y?z=1",
+            "Access to fetch at 'https://ads.example/x' from origin 'https://a.example' is blocked、https://a.example/y?z=1",
+        ),
+        ("https://me:pw@ads.example/a.js?k=1:10", "https://ads.example/a.js"),
+        ("wss://a.example.evil.example/?k=1", "wss://a.example.evil.example/"),
+        ("広告https://ads.example/?k=広告", "広告https://ads.example/"),
+        // What cannot be read as an address is left out.
+        (":// と https://", " と "),
+    ] {
+        assert_eq!(hush(text, open), told);
+    }
+}

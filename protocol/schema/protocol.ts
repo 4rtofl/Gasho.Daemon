@@ -386,7 +386,7 @@ export interface PermissionRequestInfo {
   /**
    * What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests
    * a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that
-   * gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
+   * gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
    */
   always?: string;
   /**
@@ -421,6 +421,11 @@ export interface PermissionRequestInfo {
    * the rest, and from a gasho-daemon before it was added.
    */
   screen?: ScreenAsk;
+  /**
+   * A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The
+   * answers are "allow" (while the tab is at the site), "always" (this session) and "deny".
+   */
+  browser?: BrowserAsk;
 }
 
 /** Why a question can no longer be answered from Gasho: Claude Code asks it in the terminal. */
@@ -4321,6 +4326,12 @@ export type BrowserRefusalReason =
   | "noSession"
   | "failed";
 
+/** What a question with `browser` asks for (PermissionRequestInfo.browser). */
+export interface BrowserAsk {
+  /** Scheme, host (Punycode) and port only: "https://docs.example.com". */
+  site: string;
+}
+
 /** SessionInfo.browser: the session has a browser. */
 export interface SessionBrowser {
   tabs: Int;
@@ -4568,6 +4579,8 @@ export type DaemonToHub =
       canReadFileEncodings?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
+      /** Takes session.launch's `browser`: the browser tools of a session's agent. */
+      canLaunchBrowser?: boolean;
       /** Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234). */
       canMonitor?: boolean;
       /** The machine it runs on. A Gasho server that does not know it passes it by. */
@@ -5294,6 +5307,8 @@ export type SessionCommand =
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
    * canLaunchTables: an older one refuses a session.launch with it.
+   * `browser`: give the session's agent the browser tools (IntegratedBrowser), kept as `tables` is. Absent, it is not
+   * given them. Only to a gasho-daemon that says canLaunchBrowser.
    * `g2rusl`: give the session G2RUSL, the interactive cards of a reply (g2_guide and g2_check, and the rule's paragraph
    * on them; 4rtofl/Gasho.Epic#1460), kept with it as `tables` is; from a screen that draws them (Gasho Canary). Absent,
    * it is not given them. Only to a gasho-daemon that says canLaunchG2rusl.
@@ -5315,6 +5330,7 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      browser?: boolean;
       g2rusl?: boolean;
       orchestration?: boolean;
       gasshoMode?: boolean;

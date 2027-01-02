@@ -984,10 +984,13 @@ fn a_fork_is_told_on_stdout_as_before_and_in_the_files_of_the_log_by_its_id() {
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
         let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.session_id.as_deref(), Some(FORK));
+        // 4rtofl/Gasho.Daemon#430: what its start asked for goes with it.
+        assert!(s.d.has_browser(FORK));
         let args = s.term.t().started[0].args.clone();
         assert_eq!(
             args[..4],
@@ -3942,6 +3945,20 @@ fn a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for() {
         assert_eq!(s.term.t().started.len(), 1);
         assert!(has_tools(&s, 0));
         assert!(told(&s.d).unwrap().contains(RULE_TEXT));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[test]
+fn a_session_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.join("\n");
+        assert!(args.contains(r#""visuals,steps,browser,orchestration""#), "{args}");
+        assert!(s.d.has_browser(SID));
     });
 }
 

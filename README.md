@@ -164,6 +164,8 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 セッションごとに画面なしの Chromium を動かし、アプリのパネルにページの画面を送り、マウスとキーを届けます（4rtofl/Gasho.Epic#1554）。capabilities に `canBrowser: true` を言います。Chromium の探し方・データの置き場・開かないアドレスは [docs/browser.md](docs/browser.md) にあります。
 
+起動を頼んだ側が `session.launch` に `browser: true` を付けたセッションには、同じタブを操作する道具（`browser_*`、#430）を渡します。capabilities に `canLaunchBrowser: true` を言います。
+
 ### ハードウェアモニタ（#639）
 
 画面が見ているあいだだけ、CPU・メモリ・GPU・ディスク・ネットワークを読み、2 秒ごとに送ります（4rtofl/Gasho.Epic#2234）。capabilities に `canMonitor: true` を言います。読み方と、出すものの決まりは [docs/monitor.md](docs/monitor.md) にあります。

@@ -116,10 +116,11 @@ impl Daemon {
     }
 
     /// What a session waits for the person to answer, as `gasho-daemon session list --json` has it: `requests`, and
-    /// the questions of its screen tools. None while it asks nothing.
+    /// the questions of its screen and browser tools. None while it asks nothing.
     pub(crate) fn listed_asks(&self, session_id: &str, requests: &[PermissionRequestInfo]) -> Option<Vec<Value>> {
-        let of_screens = self.screen_questions(session_id);
-        let asks: Vec<Value> = requests.iter().chain(&of_screens).map(listed_ask).collect();
+        let mut of_tools = self.screen_questions(session_id);
+        of_tools.extend(self.browsers.questions(session_id));
+        let asks: Vec<Value> = requests.iter().chain(&of_tools).map(listed_ask).collect();
         (!asks.is_empty()).then_some(asks)
     }
 
@@ -221,6 +222,7 @@ impl Daemon {
             .question_shown
             .clone()?;
         Some(vec![PermissionRequestInfo {
+            browser: None,
             id: format!("{UNDELIVERED}{}", info.session_id),
             tool_name: "AskUserQuestion".into(),
             input: String::new(),
