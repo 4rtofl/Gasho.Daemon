@@ -600,16 +600,18 @@ impl Daemon {
                 .unwrap()
                 .get(session_id)
                 .and_then(|a| a.open_calls.clone());
-            let call = permission_dialog_text(&screen).and_then(|text| {
-                shown_call(calls.as_deref(), &text).map(|c| format!("{OPEN_DIALOG}{}", c.tool_use_id))
+            // What the dialog shows, while it is about the call on the card.
+            let dialog = permission_dialog_text(&screen).filter(|text| {
+                shown_call(calls.as_deref(), text)
+                    .is_some_and(|c| format!("{OPEN_DIALOG}{}", c.tool_use_id) == permission_id)
             });
-            (permission_dialog(&screen), call)
+            (permission_dialog(&screen), dialog)
         };
-        let (mut options, mut call) = read().await;
+        let (mut options, mut dialog) = read().await;
         let Some(first) = options.clone() else {
             return missing();
         };
-        if call.as_deref() != Some(permission_id) {
+        if dialog.is_none() {
             return other();
         }
         let message = (decision == PermissionDecision::Deny)
@@ -617,26 +619,40 @@ impl Daemon {
             .flatten()
             .map(String::from);
         let keyed = async {
-            if decision == PermissionDecision::Deny {
-                t.keys(&terminal, &["Esc"]).await?;
-                return Ok(None);
-            }
-            for _ in 0..first.len() {
-                if options.as_ref().is_none_or(|o| o[0].selected) {
-                    break;
+            let key = if decision == PermissionDecision::Deny {
+                "Esc"
+            } else {
+                for _ in 0..first.len() {
+                    if options.as_ref().is_none_or(|o| o[0].selected) {
+                        break;
+                    }
+                    t.keys(&terminal, &["Up"]).await?;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    (options, dialog) = read().await;
                 }
-                t.keys(&terminal, &["Up"]).await?;
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                (options, call) = read().await;
-            }
-            if !options.as_ref().is_some_and(|o| o[0].selected) {
-                return Ok(Some(missing()));
-            }
+                if !options.as_ref().is_some_and(|o| o[0].selected) {
+                    return Ok(Some(missing()));
+                }
+                "Enter"
+            };
             // The dialog may have changed while the cursor moved (answered in the terminal, and the next one opened).
-            if call.as_deref() != Some(permission_id) {
+            let Some(dialog) = dialog else {
                 return Ok(Some(other()));
+            };
+            // Told before the key is pressed: what comes after may be of Claude's next call.
+            let held = self
+                .busy
+                .permissions
+                .lock()
+                .unwrap()
+                .answering_by_keys(session_id, dialog);
+            if let Err(e) = t.keys(&terminal, &[key]).await {
+                self.busy.permissions.lock().unwrap().not_answered_by_keys(session_id);
+                return Err(e);
             }
-            t.keys(&terminal, &["Enter"]).await?;
+            if let Some(id) = held {
+                self.busy.permissions.lock().unwrap().forget(&id);
+            }
             Ok::<_, String>(None)
         }
         .await;
