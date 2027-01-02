@@ -36,7 +36,7 @@ priv fn accept_of(key: str) -> str {
 /// Opens `url` (ws:// or wss://), within `deadline`.
 pub fn open(url: str, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     let u = gasho.http.parse_url(url)?
-    let conn = gasho.net.connect(u.host, u.port, u.tls, deadline)?
+    let conn = gasho.net.connect_with_nagle(u.host, u.port, u.tls, deadline)?
     upgrade(move conn, u.authority, u.target, deadline)?
 }
 

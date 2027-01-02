@@ -103,6 +103,13 @@ pub fn connect(host: str, port: u16, tls: bool, deadline: u64) -> Conn needs { s
     open_over(move fd, if tls { .Some(host.clone()) } else { .None }, deadline)?
 }
 
+/// connect, with Nagle's algorithm left on, as the Rust version's WebSockets are (its HTTP, ureq's, turns it off).
+pub fn connect_with_nagle(host: str, port: u16, tls: bool, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let fd = dial(host, port, deadline)?
+    gasho.c.keep_nagle(fd.borrow().raw_fd())
+    open_over(move fd, if tls { .Some(host.clone()) } else { .None }, deadline)?
+}
+
 /// TLS over a connection that was plain until now (a proxy's tunnel); without `tls_host` it stays as it is.
 pub fn retls(move c: Conn, tls_host: Option<str>, deadline: u64) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { Bad } {
     match tls_host {
