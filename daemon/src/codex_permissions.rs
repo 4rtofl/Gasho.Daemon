@@ -163,6 +163,9 @@ impl Settings {
             Some(preset) => preset < chosen,
             // Nothing goes less far than reading.
             None if self.profile && chosen > Preset::ReadOnly => self.access() <= chosen.access(),
+            // Full access runs everything unasked: under any other approval policy, also one that is none of Gasho's
+            // ("on-failure", "granular"), a thread goes less far, which its access does not tell.
+            None if chosen == Preset::FullAccess && self.approval_word() != Some(chosen.approval()) => true,
             None => self.access() < chosen.access(),
         }
     }

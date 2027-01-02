@@ -1007,12 +1007,11 @@ impl Session {
 
     /// Takes the mode that its configOptions say it is in now, after `before`.
     fn note_modes(&mut self, before: Option<String>) {
-        let planned = before.as_deref() == Some(PLAN);
         // Forgotten as it leaves Plan.
         let before_plan = self.saved.before_plan.clone();
-        self.note_mode(before);
+        self.note_mode(before.clone());
         self.note_permission();
-        self.note_choice(planned, before_plan.as_deref());
+        self.note_choice(before.as_deref(), before_plan.as_deref());
     }
 
     /// Takes whether it is in Plan now, and what it was in `before`, to go back to. Not while the conversation is
@@ -1062,7 +1061,7 @@ impl Session {
         self.saved.chosen_mode = Some(mode.into());
         self.saved.mode_unsettled = false;
         // It may have been put in another since.
-        self.note_choice(false, None);
+        self.note_choice(None, None);
     }
 
     /// Takes what a session of Codex may do without asking (its mode, but for Plan), and what it is offered.
@@ -1083,8 +1082,9 @@ impl Session {
     /// Compares the mode it is in with the one chosen for its permissions, where there is one. Put in another elsewhere
     /// (by another client of Codex's), it is not put back in the one chosen here, which may go further: the other is the
     /// one chosen then. One that is known to go further is not taken: it is put back from that as it is opened again. Of
-    /// a change made here it is told too, which is the same. `planned`: it was in Plan, and in `before_plan` before that.
-    fn note_choice(&mut self, planned: bool, before_plan: Option<&str>) {
+    /// a change made here it is told too, which is the same. `before`: the mode it was in when it was last told of one,
+    /// if that is known, and `before_plan` the one it was in before that when that was Plan.
+    fn note_choice(&mut self, before: Option<&str>, before_plan: Option<&str>) {
         // What it is in as it is opened again, no one chose: it is put in the one chosen then (open).
         if self.opening.is_some() || !self.runs() {
             return;
@@ -1096,11 +1096,15 @@ impl Session {
             return;
         }
         let wider = widens(chosen, &mode);
-        // It left Plan by itself, for the mode it had before: what the person chose since is still to be set.
-        let back = planned && before_plan.is_none_or(|b| b == mode);
+        let planned = before == Some(PLAN);
+        // It left Plan by itself, for the mode it had before: what the person chose since is still to be set. When that
+        // is not known, another client may have put it in this one.
+        let back = planned && before_plan.is_some_and(|b| b == mode);
+        // Told of again, it was not put in it since: what is still to be set stays so.
+        let again = before.is_some_and(|b| b == mode);
         if mode != chosen && (back || (planned && wider)) {
             self.saved.mode_unsettled = true;
-        } else if !wider {
+        } else if mode == chosen || !(wider || again) {
             self.saved.chosen_mode = Some(mode);
             self.saved.mode_unsettled = false;
         }
@@ -3414,7 +3418,7 @@ impl AgySessions {
         {
             s.opening = None;
             // It may have been put in another mode since it was put in the one chosen (open).
-            s.note_choice(false, None);
+            s.note_choice(None, None);
         }
         self.changed();
         r
