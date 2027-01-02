@@ -1126,14 +1126,13 @@ mod tests {
     /// What comes on a connection until the server closes it, if it does so in `wait`.
     async fn until_closed(c: &mut LocalStream, wait: Duration) -> Option<String> {
         let mut out = Vec::new();
-        let read = tokio::time::timeout(wait, c.read_to_end(&mut out)).await.ok()?;
-        // A connection closed with something unread may end in an error.
-        let _ = read;
+        // A connection closed with something unread may end in an error: closed all the same.
+        let _ = tokio::time::timeout(wait, c.read_to_end(&mut out)).await.ok()?;
         Some(String::from_utf8_lossy(&out).into_owned())
     }
 
     async fn is_answered(socket: &Path, wait: Duration) -> bool {
-        let stop = serde_json::from_str(STOP).unwrap();
+        let stop: Value = serde_json::from_str(STOP).unwrap();
         let mut c = post(socket, &stop).await;
         until_closed(&mut c, wait)
             .await
@@ -1240,7 +1239,7 @@ mod tests {
         let first = LocalStream::connect(&socket).await.unwrap();
         assert!(is_answered(&socket, Duration::from_secs(5)).await);
         let _second = LocalStream::connect(&socket).await.unwrap();
-        let stop = serde_json::from_str(STOP).unwrap();
+        let stop: Value = serde_json::from_str(STOP).unwrap();
         let mut third = post(&socket, &stop).await;
         assert_eq!(until_closed(&mut third, Duration::from_millis(500)).await, None);
         drop(first);
