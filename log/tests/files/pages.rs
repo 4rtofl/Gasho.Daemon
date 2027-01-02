@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gasho_log::{Level, Line, Log, Page, Pages, Query, Redactor};
 
-use crate::common::{At, NOW, options, tempdir, until};
+use crate::common::{At, NOW, options, pack, tempdir, until};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -190,4 +190,73 @@ fn a_page_that_finds_nothing_looks_through_8_mib_and_says_where_it_got_to() {
     let pages = Pages::new(tmp.path(), Redactor::new());
     assert_eq!(sizes(&pages, asked(Some("old"))), [(0, 0), (1, 10)]);
     assert_eq!(sizes(&pages, asked(Some("none"))), [(0, 0), (0, 0)]);
+}
+
+// gasho-daemon ends at a panic as it is released, so that no page may bring one about.
+#[test]
+fn whatever_is_in_the_files_is_read_without_a_panic() {
+    let tmp = tempdir();
+    let redactor = Redactor::new();
+    redactor.add_secret("秘密の-contoso-7");
+    let pages = Pages::new(tmp.path(), redactor);
+    let whole: String = (0..40)
+        .map(|i| {
+            let line = Line {
+                at: "2027-01-02T00:00:00.000Z".into(),
+                level: Level::Info,
+                from: format!("モジュール{i}"),
+                text: format!("秘密の-contoso-7 \"q\" \n\t https://a:b@contoso.example/?k={i} token={i} あいう"),
+            };
+            line.to_json() + "\n"
+        })
+        .collect();
+    // xorshift: the same each time.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut lines = 0;
+    for round in 0..200 {
+        let mut held = whole.clone().into_bytes();
+        let packed = round % 3 == 0;
+        if packed {
+            held = pack(&held);
+        }
+        for _ in 0..=below(12) {
+            let at = below(held.len());
+            match below(4) {
+                0 => held.truncate(at.max(1)),
+                1 => held.insert(at, b'\n'),
+                2 => drop(held.drain(at..(at + below(200)).min(held.len() - 1).max(at))),
+                _ => held[at] = below(256) as u8,
+            }
+        }
+        for (name, is) in [("20270102-000.jsonl.gz", packed), ("20270102-000.jsonl", !packed)] {
+            let path = tmp.path().join(name);
+            let _ = fs::remove_file(&path);
+            if is {
+                fs::write(&path, &held).unwrap();
+            }
+        }
+        let cursor = format!("20270102-000:{}", below(whole.len() + 100));
+        for before in [None, Some(cursor.as_str())] {
+            let mut q = Query::asked(before, (round % 2 == 0).then(|| "contoso".into()), 7).unwrap();
+            loop {
+                // A panic would be an Err.
+                let p = read(&pages, q.clone());
+                lines += p.lines.len();
+                assert!(
+                    p.lines.iter().all(|l| !l.text.contains("秘密の-contoso-7")),
+                    "{round}: {p:?}"
+                );
+                let Some(next) = p.next else { break };
+                assert!(q.before.is_none_or(|b| next < b), "{round}: {next}");
+                q.before = Some(next);
+            }
+        }
+    }
+    assert!(lines > 500, "{lines}");
 }

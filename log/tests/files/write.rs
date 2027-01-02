@@ -64,37 +64,6 @@ fn a_segment_gone_on_with_is_kept_from_others_even_in_a_folder_that_is_not() {
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
-// 完了の条件 7 of 4rtofl/Gasho.Daemon#638: where what is made lets everybody in.
-#[cfg(windows)]
-#[test]
-fn a_folder_that_is_gone_is_made_again_for_this_user_alone() {
-    use gasho_os::fs::is_private;
-    let tmp = tempfile::tempdir().unwrap();
-    let mut icacls = std::process::Command::new("icacls.exe");
-    let everyone = output(icacls.arg(tmp.path()).args(["/grant", "*S-1-1-0:(OI)(CI)F"]));
-    assert!(everyone.status.success(), "{everyone:?}");
-    let _quiet = quiet();
-    let beside = tmp.path().join("beside");
-    fs::create_dir(&beside).unwrap();
-    assert!(!is_private(&beside).unwrap());
-
-    let dir = tmp.path().join("state").join("logs");
-    let clock = At::new(NOW);
-    let log = Log::open(options(&dir, &clock));
-    for text in ["one", "two", "three"] {
-        log.write(Level::Info, "x", text);
-        assert_eq!(texts(&dir, "20270102-000.jsonl"), [text]);
-        assert!(is_private(&dir).unwrap(), "{text}");
-        for file in fs::read_dir(&dir).unwrap() {
-            let file = file.unwrap().path();
-            assert!(is_private(&file).unwrap(), "{text}: {}", file.display());
-        }
-        fs::remove_dir_all(&dir).unwrap();
-        // It looks every 30 seconds whether its file is still there.
-        clock.add(30_000);
-    }
-}
-
 #[test]
 fn a_line_says_who_wrote_it_and_keeps_its_own_lines_in_one() {
     let tmp = tempdir();
@@ -388,5 +357,186 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
             .map(|l| l.text.parse().unwrap())
             .collect();
         assert_eq!(of, (0..LINES).collect::<Vec<_>>(), "{who}");
+    }
+}
+
+/// Who may open the log on Windows, where a folder gives what is made in it to those whom it lets in itself.
+#[cfg(windows)]
+mod on_windows {
+    use std::path::Path;
+    use std::process::Command;
+
+    use gasho_os::fs::{create_private_dir, link_dir, remove_link};
+
+    use super::*;
+    use crate::common::Dir;
+
+    /// What a program of the system says. It has nothing of what this process has open, as it would on Unix (common::start).
+    fn said(c: &mut Command) -> String {
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A folder that lets everybody open what is made in it.
+    fn open_to_all() -> Dir {
+        let tmp = tempdir();
+        said(
+            Command::new("icacls.exe")
+                .arg(tmp.path())
+                .args(["/grant", "*S-1-1-0:(OI)(CI)F"]),
+        );
+        tmp
+    }
+
+    /// Who may open what is at `path`, as the system has it written (SDDL).
+    fn list_of(path: &Path) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("list");
+        said(Command::new("icacls.exe").arg(path).arg("/save").arg(&file));
+        let words: Vec<u16> = fs::read(&file)
+            .unwrap()
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let text = String::from_utf16(&words).unwrap();
+        let list = text.lines().find(|l| l.starts_with("D:"));
+        list.unwrap_or_else(|| panic!("{}: {text}", path.display())).to_string()
+    }
+
+    fn lets_everybody_in(path: &Path) -> bool {
+        list_of(path).contains(";;;WD)")
+    }
+
+    /// This user, as such a list names them. The administrator that Windows comes with has a name of its own there.
+    fn me() -> String {
+        let said = said(Command::new("whoami.exe").args(["/user", "/fo", "csv", "/nh"]));
+        let sid = said.trim().rsplit('"').nth(1).unwrap();
+        if sid.ends_with("-500") { "LA" } else { sid }.to_string()
+    }
+
+    /// That nobody but this user and the system may open what is at `path`, and that it does not go by the folder above.
+    fn assert_alone(path: &Path) {
+        let list = list_of(path);
+        let who = list.split('(').skip(1);
+        let mut who: Vec<&str> = who
+            .map(|e| e.trim_end_matches(')').split(';').nth(5).unwrap())
+            .collect();
+        who.sort_unstable();
+        who.dedup();
+        let me = me();
+        let mut want = [me.as_str(), "SY"];
+        want.sort_unstable();
+        assert_eq!(who, want, "{}: {list}", path.display());
+        assert!(list.starts_with("D:P"), "{}: {list}", path.display());
+    }
+
+    /// The folder of the log and every file in it, how many that are.
+    fn assert_all_alone(dir: &Path) -> usize {
+        assert_alone(dir);
+        let files: Vec<_> = fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+        for file in &files {
+            assert_alone(file);
+        }
+        files.len()
+    }
+
+    // 完了の条件 7 of 4rtofl/Gasho.Daemon#638.
+    #[test]
+    fn a_folder_that_is_gone_is_made_again_for_this_user_alone() {
+        // Right in the folder that lets everybody in; and with the one above it gone as well.
+        for above in [None, Some("state")] {
+            let tmp = open_to_all();
+            let gone = tmp.path().join(above.unwrap_or("logs"));
+            let dir = above.map_or_else(|| gone.clone(), |_| gone.join("logs"));
+            let clock = At::new(NOW);
+            let log = Log::open(options(&dir, &clock));
+            for text in ["one", "two", "three"] {
+                log.write(Level::Info, "x", text);
+                assert_eq!(texts(&dir, "20270102-000.jsonl"), [text]);
+                let beside = tmp.path().join(text);
+                fs::create_dir(&beside).unwrap();
+                assert!(lets_everybody_in(&beside));
+                assert_alone(&gone);
+                // With the gate of the numbers.
+                assert_eq!(assert_all_alone(&dir), 2);
+                fs::remove_dir_all(&gone).unwrap();
+                // It looks every 30 seconds whether its file is still there.
+                clock.add(30_000);
+            }
+            assert_eq!(log.dropped(), 0);
+            log.write(Level::Info, "x", "four");
+            clock.add(DAY);
+            log.write(Level::Info, "x", "five");
+            log.sweep_now().unwrap();
+            assert_eq!(names(&dir), ["20270102-000.jsonl.gz", "20270103-000.jsonl"]);
+            assert_eq!(assert_all_alone(&dir), 4);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_was_put_there_meanwhile_is_written_to_only_if_it_is_this_users_alone() {
+        let tmp = open_to_all();
+        let dir = tmp.path().join("logs");
+        let clock = At::new(NOW);
+        let log = Log::open(options(&dir, &clock));
+        log.write(Level::Info, "x", "one");
+        fs::remove_dir_all(&dir).unwrap();
+
+        fs::create_dir(&dir).unwrap();
+        assert!(lets_everybody_in(&dir));
+        clock.add(30_000);
+        log.write(Level::Info, "x", "two");
+        assert_eq!((fs::read_dir(&dir).unwrap().count(), log.dropped()), (0, 1));
+        fs::remove_dir(&dir).unwrap();
+
+        // A link, though to a folder that is.
+        let elsewhere = tmp.path().join("elsewhere");
+        create_private_dir(&elsewhere).unwrap();
+        link_dir(&elsewhere, &dir).unwrap();
+        clock.add(30_000);
+        log.write(Level::Info, "x", "three");
+        assert_eq!((fs::read_dir(&elsewhere).unwrap().count(), log.dropped()), (0, 2));
+        remove_link(&dir).unwrap();
+
+        create_private_dir(&dir).unwrap();
+        clock.add(30_000);
+        log.write(Level::Info, "x", "four");
+        let held = texts(&dir, "20270102-000.jsonl");
+        assert_eq!((held.len(), held[1].as_str(), log.dropped()), (2, "four", 2));
+        assert!(
+            held[0].starts_with("2 lines were not written (") && held[0].contains("folder"),
+            "{held:?}"
+        );
+        assert_eq!(assert_all_alone(&dir), 2);
+    }
+
+    // Else who chose a folder for it that others may open would have no log any more.
+    #[test]
+    fn a_folder_that_was_there_at_the_start_is_written_to_whoever_may_open_it() {
+        for linked in [false, true] {
+            let tmp = open_to_all();
+            let real = tmp.path().join("real");
+            fs::create_dir(&real).unwrap();
+            let dir = if linked { tmp.path().join("link") } else { real.clone() };
+            if linked {
+                link_dir(&real, &dir).unwrap();
+            }
+            let clock = At::new(NOW);
+            let log = Log::open(options(&dir, &clock));
+            log.write(Level::Info, "x", "one");
+            assert!(lets_everybody_in(&real.join("20270102-000.jsonl")));
+            clock.add(DAY);
+            log.write(Level::Info, "x", "two");
+            assert_eq!(texts(&real, "20270103-000.jsonl"), ["two"]);
+            // Its files alone are gone.
+            for file in fs::read_dir(&real).unwrap() {
+                fs::remove_file(file.unwrap().path()).unwrap();
+            }
+            clock.add(30_000);
+            log.write(Level::Info, "x", "three");
+            assert_eq!(texts(&real, "20270103-000.jsonl"), ["three"]);
+            assert_eq!(log.dropped(), 0, "linked: {linked}");
+        }
     }
 }

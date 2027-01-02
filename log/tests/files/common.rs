@@ -122,11 +122,15 @@ pub fn texts(dir: &Path, name: &str) -> Vec<String> {
     lines(dir, name).into_iter().map(|l| l.text).collect()
 }
 
+pub fn pack(bytes: &[u8]) -> Vec<u8> {
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(bytes).unwrap();
+    gz.finish().unwrap()
+}
+
 /// Puts a compressed file with `text` there.
 pub fn put_gz(dir: &Path, name: &str, text: &str) {
-    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(text.as_bytes()).unwrap();
-    std::fs::write(dir.join(name), gz.finish().unwrap()).unwrap();
+    std::fs::write(dir.join(name), pack(text.as_bytes())).unwrap();
 }
 
 /// Has the file last written at `ms`, as the clock of a test does not.

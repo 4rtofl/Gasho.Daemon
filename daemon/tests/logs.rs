@@ -316,7 +316,7 @@ fn the_log_is_printed_while_gasho_daemon_runs_and_once_it_has_stopped() {
     assert_eq!(lines(&home.logs()), all, "the command writes none");
 
     let wrong = home.command(&["logs", "--follow"]).output().unwrap();
-    assert!(!wrong.status.success());
+    assert_eq!(wrong.status.code(), Some(1));
     let said = String::from_utf8(wrong.stderr).unwrap();
     assert!(said.contains("--follow") && said.contains("--since"), "{said}");
 }
@@ -350,4 +350,59 @@ fn the_command_reads_where_gasho_daemon_writes_and_says_when_nothing_is_there() 
     let (none, said) = logs(&home, &[]);
     assert_eq!(none, "");
     assert!(said.contains("turned off"), "{said}");
+}
+
+/// A folder for the command with one file, of `held`.
+fn folder_with(home: &Home, name: &str, held: &str) -> PathBuf {
+    let dir = home.0.join("elsewhere");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(name), held).unwrap();
+    dir
+}
+
+// With what the system knows of the time zones: log/src/logs/tests.rs has more of it.
+#[test]
+fn the_days_and_times_of_the_command_are_those_of_the_clocks_where_they_change() {
+    let home = Home::new("zones");
+    let times = [
+        "2026-09-06T03:59:59.999Z",
+        "2026-09-06T04:00:00.000Z",
+        "2027-03-14T07:00:00.000Z",
+        "2027-11-07T05:30:00.000Z",
+        "2027-11-07T06:29:59.999Z",
+        "2027-11-07T06:30:00.000Z",
+    ];
+    let line = |at: &&str| format!("{{\"at\":\"{at}\",\"level\":\"info\",\"from\":\"x\",\"text\":\"t\"}}\n");
+    let dir = folder_with(&home, "20260906-000.jsonl", &times.iter().map(line).collect::<String>());
+    let run = |zone: &str, args: &[&str]| {
+        let mut c = home.command(&[&["logs", "--json"][..], args].concat());
+        c.env("TZ", zone).env("GASHO_DAEMON_RUNLOG", &dir).output().unwrap()
+    };
+    let (santiago, new_york) = ("America/Santiago", "America/New_York");
+    for (zone, args, want) in [
+        (santiago, ["--since", "2026-09-06"], &times[1..]),
+        (santiago, ["--until", "2026-09-05"], &times[..1]),
+        (new_york, ["--since", "2027-11-07 01:30"], &times[3..]),
+        (new_york, ["--until", "2027-11-07 01:30"], &times[..5]),
+    ] {
+        let o = run(zone, &args);
+        let want: String = want.iter().map(line).collect();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{zone} {args:?}: {o:?}");
+    }
+    let o = run(new_york, &["--since", "2027-03-14 02:30"]);
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(1), 0), "{o:?}");
+}
+
+#[test]
+fn the_command_fails_when_no_file_can_be_read() {
+    let home = Home::new("unreadable");
+    let dir = folder_with(&home, "20270102-000.jsonl.gz", "not compressed");
+    let o = home
+        .command(&["logs"])
+        .env("GASHO_DAEMON_RUNLOG", &dir)
+        .output()
+        .unwrap();
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(1), 0), "{o:?}");
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(said.lines().count() == 1 && said.contains("20270102-000"), "{said}");
 }

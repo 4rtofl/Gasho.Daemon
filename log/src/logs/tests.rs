@@ -10,7 +10,7 @@ use flate2::write::GzEncoder;
 
 use super::*;
 use crate::step::tempdir;
-use crate::time::iso;
+use crate::time::{iso, parse_iso};
 use crate::{Level, Line, Log, Options, Sweep};
 
 const HOUR: i64 = 3_600_000;
@@ -243,4 +243,145 @@ fn it_ends_as_who_reads_it_does_and_any_other_failure_to_print_is_told() {
     let to = |kind: io::ErrorKind| super::run(Some(tmp.path()), &[], &JAPAN, &mut Broken(kind), &mut io::sink());
     assert_eq!(to(io::ErrorKind::BrokenPipe), Ok(()));
     assert!(to(io::ErrorKind::StorageFull).is_err());
+}
+
+/// Puts lines of these times (UTC) there, whose texts are a, b, c and so on.
+fn put_at(dir: &Path, times: &[&str]) {
+    let times: Vec<i64> = times.iter().map(|t| parse_iso(t).unwrap()).collect();
+    let texts = ('a'..='z').map(String::from);
+    let held: String = times
+        .iter()
+        .zip(texts)
+        .map(|(t, text)| line(*t, Level::Info, &text))
+        .collect();
+    put(dir, "20260901-000.jsonl", &held, *times.last().unwrap());
+}
+
+/// The texts of the lines that the command prints, where the clocks are `offset` ahead.
+fn picked(dir: &Path, offset: &dyn Fn(i64) -> i64, given: &[&str]) -> String {
+    let here = Here { offset, ..JAPAN };
+    let (out, err) = run(Some(dir), &here, given);
+    assert_eq!(err, "", "{given:?}");
+    out.lines().map(|l| l.rsplit(' ').next().unwrap()).collect()
+}
+
+fn is_no_time(dir: &Path, offset: &dyn Fn(i64) -> i64, given: &[&str]) {
+    let here = Here { offset, ..JAPAN };
+    let said = super::run(Some(dir), &args(given), &here, &mut io::sink(), &mut io::sink()).unwrap_err();
+    assert!(said.contains(given[1]) && said.contains(LOGS_ARGS), "{given:?}: {said}");
+}
+
+// America/Santiago, where the clocks go from 24:00 of 2026-09-05 to 01:00.
+#[test]
+fn a_day_begins_at_its_first_moment_where_the_clocks_have_no_midnight() {
+    let change = parse_iso("2026-09-06T04:00:00.000Z").unwrap();
+    let zone = |t: i64| if t < change { -4 * HOUR } else { -3 * HOUR };
+    let tmp = tempdir();
+    put_at(
+        tmp.path(),
+        &[
+            "2026-09-05T03:59:59.999Z",
+            "2026-09-05T04:00:00.000Z",
+            "2026-09-06T03:59:59.999Z",
+            "2026-09-06T04:00:00.000Z",
+            "2026-09-07T02:59:59.999Z",
+            "2026-09-07T03:00:00.000Z",
+        ],
+    );
+    let of = |given: &[&str]| picked(tmp.path(), &zone, given);
+    assert_eq!(of(&["--since", "2026-09-06"]), "def");
+    assert_eq!(of(&["--until", "2026-09-05"]), "abc");
+    assert_eq!(of(&["--since", "2026-09-05", "--until", "2026-09-05"]), "bc");
+    assert_eq!(of(&["--since", "2026-09-06", "--until", "2026-09-06"]), "de");
+    assert_eq!(of(&["--since", "2026-09-06 01:00"]), "def");
+    is_no_time(tmp.path(), &zone, &["--since", "2026-09-06 00:00"]);
+    is_no_time(tmp.path(), &zone, &["--until", "2026-09-06 00:59:59.999"]);
+}
+
+// America/New_York, where the clocks go from 02:00 to 03:00 on 2027-03-14, and from 02:00 back to 01:00 on 2027-11-07.
+#[test]
+fn a_time_that_the_clocks_skip_is_none_and_one_that_they_show_twice_is_taken_as_the_wider() {
+    let summer = ["2027-03-14T07:00:00.000Z", "2027-11-07T06:00:00.000Z"].map(|t| parse_iso(t).unwrap());
+    let zone = |t: i64| {
+        if (summer[0]..summer[1]).contains(&t) {
+            -4 * HOUR
+        } else {
+            -5 * HOUR
+        }
+    };
+    let tmp = tempdir();
+    put_at(
+        tmp.path(),
+        &[
+            "2027-03-14T06:59:59.999Z",
+            "2027-03-14T07:00:00.000Z",
+            "2027-11-07T05:29:59.999Z",
+            "2027-11-07T05:30:00.000Z",
+            "2027-11-07T06:29:59.999Z",
+            "2027-11-07T06:30:00.000Z",
+        ],
+    );
+    let of = |given: &[&str]| picked(tmp.path(), &zone, given);
+    for name in ["--since", "--until"] {
+        for time in ["2027-03-14 02:30", "2027-03-14 02:00", "2027-03-14T02:59:59.999"] {
+            is_no_time(tmp.path(), &zone, &[name, time]);
+        }
+    }
+    assert_eq!(of(&["--since", "2027-03-14 01:59:59.999"]), "abcdef");
+    assert_eq!(of(&["--since", "2027-03-14 03:00"]), "bcdef");
+    assert_eq!(of(&["--since", "2027-11-07 01:30"]), "def");
+    assert_eq!(of(&["--until", "2027-11-07 01:30"]), "abcde");
+    assert_eq!(of(&["--since", "2027-11-07"]), "cdef");
+    assert_eq!(of(&["--until", "2027-11-06"]), "ab");
+}
+
+#[test]
+fn files_that_cannot_be_read_are_told_of_in_one_line_and_it_fails_when_none_can_be() {
+    let tmp = tempdir();
+    for name in ["20270101-000.jsonl.gz", "20270101-001.jsonl.gz"] {
+        fs::write(tmp.path().join(name), "not compressed").unwrap();
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let said = super::run(Some(tmp.path()), &[], &JAPAN, &mut out, &mut err).unwrap_err();
+    assert!(out.is_empty() && err.is_empty());
+    let told = |said: &str| {
+        let words = ["2 ", "20270101-001", tmp.path().to_str().unwrap()];
+        said.lines().count() == 1 && words.iter().all(|w| said.contains(w))
+    };
+    assert!(told(&said), "{said}");
+
+    put(tmp.path(), "20270102-000.jsonl", &line(NOW, Level::Info, "a"), NOW);
+    let (out, err) = run(Some(tmp.path()), &JAPAN, &[]);
+    assert!(out.ends_with(" a\n") && told(&err), "{out}{err}");
+    let (out, err) = run(Some(tmp.path()), &JAPAN, &["--grep", "nothing"]);
+    assert_eq!((out.as_str(), err.lines().count()), ("", 2), "{err}");
+    // They are not looked at: what was asked for is newer.
+    let (out, err) = run(Some(tmp.path()), &JAPAN, &["--limit", "1"]);
+    assert!(out.ends_with(" a\n") && err.is_empty(), "{out}{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_this_user_may_not_open_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    if gasho_os::machine::is_root() {
+        return;
+    }
+    let tmp = tempdir();
+    let file = tmp.path().join("20270102-000.jsonl");
+    fs::write(&file, line(NOW, Level::Info, "a")).unwrap();
+    let may = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let fails = || super::run(Some(tmp.path()), &[], &JAPAN, &mut io::sink(), &mut io::sink());
+    may(&file, 0);
+    let of_the_file = fails();
+    may(&file, 0o600);
+    // What is in the folder is listed, and cannot be looked at.
+    may(tmp.path(), 0o400);
+    let of_the_folder = fails();
+    may(tmp.path(), 0o700);
+    for said in [of_the_file, of_the_folder] {
+        let said = said.unwrap_err();
+        assert!(said.contains("20270102-000") && said.contains("denied"), "{said}");
+    }
+    assert!(fails().is_ok());
 }

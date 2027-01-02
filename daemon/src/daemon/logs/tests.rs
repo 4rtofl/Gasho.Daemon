@@ -103,6 +103,18 @@ impl Trial {
         id
     }
 
+    /// Has the thread that reads read nothing more until what this gives is dropped.
+    fn hold(&self) -> mpsc::Sender<()> {
+        let (held, hold) = mpsc::channel::<()>();
+        let (begins, begun) = mpsc::channel();
+        assert!(self.d.logs.pages().unwrap().ask(Query::default(), move |_| {
+            begins.send(()).unwrap();
+            let _ = hold.recv();
+        }));
+        begun.recv_timeout(WAIT).unwrap();
+        held
+    }
+
     async fn page(&mut self) -> String {
         next_page(&mut self.sent).await
     }
@@ -349,14 +361,7 @@ async fn a_log_that_cannot_be_read_is_told_of_without_where_it_is() {
 async fn past_eight_that_wait_one_is_refused_at_once_and_gasho_daemon_goes_on_meanwhile() {
     let mut t = Trial::new();
     t.write(Level::Info, "one");
-    let (held, hold) = mpsc::channel::<()>();
-    let (begins, begun) = mpsc::channel();
-    assert!(t.d.logs.pages().unwrap().ask(Query::default(), move |_| {
-        begins.send(()).unwrap();
-        // Until `held` is dropped.
-        let _ = hold.recv();
-    }));
-    begun.recv_timeout(WAIT).unwrap();
+    let held = t.hold();
     let ids: Vec<String> = (0..9).map(|_| t.send(json!({}))).collect();
     let refused: Value = serde_json::from_str(&t.page().await).unwrap();
     assert_eq!(refused["requestId"], ids[8]);
@@ -387,4 +392,21 @@ async fn a_secret_that_was_told_after_a_line_was_written_is_not_sent() {
         assert!(texts(&t.ask(json!({ "text": part })).await).is_empty(), "{part}");
     }
     assert_eq!(texts(&t.ask(json!({ "text": "by … again" })).await).len(), 1);
+}
+
+// The Gasho server would take it for the answer to what it asks with the same number now.
+#[tokio::test]
+async fn a_page_is_not_sent_over_another_connection_than_the_one_it_was_asked_for_on() {
+    let mut t = Trial::new();
+    t.write(Level::Info, "one");
+    let held = t.hold();
+    t.send(json!({}));
+    t.d.hub.set_connected_for_tests(None);
+    t.d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    let id = t.send(json!({ "limit": 1 }));
+    drop(held);
+    // They are answered in turn.
+    let page: Value = serde_json::from_str(&t.page().await).unwrap();
+    assert_eq!(page["requestId"], id);
+    assert_eq!(texts(&page), ["one"]);
 }

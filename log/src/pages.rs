@@ -114,7 +114,7 @@ fn read(dir: &Path, redactor: &Redactor, from: &Receiver<Ask>) {
 mod tests {
     use super::*;
     use crate::step::{Dir, at, tempdir};
-    use crate::{Level, Log, Options, Sweep};
+    use crate::{Level, Line, Log, Options, Sweep};
 
     fn written() -> (Dir, Pages) {
         let tmp = tempdir();
@@ -156,5 +156,74 @@ mod tests {
             assert!(pages.ask(Query::default(), |_| panic!("a mistake in the program")));
             assert_eq!(read(&pages).unwrap(), 1);
         }
+    }
+    /// Two segments of a line each: the newer, which is read first, has what is to become a secret.
+    fn with_secrets_to_be() -> (Dir, Redactor, Pages) {
+        let tmp = tempdir();
+        for (name, text) in [
+            ("20270101-000", "older"),
+            ("20270102-000", "asked by contoso-7 and contoso-8"),
+        ] {
+            let line = Line {
+                at: "2027-01-02T00:00:00.000Z".into(),
+                level: Level::Info,
+                from: "x".into(),
+                text: text.into(),
+            };
+            std::fs::write(tmp.path().join(name.to_string() + ".jsonl"), line.to_json() + "\n").unwrap();
+        }
+        let redactor = Redactor::new();
+        let pages = Pages::new(tmp.path(), redactor.clone());
+        (tmp, redactor, pages)
+    }
+
+    /// The next times that the two are read, one of `told` is told each time, after the newer was read and before the older.
+    fn tell_while_they_are_read(pages: &Pages, redactor: &Redactor, told: &[&'static str]) {
+        let (redactor, told) = (redactor.clone(), told.to_vec());
+        assert!(pages.ask(Query::default(), move |_| {
+            for secret in told {
+                let redactor = redactor.clone();
+                at("looked", || {});
+                at("looked", move || redactor.add_secret(secret));
+            }
+        }));
+    }
+
+    fn texts(pages: &Pages, contains: Option<&str>) -> io::Result<Vec<String>> {
+        let (says, said) = channel();
+        let q = Query {
+            contains: contains.map(Into::into),
+            ..Query::default()
+        };
+        assert!(pages.ask(q, move |p| says.send(p).unwrap()));
+        let page = said.recv_timeout(Duration::from_secs(60)).unwrap();
+        page.map(|p| p.lines.into_iter().map(|l| l.text).collect())
+    }
+
+    #[test]
+    fn a_page_during_which_a_secret_is_told_is_read_again_without_it() {
+        let (_tmp, redactor, pages) = with_secrets_to_be();
+        tell_while_they_are_read(&pages, &redactor, &["contoso-7"]);
+        assert_eq!(texts(&pages, None).unwrap(), ["asked by … and contoso-8", "older"]);
+        // What was found before it was told is not found any more.
+        tell_while_they_are_read(&pages, &redactor, &["contoso-8"]);
+        assert_eq!(texts(&pages, Some("contoso-8")).unwrap(), [""; 0]);
+    }
+
+    #[test]
+    fn a_page_during_each_reading_of_which_a_secret_is_told_is_not_given() {
+        let (_tmp, redactor, pages) = with_secrets_to_be();
+        tell_while_they_are_read(&pages, &redactor, &["contoso-7", "contoso-8"]);
+        assert!(texts(&pages, None).is_err());
+        assert_eq!(texts(&pages, None).unwrap(), ["asked by … and …", "older"]);
+    }
+
+    // As gasho-daemon does when it reads its accounts again.
+    #[test]
+    fn a_secret_that_is_told_again_keeps_no_page_from_being_given() {
+        let (_tmp, redactor, pages) = with_secrets_to_be();
+        redactor.add_secret("contoso-7");
+        tell_while_they_are_read(&pages, &redactor, &["contoso-7", "contoso-7"]);
+        assert_eq!(texts(&pages, None).unwrap(), ["asked by … and contoso-8", "older"]);
     }
 }
