@@ -206,6 +206,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ${{ needs.changes.outputs.light == 'true' && 'ubuntu-latest' || 'macos-15' }}
+    timeout-minutes: 60
     env:
       PR: ${{ github.event_name == 'pull_request' }}
     steps:
@@ -228,8 +229,10 @@ jobs:
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
+      # Tests that hang fail here: a job that its own timeout ends is cancelled, and has not failed.
       - if: needs.changes.outputs.light != 'true'
         name: test
+        timeout-minutes: 40
         run: |
           cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
           cargo test --workspace --locked browser::tests:: -- --test-threads=4
