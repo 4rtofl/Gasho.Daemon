@@ -261,6 +261,9 @@ struct Thread {
     /// (tell_gassho_mode). A fork has both, as it has the conversation.
     gassho_mode: bool,
     gassho_told: bool,
+    /// Held while Codex is told of it until `gassho_told` says so, and while the thread is copied: a copy is made of a
+    /// conversation that is as `gassho_told` says.
+    gassho_telling: Arc<tokio::sync::Mutex<()>>,
     /// It is a subtask that another session gave: what it is kept to, given again as its tools are.
     subtask: Option<Subtask>,
     /// How far it goes without asking the person, as Codex last told: Access::Read until it has.
@@ -1115,7 +1118,18 @@ impl CodexSessions {
             .await
             .map_err(|e| e.logged())?;
         let mcp = self.add_mcp(tools, None, &mut params);
-        let r = match rpc.request("thread/fork", params).await {
+        // As the conversation is when it is copied: the session may be switched before the copy is a session here.
+        let telling = self.gassho_telling(source);
+        let held = telling.lock().await;
+        let (gassho_mode, gassho_told) = self
+            .lock()
+            .threads
+            .get(source)
+            .map(|t| (t.gassho_mode, t.gassho_told))
+            .unwrap_or_default();
+        let forked = rpc.request("thread/fork", params).await;
+        drop(held);
+        let r = match forked {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
             Err(e) => return Err(e.at("thread/fork")),
@@ -1140,11 +1154,10 @@ impl CodexSessions {
             .await?;
         let switched = {
             let mut inner = self.lock();
-            let (switched, gassho_mode, gassho_told) = inner
+            let switched = inner
                 .threads
                 .get(source)
-                .map(|t| (t.orchestration, t.gassho_mode, t.gassho_told))
-                .unwrap_or_default();
+                .map_or_else(Switched::default, |t| t.orchestration);
             if let Some(t) = inner.threads.get_mut(&id) {
                 t.orchestration = switched;
                 t.gassho_mode = gassho_mode;
@@ -3322,15 +3335,27 @@ impl CodexSessions {
         }
     }
 
+    /// The thread's own (Thread::gassho_telling).
+    fn gassho_telling(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let inner = self.lock();
+        inner
+            .threads
+            .get(id)
+            .map(|t| t.gassho_telling.clone())
+            .unwrap_or_default()
+    }
+
     /// Tells the thread, before a message, of the Gassho mode when it was switched since Codex was last told: what is
     /// told stays in the conversation. With the next one when Codex did not take it.
     async fn tell_gassho_mode(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let telling = self.gassho_telling(id);
+        let held = telling.lock().await;
         let on = match self.lock().thread(id, serial) {
             Some(t) if t.gassho_mode != t.gassho_told => t.gassho_mode,
             _ => return,
         };
         let rule = if on {
-            crate::gassho_mode::ON_RULE
+            crate::gassho_mode::ON_RULE_KEPT
         } else {
             crate::gassho_mode::OFF_RULE
         };
@@ -3339,6 +3364,7 @@ impl CodexSessions {
                 if let Some(t) = self.lock().thread(id, serial) {
                     t.gassho_told = on;
                 }
+                drop(held);
                 // Before the message is sent: a gasho-daemon that starts again meanwhile does not tell it twice.
                 self.save().await;
             }
@@ -4071,6 +4097,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         orchestration: Switched::default(),
         gassho_mode: false,
         gassho_told: false,
+        gassho_telling: Arc::default(),
         subtask: None,
         access: Access::Read,
         materialized: false,

@@ -12,10 +12,25 @@ mod tests;
 
 use crate::g2::simplify::note_of;
 
-/// What is told while the mode is on.
-pub const ON_RULE: &str = "返答で装飾や感情表現のために使う絵文字は 🙏 だけにし、ほかの絵文字は使わない（コード・引用・ファイル内容、および行頭の ✅・⏳・❓ や Reactions の指定など、機能の目印として使う絵文字は例外）。🙏 は、利用者に確認・判断・操作・承認・返答など、何らかの行動をお願いするときにだけ使い、1 つの返答につき最大 1 回までにする。利用者にお願いすることが無い返答には使わない。";
+/// The rule, of the replies that `$replies` says.
+macro_rules! rule {
+    ($replies:literal) => {
+        concat!(
+            $replies,
+            "、装飾や感情表現のために使う絵文字は 🙏 だけにし、ほかの絵文字は使わない（コード・引用・ファイル内容、および行頭の ✅・⏳・❓ や Reactions の指定など、機能の目印として使う絵文字は例外）。🙏 は、利用者に確認・判断・操作・承認・返答など、何らかの行動をお願いするときにだけ使い、1 つの返答につき最大 1 回までにする。利用者にお願いすることが無い返答には使わない。"
+        )
+    };
+}
 
-/// What is told once the mode is off, where ON_RULE stays in the conversation.
+/// What is told with each message while the mode is on, of the reply to that message alone: nothing is told once it is
+/// off, and what was told before stays in the conversation.
+pub const ON_RULE: &str = rule!("この発言への返答では");
+
+/// What Codex's app-server is told once as the mode is turned on: it holds until OFF_RULE.
+pub const ON_RULE_KEPT: &str =
+    rule!("利用者が合掌モードをオンにしました。オフにしたと伝えるまで、ここからのすべての返答では");
+
+/// What is told once the mode is off, where ON_RULE_KEPT holds in the conversation.
 pub const OFF_RULE: &str =
     "利用者が合掌モードをオフにしました。ここからの返答では、🙏 絵文字に関する合掌モードの規則を解除してください。";
 

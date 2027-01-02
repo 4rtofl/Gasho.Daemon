@@ -3609,5 +3609,8 @@ async fn the_gassho_mode_asked_for_on_the_screen_reaches_codex_when_it_is_switch
     assert_eq!(r["ok"], true, "{r}");
     let told = f.server.called("thread/inject_items");
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0]["items"][0]["content"][0]["text"], crate::gassho_mode::ON_RULE);
+    assert_eq!(
+        told[0]["items"][0]["content"][0]["text"],
+        crate::gassho_mode::ON_RULE_KEPT
+    );
 }

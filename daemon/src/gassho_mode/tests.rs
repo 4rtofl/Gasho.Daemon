@@ -29,7 +29,10 @@ fn the_rule_leaves_one_emoji_for_what_is_asked_of_the_person_and_the_marks_that_
         "✅・⏳・❓",
         "Reactions",
     ] {
-        assert!(ON_RULE.contains(said), "{said}");
+        assert!(ON_RULE.contains(said) && ON_RULE_KEPT.contains(said), "{said}");
     }
+    // Told with each message, of its reply alone; told once, until it is told to be off.
+    assert!(ON_RULE.starts_with("この発言への返答では、"));
+    assert!(!ON_RULE_KEPT.contains("この発言") && ON_RULE_KEPT.contains("ここからのすべての返答では、"));
     assert!(OFF_RULE.contains("オフ") && OFF_RULE.contains("解除"));
 }
