@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use super::proc::{End, Heard, Proc, collect, keep};
 use super::{Failed, Halt, Job, first_line, is_id, not_answered};
-use crate::plugin_runs::{RunSpec, STOP};
+use crate::agent_runs::{RunSpec, STOP};
 
 const MISSING: &str = "Antigravity (agy) が見つかりません（gasho-daemon の GASHO_AGY_BIN）。";
 const NO_LOGIN: &str = "このマシンの Antigravity にログインしてから、もう一度覗いてください（agy login）。";

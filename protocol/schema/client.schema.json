@@ -6435,13 +6435,6 @@
               },
               "type": "array"
             },
-            "pluginEvents": {
-              "description": "The events of plugins' daemon parts that the Gasho server keeps (retain), the last of each topic.",
-              "items": {
-                "$ref": "#/definitions/PluginEvent"
-              },
-              "type": "array"
-            },
             "plugins": {
               "description": "The installed plugins (absent from a Gasho server without plugins).",
               "items": {
@@ -7152,23 +7145,6 @@
           "required": [
             "type",
             "catalog"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "event": {
-              "$ref": "#/definitions/PluginEvent"
-            },
-            "type": {
-              "const": "plugin.event",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "event"
           ],
           "type": "object"
         },
@@ -9789,29 +9765,6 @@
       ],
       "type": "object"
     },
-    "PluginEvent": {
-      "additionalProperties": false,
-      "description": "What a plugin's daemon part told the plugin's web parts about one working server (ctx.emit, useEvent; plugin API 1.5): the last data of a topic.",
-      "properties": {
-        "data": {},
-        "machine": {
-          "type": "string"
-        },
-        "plugin": {
-          "type": "string"
-        },
-        "topic": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "plugin",
-        "machine",
-        "topic",
-        "data"
-      ],
-      "type": "object"
-    },
     "PluginEventValue": {
       "anyOf": [
         {
@@ -10373,7 +10326,7 @@
             ],
             "type": "object"
           },
-          "description": "Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: daemon.js, with the web part.",
+          "description": "Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: no component runs there.",
           "type": "object"
         },
         "dev": {
@@ -10393,7 +10346,7 @@
         },
         "hub": {
           "additionalProperties": false,
-          "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what runs there is its component.",
+          "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, those of the daemon part. `wasm`: always true, as what runs there is its component.",
           "properties": {
             "error": {
               "type": "string"
@@ -10424,22 +10377,6 @@
         "values": {
           "additionalProperties": {},
           "description": "The values of its settings that the Gasho server keeps (scope \"server\"), defaults included.",
-          "type": "object"
-        },
-        "web": {
-          "additionalProperties": false,
-          "description": "Where its web part is served (for that version).",
-          "properties": {
-            "css": {
-              "type": "string"
-            },
-            "js": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "js"
-          ],
           "type": "object"
         }
       },

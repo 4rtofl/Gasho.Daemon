@@ -32,7 +32,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju �
 | ファイル | 中身 |
 |---|---|
 | `schema/protocol.ts` | 4rtofl/Gasho.Legacy の `packages/protocol/src/index.ts`（91a86d8）の写しに、整数のフィールドの印 `Int`（`@asType integer`）を付けたもの。Gasho の protocol にはまだ `Int` が無いので、ここで付けています。どこを `Int` にしたかと根拠は `schema/int-fields.md` |
-| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、直接つないだ画面のために持った記録の引き継ぎと登録の `HandoverRequest`・`DirectRegisterRequest`・`DirectRegisterResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
+| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、直接つないだ画面のために持った記録の引き継ぎと登録の `HandoverRequest`・`DirectRegisterRequest`・`DirectRegisterResponse`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`、gasho-hub と gasho-plugin-host のあいだの `HubToPluginHost`・`PluginHostToHub`） |
 | `schema/protocol.schema.json` | `protocol.ts` の、`roots.ts` からたどれる型の JSON Schema（ts-json-schema-generator 2.4.0） |
 | `src/generated.rs` | `protocol.schema.json` から `protogen` で作った Rust の型。手で直さない |
 | `schema/client-roots.ts` | `gasho-client-protocol` に型を作るもの（`HubToClient`・`ClientToHub`） |
@@ -44,7 +44,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju �
 
 Gasho.Hub#1 で決めた、受ける側の 3 つの決まりを、どちらの crate も守ります（`tests/rules.rs`、`../protocol-client/tests/client.rs`）。
 
-1. 知らない `type`（`ToHost`・`FromHost` では `t`）と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない。ただし、知っている値のほかに任意の文字列も取る型（`SessionModel` の `"opus" | (string & {})`）は、`String` の newtype にして、知らない値もそのまま持つ（4rtofl/Gasho.Epic#1159）
+1. 知らない `type` と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない。ただし、知っている値のほかに任意の文字列も取る型（`SessionModel` の `"opus" | (string & {})`）は、`String` の newtype にして、知らない値もそのまま持つ（4rtofl/Gasho.Epic#1159）
 2. 省けるフィールドの「無い」（`None`）と「空」（`Some(vec![])`）を分けて読み書きする。`unknown` の省けるフィールド（プラグインの呼び出しの引数や答え）では、`null` を「無い」ではなく値（`Some(Value::Null)`）として読む
 3. 整数は、有限の小数なら四捨五入して読み（`2.5` は `3`）、整数で書き出す。外部の値（`claude agents --json` の pid など）は `Int::from_json` で読み、数でなければ捨てる
 

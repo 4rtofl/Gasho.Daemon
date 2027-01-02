@@ -106,9 +106,6 @@ fn versions_are_read_from_what_the_tools_print_and_compared() {
     assert_eq!(version_of("2.1.323 (Claude Code)"), Some([2, 1, 323]));
     assert_eq!(version_of("git version 2.43"), Some([2, 43, 0]));
     assert_eq!(version_of("no version"), None);
-    assert!(at_least(&[0, 45, 1], &[0, 45]));
-    assert!(!at_least(&[0, 44, 9], &[0, 45]));
-    assert!(at_least(&[25, 0, 0], &[24]));
 }
 
 #[test]
@@ -168,7 +165,7 @@ fn the_systemd_unit_quotes_its_command_and_escapes_percent_and_the_launchd_agent
 fn the_checks_are_listed_with_their_marks_the_names_lined_up_and_a_summary() {
     let text = format_checks(
         &[
-            check(Level::Ok, "Node.js", "24.22.2", None),
+            check(Level::Ok, "git", "2.43.0", None),
             check(
                 Level::Warn,
                 "GitHub CLI",
@@ -181,7 +178,7 @@ fn the_checks_are_listed_with_their_marks_the_names_lined_up_and_a_summary() {
     );
     let lines: Vec<&str> = text.split('\n').collect();
     assert_eq!(lines[0], "gasho-daemon 0.9.0 のセットアップの確認");
-    assert_eq!(lines[2], "✓ Node.js     24.22.2");
+    assert_eq!(lines[2], "✓ git         2.43.0");
     assert_eq!(lines[3], "! GitHub CLI  ログインしていません");
     assert_eq!(lines[4], "    → gh auth login");
     assert_eq!(lines[5], "✗ 登録        ありません");

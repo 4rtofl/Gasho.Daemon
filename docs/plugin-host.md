@@ -16,7 +16,7 @@ gasho-plugin-host check <hub.wasm>           # hub part を 1 回動かす（CI�
 gasho-plugin-host --version                  # Gasho.Daemon の版
 ```
 
-- gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います（gasho-daemon と `node daemon.js` と同じ形）。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
+- gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
 - Windows では、標準入力で受け取り、標準出力に送ります（起動する側の Go が、ほかのハンドルを子に渡せないため）。メッセージの形は同じです。標準入力が閉じたら終わります。ログは、ほかの OS と同じく stderr に書きます。標準入力か標準出力が端末のときは、何もせずに理由を stderr に書いて終わります。Windows 版は、gasho-daemon のリリースに `gasho-plugin-host-windows-x64.tar.gz`（中は `gasho-plugin-host.exe` だけ）として入ります
 - fd 3 が開いていないか、Unix の stream の socket でないとき（ファイルや pipe）は、何も書かずに、理由（`fd 3 is not open`・`fd 3 is not a Unix socket`）を stderr に書いて終わります
 - 起動するとすぐ `hello`（`version` と `api`、いまは `2.3`）を送ります

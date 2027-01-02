@@ -21,6 +21,7 @@ mod accounts;
 mod acp_relay;
 mod acp_rpc;
 mod agent_commands;
+mod agent_runs;
 mod agy_hooks;
 mod agy_usage;
 mod antigravity;
@@ -74,8 +75,6 @@ mod monitor;
 mod orchestration;
 mod permissions;
 mod plan_usage;
-mod plugin_host;
-mod plugin_runs;
 mod plugins;
 mod release;
 mod repos;
@@ -680,7 +679,6 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
         .unwrap_or_else(|| home_dir().join(".claude"));
     let settings_file = claude_dir.join("settings.json");
     let service_file = setup::service_file(&home_dir());
-    let node = self_update::node_of();
     let host = native_host();
     let hook_port = config::hook_port()?;
     let hook_socket = hooks::hook_socket_of(&state_dir(), hook_port);
@@ -700,7 +698,6 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
         settings_file: &settings_file,
         service_file: service_file.as_deref(),
         command,
-        node: &node,
         terminal_host: &host,
         hooks_program,
     };

@@ -237,11 +237,7 @@ fn tree_message(request_id: String, r: Result<Drawn, String>) -> DaemonToHub {
 impl Daemon {
     /// A session for the components, from its id.
     async fn component_session(&self, id: Option<&str>) -> Option<Session> {
-        let s = self.plugin_session(id?).await?;
-        Some(wasm_plugins::session_of(
-            &self.cfg.machine_id,
-            &serde_json::to_value(s).unwrap_or_default(),
-        ))
+        self.plugin_session(id?).await
     }
 
     /// The views' messages of the Gasho server (plugin.view.*), and the answers of plugin.shared.set.

@@ -49,16 +49,6 @@ pub fn version_of(text: &str) -> Option<[u64; 3]> {
     Some([n(1)?, n(2)?, n(3)?])
 }
 
-pub fn at_least(found: &[u64], min: &[u64]) -> bool {
-    for (i, &b) in min.iter().enumerate() {
-        let a = found.get(i).copied().unwrap_or(0);
-        if a != b {
-            return a > b;
-        }
-    }
-    true
-}
-
 /// Runs a command to see what is installed: None when it is not installed; its output (stdout and stderr, trimmed)
 /// when it ran, also when it failed (gh auth status fails when logged out), "error" when that is empty.
 async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
@@ -149,8 +139,6 @@ pub struct DoctorInput<'a> {
     pub service_file: Option<&'a Path>,
     /// How to type gasho-daemon here, for the hints (see install.rs).
     pub command: &'a str,
-    /// The Node.js the plugins' daemon parts run on (and the service runs the TypeScript gasho-daemon with).
-    pub node: &'a str,
     /// The terminal host beside this program.
     pub terminal_host: &'a Path,
     /// The program `hooks install` would write into the hooks now (lasting_program).
@@ -161,23 +149,6 @@ pub struct DoctorInput<'a> {
 pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     let daemon = o.command;
     let mut checks = Vec::new();
-    // Node.js runs only the plugins' daemon parts: without it, the rest works.
-    let node_hint = || {
-        Some("プラグインの daemon の部分を動かすのに使います（無いと、その部分だけが動きません）。Node.js 24 以上を入れてください".to_string())
-    };
-    match probe(o.node, &["--version"]).await.filter(|v| v != "error") {
-        Some(v) => {
-            let version = v.trim_start_matches('v').to_string();
-            let found = version_of(&version).map_or(vec![0], |n| n.to_vec());
-            checks.push(if at_least(&found, &[24]) {
-                check(Level::Ok, "Node.js", version, None)
-            } else {
-                check(Level::Warn, "Node.js", version, node_hint())
-            });
-        }
-        None => checks.push(check(Level::Warn, "Node.js", "見つかりません", node_hint())),
-    }
-
     let file = crate::config::credentials_path();
     match crate::config::load_credentials(&file) {
         Err(_) => checks.push(check(
@@ -629,7 +600,7 @@ pub struct ServiceInput<'a> {
     pub argv: &'a [String],
     /// The folder it runs in.
     pub cwd: &'a str,
-    /// PATH for the daemon: Node.js, Claude Code, gh and git must be found in it.
+    /// PATH for the daemon: Claude Code, gh and git must be found in it.
     pub path: &'a str,
     pub home: &'a str,
 }
@@ -645,8 +616,8 @@ fn added_by_npm(dir: &str) -> bool {
         || d.ends_with("/node-gyp-bin")
 }
 
-/// The PATH the service gets: Node.js's folder first (when there is one: Node.js is not needed but by the plugins),
-/// then this shell's PATH (where claude and gh are found).
+/// The PATH the service gets: Node.js's folder first (when there is one: only the TypeScript gasho-daemon,
+/// when `current` goes back to it, runs on Node.js), then this shell's PATH (where claude and gh are found).
 pub fn service_path(node: &str, env_path: Option<&str>) -> String {
     let node_dir = Path::new(node)
         .parent()

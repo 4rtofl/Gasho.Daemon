@@ -12098,13 +12098,6 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///            "$ref": "#/definitions/MachineHookEvent"
 ///          }
 ///        },
-///        "pluginEvents": {
-///          "description": "The events of plugins' daemon parts that the Gasho server keeps (retain), the last of each topic.",
-///          "type": "array",
-///          "items": {
-///            "$ref": "#/definitions/PluginEvent"
-///          }
-///        },
 ///        "plugins": {
 ///          "description": "The installed plugins (absent from a Gasho server without plugins).",
 ///          "type": "array",
@@ -12815,23 +12808,6 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "event",
-///        "type"
-///      ],
-///      "properties": {
-///        "event": {
-///          "$ref": "#/definitions/PluginEvent"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "plugin.event"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "requestId",
 ///        "type"
 ///      ],
@@ -13268,13 +13244,6 @@ pub enum HubToClient {
         ///The Gasho server's records of what it was asked to do (the events named Gasho:…) of the last 48 hours, or the latest ones when fewer, oldest first; `events` holds only the latest of them among the hooks (absent from an older Gasho server). Only the latest 20 to a screen that asked for them (/ws/client?operations=latest) of a Gasho server that tells `sentAt`.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         operations: ::std::option::Option<::std::vec::Vec<MachineHookEvent>>,
-        ///The events of plugins' daemon parts that the Gasho server keeps (retain), the last of each topic.
-        #[serde(
-            rename = "pluginEvents",
-            default,
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        plugin_events: ::std::option::Option<::std::vec::Vec<PluginEvent>>,
         ///The installed plugins (absent from a Gasho server without plugins).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         plugins: ::std::option::Option<::std::vec::Vec<PluginInfo>>,
@@ -13461,8 +13430,6 @@ pub enum HubToClient {
     },
     #[serde(rename = "plugin.catalog")]
     PluginCatalog { catalog: PluginCatalog },
-    #[serde(rename = "plugin.event")]
-    PluginEvent { event: PluginEvent },
     #[serde(rename = "plugin.view.tree")]
     PluginViewTree {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -19634,48 +19601,6 @@ impl ::std::convert::From<&PluginEmpty2> for PluginEmpty2 {
         value.clone()
     }
 }
-///What a plugin's daemon part told the plugin's web parts about one working server (ctx.emit, useEvent; plugin API 1.5): the last data of a topic.
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "What a plugin's daemon part told the plugin's web parts about one working server (ctx.emit, useEvent; plugin API 1.5): the last data of a topic.",
-///  "type": "object",
-///  "required": [
-///    "data",
-///    "machine",
-///    "plugin",
-///    "topic"
-///  ],
-///  "properties": {
-///    "data": {},
-///    "machine": {
-///      "type": "string"
-///    },
-///    "plugin": {
-///      "type": "string"
-///    },
-///    "topic": {
-///      "type": "string"
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PluginEvent {
-    pub data: ::serde_json::Value,
-    pub machine: ::std::string::String,
-    pub plugin: ::std::string::String,
-    pub topic: ::std::string::String,
-}
-impl ::std::convert::From<&PluginEvent> for PluginEvent {
-    fn from(value: &PluginEvent) -> Self {
-        value.clone()
-    }
-}
 ///What the event carries (WIT parts.event-value; `texts` and `task`: parts-2.event-value only).
 ///
 /// <details><summary>JSON schema</summary>
@@ -20791,7 +20716,7 @@ impl ::std::convert::From<&PluginImage2> for PluginImage2 {
 ///      }
 ///    },
 ///    "daemon": {
-///      "description": "Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: daemon.js, with the web part.",
+///      "description": "Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: no component runs there.",
 ///      "type": "object",
 ///      "additionalProperties": {
 ///        "type": "object",
@@ -20828,7 +20753,7 @@ impl ::std::convert::From<&PluginImage2> for PluginImage2 {
 ///      "type": "string"
 ///    },
 ///    "hub": {
-///      "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what runs there is its component.",
+///      "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, those of the daemon part. `wasm`: always true, as what runs there is its component.",
 ///      "type": "object",
 ///      "required": [
 ///        "state"
@@ -20861,22 +20786,6 @@ impl ::std::convert::From<&PluginImage2> for PluginImage2 {
 ///      "description": "The values of its settings that the Gasho server keeps (scope \"server\"), defaults included.",
 ///      "type": "object",
 ///      "additionalProperties": {}
-///    },
-///    "web": {
-///      "description": "Where its web part is served (for that version).",
-///      "type": "object",
-///      "required": [
-///        "js"
-///      ],
-///      "properties": {
-///        "css": {
-///          "type": "string"
-///        },
-///        "js": {
-///          "type": "string"
-///        }
-///      },
-///      "additionalProperties": false
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -20888,7 +20797,7 @@ pub struct PluginInfo {
     ///Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub components: ::std::option::Option<::std::vec::Vec<PluginComponent>>,
-    ///Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: daemon.js, with the web part.
+    ///Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its component (plugin API 2), whose views the screen draws from their trees; absent: no component runs there.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub daemon: ::std::option::Option<::std::collections::HashMap<::std::string::String, PluginInfoDaemonValue>>,
     ///Linked from a folder being developed (hub:plugin add --link).
@@ -20908,8 +20817,6 @@ pub struct PluginInfo {
     pub shared: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     ///The values of its settings that the Gasho server keeps (scope "server"), defaults included.
     pub values: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub web: ::std::option::Option<PluginInfoWeb>,
 }
 impl ::std::convert::From<&PluginInfo> for PluginInfo {
     fn from(value: &PluginInfo) -> Self {
@@ -20954,13 +20861,13 @@ impl ::std::convert::From<&PluginInfoDaemonValue> for PluginInfoDaemonValue {
         value.clone()
     }
 }
-///Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what runs there is its component.
+///Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, those of the daemon part. `wasm`: always true, as what runs there is its component.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what runs there is its component.",
+///  "description": "Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it (plugin.view.* without `machine`); without it, those of the daemon part. `wasm`: always true, as what runs there is its component.",
 ///  "type": "object",
 ///  "required": [
 ///    "state"
@@ -20990,40 +20897,6 @@ pub struct PluginInfoHub {
 }
 impl ::std::convert::From<&PluginInfoHub> for PluginInfoHub {
     fn from(value: &PluginInfoHub) -> Self {
-        value.clone()
-    }
-}
-///Where its web part is served (for that version).
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "Where its web part is served (for that version).",
-///  "type": "object",
-///  "required": [
-///    "js"
-///  ],
-///  "properties": {
-///    "css": {
-///      "type": "string"
-///    },
-///    "js": {
-///      "type": "string"
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PluginInfoWeb {
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub css: ::std::option::Option<::std::string::String>,
-    pub js: ::std::string::String,
-}
-impl ::std::convert::From<&PluginInfoWeb> for PluginInfoWeb {
-    fn from(value: &PluginInfoWeb) -> Self {
         value.clone()
     }
 }

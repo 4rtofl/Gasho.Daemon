@@ -15,7 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 /// A snapshot as gasho-hub sends it to a screen that asks for the latest operations only, with every field it adds
-/// itself: written by gasho-hub (4rtofl/Gasho.Hub at 7124688) in a test of its relay.
+/// itself: written by gasho-hub (4rtofl/Gasho.Hub at 7124688) in a test of its relay, here without what told of web.js
+/// and of the events of daemon.js (4rtofl/Gasho.Daemon#489).
 fn snapshot() -> Value {
     serde_json::from_str(include_str!("snapshot.json")).unwrap()
 }
@@ -71,6 +72,20 @@ fn a_snapshot_of_gasho_hub_is_read_and_written_as_it_came() {
             machine.can_set_account_cvp
         ),
         (Some(true), Some(true), Some(true))
+    );
+}
+
+// A gasho-hub before 4rtofl/Gasho.Hub#408 still tells where web.js is, and passes on the events of daemon.js.
+#[test]
+fn what_an_older_gasho_hub_tells_of_web_js_and_of_the_events_of_daemon_js_is_left_out() {
+    let event = json!({"plugin": "rewind", "machine": "machine-1", "topic": "changed", "data": null});
+    let mut old = snapshot();
+    old["plugins"][0]["web"] = json!({"js": "/plugins/rewind/2054fbe6c4bfc216/web.js"});
+    old["pluginEvents"] = json!([event]);
+    assert_eq!(hub_to_client(old), hub_to_client(snapshot()));
+    assert_eq!(
+        hub_to_client(json!({"type": "plugin.event", "event": event})),
+        HubToClient::Unrecognized
     );
 }
 

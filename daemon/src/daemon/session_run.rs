@@ -2,16 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What a plugin's daemon part runs with ctx.session.run (plugin API 1.31, 4rtofl/Gasho.Daemon#311; plugin_runs.rs): the
-// agent of a session, with the account the session runs with and its connection (accounts.rs), as a session of it
-// starts, so that it uses that account and sends the conversation nowhere else. The copies of a session (ask_copy.rs)
-// run so too.
-use gasho_protocol::{AgentKind, SessionRunWire};
+// How the agent of a session is run beside it, for the copies of a session that are asked (ask_copy.rs; agent_runs.rs):
+// with the account the session runs with and its connection (accounts.rs), as a session of it starts, so that it uses
+// that account and sends the conversation nowhere else.
+use gasho_protocol::AgentKind;
 
 use super::Daemon;
 use crate::accounts::Agent;
+use crate::agent_runs::RunSpec;
 use crate::managed::own_clean_env;
-use crate::plugin_runs::RunSpec;
 use crate::wasm_plugins::NO_SESSION;
 
 const NOT_THIS_AGENT: &str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。";
@@ -53,25 +52,8 @@ impl Daemon {
         Ok((agent, account))
     }
 
-    /// SessionWire.run of the session.
-    pub(crate) fn plugin_run_wire(&self, session_id: &str) -> Option<SessionRunWire> {
-        Some(match self.session_runnable(session_id) {
-            Ok(_) => SessionRunWire { ok: true, reason: None },
-            Err(reason) => SessionRunWire {
-                ok: false,
-                reason: Some(reason),
-            },
-        })
-    }
-
-    /// How to run the agent of the session `session_id` for a daemon part: its program, with gasho-daemon's own
-    /// environment cleaned (as its sessions start) and the session's account's, its folder made ready.
-    pub(crate) fn plugin_run(&self, session_id: &str) -> Result<RunSpec, String> {
-        let (agent, account) = self.session_runnable(session_id)?;
-        Ok(self.run_spec(agent, &account))
-    }
-
-    /// How to run `agent` with the account `account` (see plugin_run).
+    /// How to run `agent` with the account `account`: its program, with gasho-daemon's own environment cleaned (as its
+    /// sessions start) and the account's, its folder made ready.
     pub(super) fn run_spec(&self, agent: Agent, account: &str) -> RunSpec {
         let program = match agent {
             Agent::Claude => &self.cfg.claude_bin,
@@ -79,7 +61,7 @@ impl Daemon {
             Agent::Antigravity => &self.cfg.agy_bin,
         };
         let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-        // Not a terminal: no colors in what the daemon part reads.
+        // Not a terminal: no colors in what it writes.
         env.push(("NO_COLOR".into(), "1".into()));
         env.extend(self.accounts.prepare(agent, account));
         RunSpec {

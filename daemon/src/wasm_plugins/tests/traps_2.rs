@@ -11,7 +11,7 @@ const TRAPPED: &str =
 
 /// Waits until the plugin `id` failed, and gives why.
 async fn failed(h: &H, id: &str) -> Option<String> {
-    crate::plugin_host::testing::until(|| h.state(id).0 == DaemonPluginStatusState::Failed).await;
+    crate::wasm_plugins::testing::until(|| h.state(id).0 == DaemonPluginStatusState::Failed).await;
     h.state(id).1
 }
 
@@ -19,7 +19,8 @@ async fn failed(h: &H, id: &str) -> Option<String> {
 /// failed a moment before its line is logged (`fail`).
 async fn logged(id: &str, said: &str) {
     let start = format!("plugin {id}: {said}: error while executing at wasm backtrace:\n");
-    crate::plugin_host::testing::until(|| crate::util::LOGGED.lock().unwrap().iter().any(|l| l.contains(&start))).await;
+    crate::wasm_plugins::testing::until(|| crate::util::LOGGED.lock().unwrap().iter().any(|l| l.contains(&start)))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -79,7 +80,7 @@ async fn a_long_error_of_init_is_cut_on_stdout_where_it_was_before_and_is_not_ke
     let most = "x".repeat(2000);
     assert_eq!(failed(&h, "says-much").await, Some(most.clone()));
     let line = "plugin says-much: its component does not run: ";
-    crate::plugin_host::testing::until(|| !crate::util::kept_with(line).is_empty()).await;
+    crate::wasm_plugins::testing::until(|| !crate::util::kept_with(line).is_empty()).await;
     assert_eq!(crate::util::shown_with(line)[0], format!("{line}{most}"));
     assert_eq!(crate::util::kept_with(line)[0], format!("{line}…"));
 }

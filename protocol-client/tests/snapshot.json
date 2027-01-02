@@ -486,14 +486,6 @@
       "summary": "整理 (by b)"
     }
   ],
-  "pluginEvents": [
-    {
-      "plugin": "rewind",
-      "machine": "machine-1",
-      "topic": "changed",
-      "data": null
-    }
-  ],
   "plugins": [
     {
       "id": "rewind",
@@ -575,9 +567,6 @@
         ]
       },
       "hash": "2054fbe6c4bfc216",
-      "web": {
-        "js": "/plugins/rewind/2054fbe6c4bfc216/web.js"
-      },
       "components": [
         {
           "part": "daemon",

@@ -2,16 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The agents' processes of the copies: each runs as plugin_runs.rs runs an agent for a daemon part (the session's
-// account's environment and nothing of gasho-daemon's own, a process group of its own, stopped as a whole).
+// The agents' processes of the copies: each runs as agent_runs.rs runs an agent (the session's account's environment
+// and nothing of gasho-daemon's own, a process group of its own, stopped as a whole).
 use std::path::Path;
 use std::sync::Arc;
 
-use gasho_protocol::{ToHost, ToHostStream};
 use tokio::sync::mpsc;
 
 use super::{Failed, Halt};
-use crate::plugin_runs::{RunAsk, RunSpec, Runs, not_found};
+use crate::agent_runs::{RunAsk, RunSpec, Runs, Stream, Told, not_found};
 
 /// The one run of a Proc's Runs.
 const ID: i64 = 1;
@@ -21,7 +20,7 @@ pub(super) const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// Why a process did not start, or its exit code (none when a signal ended it).
 #[derive(Clone, Debug)]
 pub(super) enum End {
-    Code(Option<i64>),
+    Code(Option<i32>),
     NotFound,
     NotStarted(String),
 }
@@ -35,7 +34,7 @@ pub(super) enum Heard {
 /// A running agent. Its output comes from `next`, and its end last.
 pub(super) struct Proc {
     runs: Arc<Runs>,
-    heard: mpsc::UnboundedReceiver<ToHost>,
+    heard: mpsc::UnboundedReceiver<Told>,
     not_found: String,
 }
 
@@ -86,15 +85,15 @@ impl Proc {
     pub(super) async fn next(&mut self) -> Heard {
         loop {
             match self.heard.recv().await {
-                Some(ToHost::RunOutput { data, stream, .. }) => {
+                Some(Told::Output { id: ID, stream, data }) => {
                     return match stream {
-                        ToHostStream::Stdout => Heard::Stdout(data),
-                        _ => Heard::Stderr(data),
+                        Stream::Stdout => Heard::Stdout(data),
+                        Stream::Stderr => Heard::Stderr(data),
                     };
                 }
-                Some(ToHost::RunExit { code, error, .. }) => {
+                Some(Told::Exit { id: ID, code, error }) => {
                     return Heard::End(match error {
-                        None => End::Code(code.map(|c| c.0)),
+                        None => End::Code(code),
                         Some(e) if e == self.not_found => End::NotFound,
                         Some(e) => End::NotStarted(e),
                     });
@@ -109,7 +108,7 @@ impl Proc {
 /// What a process said before it ended.
 #[derive(Debug, Default)]
 pub(super) struct Ended {
-    pub code: Option<i64>,
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
