@@ -217,7 +217,24 @@ function otherStability(): string[] {
   ];
 }
 
-const stability = ["## 安定性（判定は付けない。数が少ないほど良い）", "", `| 項目 | ${names.join(" | ")} |`, `|---|${names.map(() => "---|").join("")}`, ...conformanceRows(), ...otherStability()].join("\n");
+/** How many of the group ran at once while each implementation's steps did. */
+function besideRows(): string[] {
+  const stages = [
+    ["突き合わせ", "conformance"],
+    ["障害の注入", "faults"],
+    ["fuzz", "fuzz"],
+    ["長く動かす", "soak"],
+  ] as const;
+  return stages.map(([label, stage]) => {
+    const cells = names.map((n) => {
+      const xs = states.filter((s) => (s.step === `${stage}-${n}` || new RegExp(`^${stage}-${n}-\\d+$`).test(s.step)) && s.parallel).map((s) => s.parallel!.mean);
+      return xs.length ? `${median(xs).toFixed(1)}${xs.length > 1 ? `（${Math.min(...xs).toFixed(1)}–${Math.max(...xs).toFixed(1)}）` : ""}` : "—";
+    });
+    return `| 条件：${label}で同時に動いていた数（平均） | ${cells.join(" | ")} |`;
+  });
+}
+
+const stability = ["## 安定性（判定は付けない。数が少ないほど良い）", "", `| 項目 | ${names.join(" | ")} |`, `|---|${names.map(() => "---|").join("")}`, ...conformanceRows(), ...otherStability(), ...besideRows()].join("\n");
 
 // ---- build ----
 

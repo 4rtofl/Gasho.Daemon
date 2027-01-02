@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { launch } from "./items.ts";
-import { type Impl, parseImpl, sleep, tmp, withDaemon, type Daemon } from "./lib/daemon.ts";
+import { freePort, type Impl, parseImpl, sleep, tmp, withDaemon, type Daemon } from "./lib/daemon.ts";
 import { conversation, projectDir } from "./lib/fixtures.ts";
 import { Hub } from "./lib/hub.ts";
 
@@ -133,6 +133,8 @@ const FAULTS: Record<string, (impl: Impl) => Promise<Seen>> = {
     const hub = await Hub.create();
     const dir = tmp("gbd-");
     const name = path.basename(dir);
+    // The container shares the host's network: a port of its own, so that two of these can run at once.
+    const port = await freePort();
     // Never synchronous: the fake Gasho server is this process.
     const docker = (...args: string[]) =>
       new Promise<{ status: number; stdout: string; stderr: string }>((resolve) =>
@@ -140,7 +142,7 @@ const FAULTS: Record<string, (impl: Impl) => Promise<Seen>> = {
       );
     const inside = (script: string) => docker("exec", name, "sh", "-c", script);
     try {
-      const env = { HOME: "/tmp/home", GASHO_DAEMON_CONFIG: "/state/daemon.json", GASHO_DAEMON_HOME: "/tmp/layout", GASHO_HOOK_PORT: "7799", GASHO_CLAUDE_BIN: "/bin/false", GASHO_CODEX_BIN: "/bin/false", GASHO_GH_BIN: "/bin/false", GASHO_DAEMON_RELEASES: "http://127.0.0.1:9/releases" };
+      const env = { HOME: "/tmp/home", GASHO_DAEMON_CONFIG: "/state/daemon.json", GASHO_DAEMON_HOME: "/tmp/layout", GASHO_HOOK_PORT: String(port), GASHO_CLAUDE_BIN: "/bin/false", GASHO_CODEX_BIN: "/bin/false", GASHO_GH_BIN: "/bin/false", GASHO_DAEMON_RELEASES: "http://127.0.0.1:9/releases" };
       const run = await docker(...["run", "-d", "--name", name, "--network", "host", "--pull", "never", "--memory", "1g", "--tmpfs", "/state:size=2m,mode=1777", "-v", `${impl.bin}:/impl:ro`, ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image, "sleep", "600"]);
       if (run.status !== 0) throw new Error(`docker run: ${run.stderr}`);
       const reg = await inside(`/impl/gasho-daemon register --server ${hub.url} --code ABCD-EFGH --name full`);
@@ -153,7 +155,7 @@ const FAULTS: Record<string, (impl: Impl) => Promise<Seen>> = {
       });
       const running = async () => (await inside("grep -q '^gasho-daemon' /proc/[0-9]*/comm 2>/dev/null")).status === 0;
       await inside("dd if=/dev/zero of=/state/fill bs=1k 2>/dev/null; true");
-      const hook = async () => (await inside(`echo '${JSON.stringify({ hook_event_name: "Stop", session_id: "s1" })}' | timeout 15 /impl/gasho-daemon hooks relay http://127.0.0.1:7799/hooks`)).status === 0;
+      const hook = async () => (await inside(`echo '${JSON.stringify({ hook_event_name: "Stop", session_id: "s1" })}' | timeout 15 /impl/gasho-daemon hooks relay http://127.0.0.1:${port}/hooks`)).status === 0;
       const list = async () => (await inside("timeout 15 /impl/gasho-daemon session list")).status === 0;
       hub.send({ type: "machine.name", name: "full" });
       await sleep(3000);

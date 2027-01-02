@@ -44,6 +44,7 @@ const { values } = parseArgs({
     "conf-reps": { type: "string" },
     "conf-only": { type: "string" },
     "conf-jobs": { type: "string", default: "4" },
+    "conf-parallel": { type: "string", default: "2" },
     "fuzz-secs": { type: "string" },
     "soak-hours": { type: "string" },
   },
@@ -60,6 +61,11 @@ const soakHours = n(values["soak-hours"], 0.02, 8);
 const waitMax = n(values["wait-max"], 0, 1800);
 const runConfig = q ? ["--count", "50", "--warm", "5", "--terminalMb", "8", "--settleSecs", "2", "--loadSecs", "5", "--afterSecs", "5", "--idleSecs", "10", "--launches", "2"] : [];
 const maxOther = Number(values["max-other"]);
+const confParallel = Number(values["conf-parallel"]);
+/** No further step of a group is started beside the others with less memory than this free. */
+const MEMORY_FREE_MB = 3000;
+/** Each of the steps that run at once (fuzz, faults, soak) has the same limits. */
+const APART = { memoryMax: "4G", properties: ["CPUQuota=150%"] };
 
 const only = values.only.flatMap((s) => s.split(","));
 const names = values.impls.split(",");
@@ -104,6 +110,8 @@ export interface State {
   /** CPU cores busy beside the step's own cgroup while it ran (a step with a cgroup of its own). */
   otherCoresDuring?: number;
   log?: string;
+  /** The steps of the group that may run at once, and how many did (with itself) on average over its time. */
+  parallel?: { width: number; mean: number };
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -182,7 +190,14 @@ function record(id: string, state: Omit<State, "step">): void {
   writeJson(stateFile(id), { step: id, ...state });
 }
 
-async function step(s: Step, waited?: { waitedSecs: number; other: number }): Promise<void> {
+/** What is done or asked of a step that runs beside others (pool()). */
+interface Beside {
+  width: number;
+  /** The average number of steps running at once over this one's time. */
+  mean: () => number;
+}
+
+async function step(s: Step, waited?: { waitedSecs: number; other: number }, beside?: Beside): Promise<void> {
   if (stopping) return;
   const old = readJson<State>(stateFile(s.id));
   if (old?.done && !(values["retry-failed"] && old.failed)) {
@@ -198,7 +213,7 @@ async function step(s: Step, waited?: { waitedSecs: number; other: number }): Pr
   const { waitedSecs, other } = waited ?? (await quiet());
   const log = path.join(results, "logs", `${s.id}.log`);
   fs.writeFileSync(log, `$ ${s.argv.join(" ")}\n`);
-  const state: Omit<State, "step"> = { start: new Date().toISOString(), done: false, waitedSecs, loadavgStart: os.loadavg(), otherCoresBefore: other, log };
+  const state: Omit<State, "step"> = { start: new Date().toISOString(), done: false, waitedSecs, loadavgStart: os.loadavg(), otherCoresBefore: beside ? undefined : other, log };
   record(s.id, state);
   console.log(`${s.id}: start (load ${os.loadavg()[0]!.toFixed(2)}, other ${other.toFixed(1)} cores)`);
   const [began, busy] = [performance.now(), machineBusyMs()];
@@ -207,7 +222,7 @@ async function step(s: Step, waited?: { waitedSecs: number; other: number }): Pr
   if (s.scope) {
     const r = await run(s.argv, { cwd: s.cwd, env: s.env, log, timeoutSecs: s.timeoutSecs, memoryMax: s.scope.memoryMax, properties: s.scope.properties });
     [status, timedOut] = [r.status, r.timedOut];
-    if (Number.isFinite(r.cpuSeconds)) state.otherCoresDuring = Math.max(0, (machineBusyMs() - busy - r.cpuSeconds * 1000) / (performance.now() - began));
+    if (!beside && Number.isFinite(r.cpuSeconds)) state.otherCoresDuring = Math.max(0, (machineBusyMs() - busy - r.cpuSeconds * 1000) / (performance.now() - began));
   } else ({ status, timedOut } = await unscoped(s, log));
   if (stopping) return;
   state.end = new Date().toISOString();
@@ -215,13 +230,66 @@ async function step(s: Step, waited?: { waitedSecs: number; other: number }): Pr
   state.exit = status;
   state.done = true;
   state.loadavgEnd = os.loadavg();
-  state.otherCoresAfter = await busyCores();
+  if (beside) state.parallel = { width: beside.width, mean: beside.mean() };
+  else state.otherCoresAfter = await busyCores();
   if (timedOut) state.failed = `over the time limit of ${s.timeoutSecs} s`;
   else if (!(s.ok ?? [0]).includes(status)) state.failed = `exit ${status}`;
   else if (s.output && !fs.existsSync(s.output)) state.failed = `left no ${s.output}`;
   else state.failed = s.incomplete?.();
   record(s.id, state);
   console.log(`${s.id}: ${state.failed ? `FAILED (${state.failed}), see ${log}` : `ended with ${status}`} in ${(state.seconds / 60).toFixed(1)} min`);
+}
+
+const memoryFreeMb = () => Number(/MemAvailable:\s+(\d+)/.exec(fs.readFileSync("/proc/meminfo", "utf8"))?.[1]) / 1024;
+
+/**
+ * Runs the steps in their order, at most `width` at once, each made for the slot (0…width-1) it gets. The machine is
+ * waited for once, before the first. While less than 3 GB of memory is free, no step is started beside a running one
+ * (alone, it is waited for at most --wait-max and then started).
+ */
+async function pool(width: number, list: { id: string; make: (slot: number) => Step }[]): Promise<void> {
+  const todo = list.filter(({ id }) => {
+    const old = readJson<State>(stateFile(id));
+    const skip = old?.done && !(values["retry-failed"] && old.failed);
+    if (skip) console.log(`${id}: done before, skipped${old!.failed ? ` (failed: ${old!.failed})` : ""}`);
+    return !skip;
+  });
+  if (!todo.length) return;
+  const waited = await quiet();
+  // The integral of the number of running steps over time, for each step's average.
+  let area = 0;
+  let last = performance.now();
+  const active = new Map<number, Promise<void>>();
+  const tick = () => {
+    const now = performance.now();
+    area += active.size * (now - last);
+    last = now;
+  };
+  for (const { make } of todo) {
+    const began = Date.now();
+    for (;;) {
+      if (stopping) break;
+      const short = memoryFreeMb() < MEMORY_FREE_MB;
+      if (active.size < width && (!short || (!active.size && Date.now() - began > waitMax * 1000))) break;
+      if (short) console.log(`  waiting for memory (${memoryFreeMb().toFixed(0)} MB free, ${active.size} running)`);
+      await Promise.race([...active.values(), sleep(short ? 30_000 : 3_600_000)]);
+    }
+    if (stopping) break;
+    let slot = 0;
+    while (active.has(slot)) slot++;
+    tick();
+    const [startArea, startAt] = [area, last];
+    const mean = () => {
+      tick();
+      return (area - startArea) / (last - startAt);
+    };
+    const running = step(make(slot), waited, { width, mean }).finally(() => {
+      tick();
+      active.delete(slot);
+    });
+    active.set(slot, running);
+  }
+  await Promise.all(active.values());
 }
 
 /** Records a step that cannot be run. */
@@ -350,88 +418,114 @@ if (wanted("build")) {
 
 if (wanted("conformance")) {
   const list = available("conformance");
-  const dir = path.join(WORKTREES, "exp-bench-conformance");
-  if (list.length) {
+  // A worktree for each that runs at once: the runner keeps the logs of the failed scenarios in its own tree.
+  const dirs = Array.from({ length: confParallel }, (_, i) => path.join(WORKTREES, `exp-bench-conformance${i ? `-${i + 1}` : ""}`));
+  for (const [i, dir] of list.length ? dirs.entries() : []) {
     try {
       worktree(repo, dir, values.conformance);
     } catch (e) {
-      missing("conformance-setup", e instanceof Error ? e.message : String(e));
+      missing(`conformance-setup-${i + 1}`, e instanceof Error ? e.message : String(e));
+      continue;
     }
-    await step({ id: "conformance-setup", argv: [path.join(path.dirname(node), "npm"), "ci", "--no-audit", "--no-fund"], cwd: dir, env: env(), output: path.join(dir, "node_modules/ws"), timeoutSecs: 900, scope: {} });
+    await step({ id: `conformance-setup-${i + 1}`, argv: [path.join(path.dirname(node), "npm"), "ci", "--no-audit", "--no-fund"], cwd: dir, env: env(), output: path.join(dir, "node_modules/ws"), timeoutSecs: 900, scope: {} });
   }
+  const rounds = [];
   for (let rep = 1; rep <= confReps; rep++) {
-    for (const name of list) {
+    // Each round starts with the next one, so that the same two do not always run side by side.
+    const from = (rep - 1) % Math.max(1, list.length);
+    for (const name of [...list.slice(from), ...list.slice(0, from)]) {
       const out = path.join(results, "conformance", `${name}-${rep}.json`);
-      await step({
-        id: `conformance-${name}-${rep}`,
-        argv: [node, "conformance/run.ts", "check", "--jobs", values["conf-jobs"], ...(values["conf-only"] ? ["--only", values["conf-only"]] : q ? ["--only", "cli,hooks"] : []), "--out", out],
-        cwd: dir,
-        env: env({ CONFORMANCE_BIN_DIR: dirOf(name), CONFORMANCE_MOCK_BIN: mock() }),
-        output: out,
-        incomplete: left<{ results: unknown[] }>(out, (v) => (v.results.length ? undefined : "no scenario ran")),
-        timeoutSecs: 3 * 3600,
-        scope: {},
-        ok: [0, 1],
+      const id = `conformance-${name}-${rep}`;
+      rounds.push({
+        id,
+        make: (slot: number): Step => ({
+          id,
+          argv: [node, "conformance/run.ts", "check", "--jobs", values["conf-jobs"], ...(values["conf-only"] ? ["--only", values["conf-only"]] : q ? ["--only", "cli,hooks"] : []), "--out", out],
+          cwd: dirs[slot]!,
+          env: cleanEnv(path.join(home, `conf-${slot}`), { CONFORMANCE_BIN_DIR: dirOf(name), CONFORMANCE_MOCK_BIN: mock() }),
+          output: out,
+          incomplete: left<{ results: unknown[] }>(out, (v) => (v.results.length ? undefined : "no scenario ran")),
+          timeoutSecs: 3 * 3600,
+          scope: {},
+          ok: [0, 1],
+        }),
       });
     }
   }
+  await pool(confParallel, rounds);
 }
 
 if (wanted("faults")) {
-  for (const name of available("faults")) {
-    const out = path.join(results, "faults", `${name}.json`);
-    await step({
-      id: `faults-${name}`,
-      argv: [node, path.join(bench, "faults.ts"), "--impl", `${name}=${dirOf(name)}`, "--out", out],
-      cwd: repo,
-      env: measuring(),
-      output: out,
-      incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === 7 ? undefined : `${Object.keys(v.results).length} of 7 faults`)),
-      timeoutSecs: 1800,
-      scope: {},
-      ok: [0, 1],
-    });
-  }
+  const list = available("faults");
+  await pool(
+    list.length,
+    list.map((name) => {
+      const out = path.join(results, "faults", `${name}.json`);
+      const id = `faults-${name}`;
+      return {
+        id,
+        make: (slot: number): Step => ({
+          id,
+          argv: [node, path.join(bench, "faults.ts"), "--impl", `${name}=${dirOf(name)}`, "--out", out],
+          cwd: repo,
+          env: cleanEnv(path.join(home, `faults-${slot}`), { BENCH_MOCK_BIN: mock() }),
+          output: out,
+          incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === 7 ? undefined : `${Object.keys(v.results).length} of 7 faults`)),
+          timeoutSecs: 1800,
+          scope: APART,
+          ok: [0, 1],
+        }),
+      };
+    }),
+  );
 }
 
 if (wanted("fuzz")) {
-  for (const name of available("fuzz")) {
-    const out = path.join(results, "fuzz", `${name}.json`);
-    await step({
-      id: `fuzz-${name}`,
-      argv: [node, path.join(bench, "fuzz/fuzz.ts"), "--impl", `${name}=${dirOf(name)}`, "--seconds", String(Math.ceil(fuzzSecs / FUZZ_TARGETS)), "--seed", "1", "--out", out],
-      cwd: repo,
-      env: measuring(),
-      output: out,
-      incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === FUZZ_TARGETS ? undefined : `${Object.keys(v.results).length} of ${FUZZ_TARGETS} targets`)),
-      timeoutSecs: fuzzSecs + 1800,
-      scope: {},
-      ok: [0, 1],
-    });
-  }
+  const list = available("fuzz");
+  await pool(
+    list.length,
+    list.map((name) => {
+      const out = path.join(results, "fuzz", `${name}.json`);
+      const id = `fuzz-${name}`;
+      return {
+        id,
+        make: (slot: number): Step => ({
+          id,
+          argv: [node, path.join(bench, "fuzz/fuzz.ts"), "--impl", `${name}=${dirOf(name)}`, "--seconds", String(Math.ceil(fuzzSecs / FUZZ_TARGETS)), "--seed", "1", "--out", out],
+          cwd: repo,
+          env: cleanEnv(path.join(home, `fuzz-${slot}`), { BENCH_MOCK_BIN: mock() }),
+          output: out,
+          incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === FUZZ_TARGETS ? undefined : `${Object.keys(v.results).length} of ${FUZZ_TARGETS} targets`)),
+          timeoutSecs: fuzzSecs + 1800,
+          scope: APART,
+          ok: [0, 1],
+        }),
+      };
+    }),
+  );
 }
 
 if (wanted("soak")) {
   const list = available("soak");
-  const todo = list.filter((name) => !readJson<State>(stateFile(`soak-${name}`))?.done || values["retry-failed"]);
-  const waited = todo.length ? await quiet() : undefined;
   // All at once, each in a cgroup that keeps it from the others.
-  await Promise.all(
+  await pool(
+    list.length,
     list.map((name) => {
       const out = path.join(results, "soak", `${name}.json`);
-      return step(
-        {
-          id: `soak-${name}`,
+      const id = `soak-${name}`;
+      return {
+        id,
+        make: (slot: number): Step => ({
+          id,
           argv: [node, path.join(bench, "soak.ts"), "--impl", `${name}=${dirOf(name)}`, "--hours", String(soakHours), "--interval", q ? "10" : "60", "--out", out],
           cwd: repo,
-          env: measuring(),
+          env: cleanEnv(path.join(home, `soak-${slot}`), { BENCH_MOCK_BIN: mock() }),
           output: out,
           incomplete: left<{ done: boolean; failed?: string }>(out, (v) => (v.failed ? v.failed.split("\n")[0] : v.done ? undefined : "did not get to its end")),
           timeoutSecs: Math.ceil(soakHours * 3600) + 1800,
-          scope: { memoryMax: "4G", properties: ["CPUQuota=150%"] },
-        },
-        waited,
-      );
+          scope: APART,
+        }),
+      };
     }),
   );
 }

@@ -133,9 +133,9 @@ sh bench/all.sh --zig <commit> --blood <commit> [--rust b67e8f3f] [--results <di
 | `sizes` | バイナリの大きさ | 1 回 |
 | `run` | `run.ts` を項目ごとに（5 つを交互に） | 5 回 |
 | `build` | `build.ts`（`wasm-shim` と 5 つを交互に） | 5 回 |
-| `conformance` | 突き合わせの全場面（`--jobs 4`）。`exp-bench-conformance` の worktree（`origin/exp/rewrite-base`）で `npm ci` して流す | 実装ごとに 20 回 |
-| `faults` | `faults.ts` | 1 回 |
-| `fuzz` | `fuzz.ts`、seed 1、4 対象に時間を割る | 実装ごとに 1 時間 |
+| `conformance` | 突き合わせの全場面（`--jobs 4`）を、`--conf-parallel`（2）ずつ同時に。1 周ごとに始める実装をずらす。枠ごとの worktree（`exp-bench-conformance`・`-2`、`origin/exp/rewrite-base`）で `npm ci` して流す | 実装ごとに 20 回 |
+| `faults` | `faults.ts` を 5 つ同時に | 1 回 |
+| `fuzz` | `fuzz.ts` を 5 つ同時に。seed 1、4 対象に時間を割る | 実装ごとに 1 時間 |
 | `soak` | `soak.ts` を 5 つ同時に。それぞれ systemd の user scope（`MemoryMax=4G`・`CPUQuota=150%`）で分ける。速さは見ない | 8 時間 |
 | `report` | `report.ts` で `<results>/report.md` | — |
 
@@ -143,6 +143,8 @@ sh bench/all.sh --zig <commit> --blood <commit> [--rust b67e8f3f] [--results <di
 - 1 つが失敗しても先へ進みます。失敗（と、実装のバイナリが無いこと）は state と表に残し、値として 0 や空は出しません
 - 手順の前に、ほかのプロセスが使う CPU が `--max-other`（1.0 コア）以下になるのを、最長 `--wait-max` 秒（1800）待ちます。超えたら流して、記録します
 - 空きが 40 GB を切ると止まります
+- 速さ・メモリー・ビルド時間に響く `prepare`・`run`・`build` は 1 つずつ順に流します。`faults`・`fuzz`・`soak` は 5 つ同時で、それぞれ systemd の user scope（`MemoryMax=4G`・`CPUQuota=150%`）に入れます。`conformance` は同時に `--conf-parallel` 個で、上限は 8 GB ずつです。段どうしは重ねません
+- 並列の段では、空きメモリーが 3 GB を切っているあいだ新しい手順を始めません。同時に動いていた数（手順の時間の平均）を state に残し、表の「条件」の行に出します
 - `--bin <名前>=<フォルダー>` は、作らずにそのバイナリを使います。`--impls` で実装を選びます
 - `--quick` は、全部が通ることを確かめるための小さい量です。**値は比べられません**
 - ほかの量：`--items`・`--runs`・`--build-runs`・`--build-only`・`--build-profiles`・`--build-edits`・`--conf-reps`・`--conf-only`・`--conf-jobs`・`--fuzz-secs`・`--soak-hours`
