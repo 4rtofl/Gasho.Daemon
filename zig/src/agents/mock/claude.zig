@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const termios = @import("../../base/termios.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const json = @import("../../base/json.zig");
@@ -1340,22 +1341,20 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
     ending_process.store(true, .seq_cst);
 }
 
-extern "c" fn cfmakeraw(t: *std.c.termios) void;
-
 const Raw = struct {
-    was: ?std.c.termios,
+    was: ?termios.Termios,
 
     fn on() Raw {
-        var was: std.c.termios = undefined;
-        if (std.c.tcgetattr(0, &was) != 0) return .{ .was = null };
+        var was: termios.Termios = undefined;
+        if (termios.tcgetattr(0, &was) != 0) return .{ .was = null };
         var t = was;
-        cfmakeraw(&t);
-        _ = std.c.tcsetattr(0, .NOW, &t);
+        termios.cfmakeraw(&t);
+        _ = termios.tcsetattr(0, termios.now, &t);
         return .{ .was = was };
     }
 
     fn restore(r: Raw) void {
-        if (r.was) |t| _ = std.c.tcsetattr(0, .NOW, &t);
+        if (r.was) |t| _ = termios.tcsetattr(0, termios.now, &t);
     }
 };
 

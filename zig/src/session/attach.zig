@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
+const termios = @import("../base/termios.zig");
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
 const Value = json.Value;
@@ -75,23 +76,21 @@ fn windowSize() struct { u16, u16 } {
 
 /// The terminal's settings in raw mode, and how to put them back.
 const Raw = struct {
-    was: std.c.termios,
+    was: termios.Termios,
 
     fn enable() ?Raw {
-        var was: std.c.termios = undefined;
-        if (std.c.tcgetattr(0, &was) != 0) return null;
+        var was: termios.Termios = undefined;
+        if (termios.tcgetattr(0, &was) != 0) return null;
         var t = was;
-        cfmakeraw(&t);
-        if (std.c.tcsetattr(0, .NOW, &t) != 0) return null;
+        termios.cfmakeraw(&t);
+        if (termios.tcsetattr(0, termios.now, &t) != 0) return null;
         return .{ .was = was };
     }
 
     fn restore(r: Raw) void {
-        _ = std.c.tcsetattr(0, .NOW, &r.was);
+        _ = termios.tcsetattr(0, termios.now, &r.was);
     }
 };
-
-extern "c" fn cfmakeraw(t: *std.c.termios) void;
 
 /// The text of `bytes`, with what of `rest` came before: an incomplete character at the end waits in `rest` for the
 /// rest of it.

@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const termios = @import("../base/termios.zig");
 
 pub const Spawned = struct { master: std.c.fd_t, pid: std.c.pid_t };
 
@@ -22,11 +23,9 @@ pub const Program = struct {
     rows: u16,
 };
 
-extern "c" fn openpty(master: *c_int, slave: *c_int, name: ?[*]u8, termp: ?*std.c.termios, winp: ?*std.c.winsize) c_int;
+extern "c" fn openpty(master: *c_int, slave: *c_int, name: ?[*]u8, termp: ?*termios.Termios, winp: ?*std.c.winsize) c_int;
 extern "c" fn fork() std.c.pid_t;
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
-extern "c" fn cfsetispeed(t: *std.c.termios, speed: std.c.speed_t) c_int;
-extern "c" fn cfsetospeed(t: *std.c.termios, speed: std.c.speed_t) c_int;
 extern "c" fn sigprocmask(how: c_int, set: *const std.c.sigset_t, old: ?*std.c.sigset_t) c_int;
 extern "c" fn signal(sig: c_int, handler: ?*const fn (c_int) callconv(.c) void) ?*const fn (c_int) callconv(.c) void;
 
@@ -38,8 +37,8 @@ fn winsize(cols: u16, rows: u16) std.c.winsize {
 }
 
 /// node-pty's terminal settings (pty.cc), UTF-8 input included.
-fn settings() std.c.termios {
-    var t: std.c.termios = std.mem.zeroes(std.c.termios);
+fn settings() termios.Termios {
+    var t: termios.Termios = std.mem.zeroes(termios.Termios);
     t.iflag.ICRNL = true;
     t.iflag.IXON = true;
     t.iflag.IXANY = true;
@@ -85,8 +84,8 @@ fn settings() std.c.termios {
         set(cc, .DSUSP, 25);
         set(cc, .STATUS, 20);
     }
-    _ = cfsetispeed(&t, .B38400);
-    _ = cfsetospeed(&t, .B38400);
+    _ = termios.cfsetispeed(&t, .B38400);
+    _ = termios.cfsetospeed(&t, .B38400);
     return t;
 }
 

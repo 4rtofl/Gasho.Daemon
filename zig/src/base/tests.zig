@@ -15,4 +15,5 @@ comptime {
     _ = @import("why.zig");
     _ = @import("clone.zig");
     _ = @import("shlex.zig");
+    _ = @import("termios.zig");
 }
