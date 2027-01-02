@@ -672,6 +672,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "author": {
+              "type": "string"
+            },
             "conclusion": {
               "$ref": "#/definitions/AutomationChecksConclusion"
             },

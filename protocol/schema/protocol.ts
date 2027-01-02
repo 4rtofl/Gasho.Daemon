@@ -1700,8 +1700,11 @@ export type ScheduledMessageState = "waiting" | "failed";
 export type AutomationTrigger =
   /** A review submitted on a pull request. `state`: of this verdict only. */
   | { type: "review"; repo: string; author?: string; state?: AutomationReviewState; body?: string }
-  /** The checks of a pull request's head commit have all ended. `conclusion`: ending so only. */
-  | { type: "checks"; repo: string; conclusion?: AutomationChecksConclusion }
+  /**
+   * The checks of a pull request's head commit have all ended. `conclusion`: ending so only. `author`: on the pull
+   * requests opened by this login only (absent from an older gasho-daemon).
+   */
+  | { type: "checks"; repo: string; conclusion?: AutomationChecksConclusion; author?: string }
   /** A comment on an issue or a pull request (its conversation, not a review's). `on`: on these only. */
   | { type: "comment"; repo: string; on?: AutomationCommentOn; author?: string; body?: string }
   /**

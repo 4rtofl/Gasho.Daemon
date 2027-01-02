@@ -1998,6 +1998,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationSkip {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "author": {
+///          "type": "string"
+///        },
 ///        "conclusion": {
 ///          "$ref": "#/definitions/AutomationChecksConclusion"
 ///        },
@@ -2125,6 +2128,8 @@ pub enum AutomationTrigger {
     },
     #[serde(rename = "checks")]
     Checks {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        author: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         conclusion: ::std::option::Option<AutomationChecksConclusion>,
         repo: ::std::string::String,

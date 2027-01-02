@@ -26,6 +26,8 @@ use crate::util::{is_inside, json_error};
 
 /// Sessions started a day (from the working server's midnight), by all the automations together.
 pub const DAILY_LIMIT: usize = 20;
+/// Of those, the sessions one automation may start a day.
+pub const PER_AUTOMATION_DAILY_LIMIT: usize = 10;
 /// The runs kept, the latest.
 pub const RUNS_KEPT: usize = 500;
 /// How far back from the last read a read of GitHub looks again: its search may list a change a little late.
@@ -77,6 +79,10 @@ pub struct Event {
     pub pr: bool,
     /// A pull request from a fork: its branch is not one of the repository's.
     pub fork: bool,
+    /// How `author` stands to the repository (GitHub's authorAssociation).
+    pub relation: Option<String>,
+    /// How the one who wrote `title` stands to the repository.
+    pub title_relation: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,7 +176,9 @@ pub fn matches(t: &AutomationTrigger, e: &Event) -> bool {
                 && body(b)
                 && state.is_none_or(|s| e.state.as_deref() == Some(review_state_word(s)))
         }
-        AutomationTrigger::Checks { repo: r, conclusion } => {
+        AutomationTrigger::Checks {
+            repo: r, conclusion, ..
+        } => {
             e.kind == Kind::Checks
                 && repo(r)
                 && conclusion.is_none_or(|c| e.state.as_deref() == Some(conclusion_word(c)))
