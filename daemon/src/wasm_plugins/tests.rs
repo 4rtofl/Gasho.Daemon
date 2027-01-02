@@ -1182,8 +1182,9 @@ async fn the_same_component_is_got_and_compiled_once() {
     );
 }
 
-/// The lines with `what` in the files of the log, where one is to come.
+/// The lines with `what` in the files of the log, once there is one.
 async fn kept_soon(what: &str) -> Vec<String> {
+    crate::plugin_host::testing::until(|| !crate::util::kept_with(what).is_empty()).await;
     crate::util::kept_with(what)
 }
 
