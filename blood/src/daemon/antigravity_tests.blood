@@ -342,8 +342,10 @@ test "a launch puts Gasho's hook into agy's hooks file once, unless it was taken
         let r = ag_launch(mut f)
         assert r.contains("\"ok\":true")
         assert r.contains("Antigravity の hook を")
-        let hooks = gasho.fsx.read_text(file) ?? "".clone()
-        assert hooks.contains("\"gasho\"") && hooks.contains("\"mine\"")
+        let hooks = gasho.daemon.sessions.lt_value(gasho.fsx.read_text(file) ?? "".clone())
+        let entry = gasho.agy.hook_entry(gasho.terminals.lasting_program())
+        assert match hooks.get("gasho") { .Some(h) => h.same(entry), .None => false }
+        assert match hooks.get("mine") { .Some(m) => m.same(gasho.daemon.sessions.lt_value("{\"PreToolUse\":[]}")), .None => false }
         let r = ag_launch(mut f)
         assert !r.contains("\"warning\"")
         let _ = try gasho.agy.uninstall(file)
@@ -351,7 +353,7 @@ test "a launch puts Gasho's hook into agy's hooks file once, unless it was taken
         let r = ag_launch(mut f)
         assert r.contains("\"ok\":true")
         assert r.contains("hook を外している")
-        assert !(gasho.fsx.read_text(file) ?? "".clone()).contains("\"gasho\"")
+        assert gasho.daemon.sessions.lt_value(gasho.fsx.read_text(file) ?? "".clone()).get("gasho").is_none()
         ag_close(move f)
     }
 }
