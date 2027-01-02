@@ -273,6 +273,9 @@ test "a session that cannot be opened with the orchestration tools goes on witho
             left == 0
         })
         assert s.until({ x => x.info(id).resume_error.is_some() })
+        // An earlier failure set that already: the third start may still be under way, and a wake then joins it and
+        // takes its failure. Rust's test runs the sessions and itself on one thread, where that start has ended by now.
+        assert s.until({ x => x.s.inner.with_mutex { mut i => match i.index_of(id) { .Some(k) => i.sessions[k].opening == 0, .None => false } } })
         assert s.fk.count("session/prompt") == 3
         s.s.wake(id)
         assert s.until({ x => x.fk.count("session/prompt") == 4 })

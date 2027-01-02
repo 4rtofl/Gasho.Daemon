@@ -10,6 +10,8 @@ pub fn main() needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std
         // Without the program's own name.
         let args = std.os.args()
         code = gasho.cli.dispatch(args)
+        // What is still given its time to end goes with the process (codex-acp).
+        gasho.c.C.end_drain()
     }
     if code != 0 { std.sys.Process.exit(code) }
 }

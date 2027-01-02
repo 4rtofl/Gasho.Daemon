@@ -195,6 +195,8 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     std.sys.Clock.sleep(std.time.millis(200))
     // As the Rust version (std::process::exit): the connection's thread may be waiting for a server that does not
     // answer, and is not waited for. What follows releases the rest and is never reached.
+    // exit leaves main before its drain.
+    gasho.c.C.end_drain()
     std.sys.Process.exit(code)
     link.close()
     gasho.daemon.close_listeners(mut l, move hooks, move control)

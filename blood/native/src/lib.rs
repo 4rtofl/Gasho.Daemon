@@ -10,6 +10,7 @@
 pub use gasho_wasm_shim as _shim;
 
 mod pty;
+mod reap;
 mod setup;
 mod shim;
 mod term;
