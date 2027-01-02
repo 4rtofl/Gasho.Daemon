@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gasho_os::fs::OpenPrivate;
 use gasho_os::ipc::{LocalListener, LocalStream, blocking};
 use gasho_protocol::{HookEvent, Int};
 use http_body_util::{BodyExt, Full, Limited};
@@ -276,18 +277,80 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
     obj.insert("hooks".into(), Value::Object(hooks));
     let mut backup = String::new();
     if let Some(o) = &original {
-        backup = format!("{}.gasho-backup-{}", settings_file.display(), crate::util::now_ms());
-        std::fs::write(&backup, o).map_err(|e| format!("{backup}: {e}"))?;
+        backup = keep_backup(settings_file, o, crate::util::now_ms()).map_err(|e| format!("backup of {shown}: {e}"))?;
     }
     write_whole(settings_file, &format!("{}\n", crate::js::stringify_pretty(&settings)))
         .map_err(|e| format!("{shown}: {e}"))?;
+    tidy_backups(settings_file, &backup);
     Ok(backup)
 }
 
 /// Writes `text` beside `settings_file` as its backup of the time `at` (milliseconds), for this user alone; of the
 /// next time when there is one of that name already. Returns its path.
-fn keep_backup(_settings_file: &Path, _text: &str, _at: i64) -> std::io::Result<String> {
-    todo!()
+fn keep_backup(settings_file: &Path, text: &str, mut at: i64) -> std::io::Result<String> {
+    loop {
+        let backup = format!("{}.gasho-backup-{at}", settings_file.display());
+        match create_private(Path::new(&backup), text) {
+            Ok(()) => return Ok(backup),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => at += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Leaves the two newest backups of `settings_file`, for this user alone (an older version made them as anybody may
+/// read them), and removes the others. `made`, the one just written ("" when none was), is one of the two whatever the
+/// times of the others say. What cannot be done is logged: the settings are written by now.
+fn tidy_backups(settings_file: &Path, made: &str) {
+    let Some(name) = settings_file.file_name() else {
+        return;
+    };
+    let prefix = format!("{}.gasho-backup-", name.to_string_lossy());
+    let dir = match settings_file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let made = Path::new(made).file_name();
+    let mut backups: Vec<(bool, u64, PathBuf)> = files
+        .filter_map(|f| {
+            let f = f.ok()?;
+            // Files only: a link of that name is none of ours, and would be followed.
+            if !f.file_type().ok()?.is_file() {
+                return None;
+            }
+            let file_name = f.file_name();
+            let at = file_name.to_str()?.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((Some(file_name.as_os_str()) == made, at, f.path()))
+        })
+        .collect();
+    backups.sort();
+    backups.reverse();
+    for (i, (_, _, backup)) in backups.iter().enumerate() {
+        let done = if i < 2 {
+            gasho_os::fs::make_private(backup)
+        } else {
+            std::fs::remove_file(backup)
+        };
+        if let Err(e) = done {
+            log!("could not tidy the backup {}: {e}", backup.display());
+        }
+    }
+}
+
+/// Makes `file` with `text` in it, for this user alone (0600) from the start; fails when something is there already, a
+/// link too.
+pub(crate) fn create_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .private()
+        .open(file)?;
+    f.write_all(text.as_bytes()).inspect_err(|_| {
+        let _ = std::fs::remove_file(file);
+    })
 }
 
 /// Replaces the HTTP hooks an older "hooks install" wrote into a Claude Code settings file for the hook server on `port`
@@ -332,7 +395,7 @@ pub fn replace_http_hooks(settings_file: &Path, program: &Path, port: u16, log: 
 
 /// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
 /// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
-/// the mode it had.
+/// the mode it had; one that was not there is for this user alone.
 pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     // A link to a file not there yet is written through too.
     let real = gasho_os::fs::real_path(file).unwrap_or_else(|_| match std::fs::read_link(file) {
@@ -346,7 +409,9 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = real.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&tmp, text)?;
+    // What a process of the same id left, with whatever mode it has.
+    let _ = std::fs::remove_file(&tmp);
+    create_private(&tmp, text)?;
     if let Ok(m) = std::fs::metadata(&real) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
     }
@@ -1571,7 +1636,11 @@ mod tests {
         put(&file, "{}", 0o644);
         // Their order as numbers is not that as texts.
         for at in [9, 100, 1000] {
-            put(&dir.path().join(format!("settings.json.gasho-backup-{at}")), "old", 0o644);
+            put(
+                &dir.path().join(format!("settings.json.gasho-backup-{at}")),
+                "old",
+                0o644,
+            );
         }
         // No backups of these settings.
         let others = [
@@ -1600,7 +1669,11 @@ mod tests {
         let file = dir.path().join("settings.json");
         put(&file, "{}", 0o600);
         for at in ["99999999999998", "99999999999999"] {
-            put(&dir.path().join(format!("settings.json.gasho-backup-{at}")), "old", 0o600);
+            put(
+                &dir.path().join(format!("settings.json.gasho-backup-{at}")),
+                "old",
+                0o600,
+            );
         }
         let backup = install(&file);
         let backup = Path::new(&backup).file_name().unwrap().to_str().unwrap();

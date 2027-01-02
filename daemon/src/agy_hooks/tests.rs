@@ -260,7 +260,6 @@ fn install_adds_gashos_entry_keeping_the_others_and_uninstall_takes_it_alone_awa
     assert_eq!(uninstall(&dir.path().join("none.json")).unwrap(), Changed::Kept);
 }
 
-#[cfg(unix)]
 #[test]
 fn the_backup_of_the_hooks_file_is_for_the_user_alone() {
     use std::os::unix::fs::PermissionsExt;

@@ -132,6 +132,7 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 - `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない
 - 前の形の HTTP の hook（`"type": "http"`）は `127.0.0.1` の番号に送るので、質問のほかは届かない。gasho-daemon は、起動して socket を開いたあと、`~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）に自分の番号の HTTP の hook があれば、`hooks install` と同じ形に置き換え、置き換える前の写し（`settings.json.gasho-backup-<時刻>`）のパスをログに出す（`hooks.rs` の `replace_http_hooks`、4rtofl/Gasho.Epic#1555）。無ければ何も書かない。読めない・書けないときも起動は続け、わけをログに出す。`hooks install --settings` で入れた別のファイルは置き換えないので、`hooks install --settings <ファイル>` をやり直す
+- 写し（`settings.json.gasho-backup-<時刻>`）は、利用者だけが読める（0600）。作るたびに新しい 2 つを残して、古いものは消し、残るものも 0600 にそろえる。settings.json は今のモードのままで、無ければ 0600 で作る
 - `question-hook`・`prompt-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す。`prompt-hook` は、発言と一緒に伝える文（「回答を簡略化」）だけを渡し、5 秒待っても答えが無ければ何も渡さない
 - socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
 - `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す

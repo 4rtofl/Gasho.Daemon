@@ -406,14 +406,20 @@ fn change(file: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Re
         },
         None => Map::new(),
     };
+    let backup_file = PathBuf::from(format!("{shown}.bak"));
     if !edit(&mut hooks) {
+        // One an older version left as anybody may read it. Not there, most often.
+        if std::fs::symlink_metadata(&backup_file).is_ok_and(|m| m.is_file()) {
+            let _ = gasho_os::fs::make_private(&backup_file);
+        }
         return Ok(Changed::Kept);
     }
     let backup = match &original {
         Some(o) => {
-            let backup = PathBuf::from(format!("{shown}.bak"));
-            std::fs::write(&backup, o).map_err(|e| format!("{}: {e}", backup.display()))?;
-            Some(backup)
+            // Made anew each time: one there keeps its mode when written over.
+            let _ = std::fs::remove_file(&backup_file);
+            crate::hooks::create_private(&backup_file, o).map_err(|e| format!("{}: {e}", backup_file.display()))?;
+            Some(backup_file)
         }
         None => None,
     };
