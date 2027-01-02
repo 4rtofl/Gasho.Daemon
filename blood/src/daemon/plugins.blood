@@ -381,7 +381,7 @@ priv fn on_code(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     let tmp = "$dir/daemon.mjs.${std.sys.Process.pid()}.tmp"
     let written = try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text(tmp, text)?
+        gasho.fsx.write_plain(tmp, text)?
         std.sys.Fs.rename(tmp, file)?
     }
     match written {

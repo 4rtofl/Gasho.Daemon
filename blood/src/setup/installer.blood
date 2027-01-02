@@ -334,7 +334,7 @@ pub fn write_service_file(file: str, text: str) -> Wrote needs { std.sys.Fs, gas
         .Err(e) => { fail io_bad(dir, e) }
     }
     if old is .Some(old_text) {
-        match try { std.sys.write_text("$file.bak", old_text)? } {
+        match try { gasho.fsx.write_plain("$file.bak", old_text)? } {
             .Ok(_) => {}
             .Err(e) => { fail io_bad("$file.bak", e) }
         }

@@ -53,6 +53,16 @@ pub fn write_new(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails {
     std.sys.Fs.sync(fd, .Stable)?
 }
 
+/// Rust's `std::fs::write`: a new file gets 0666 less the umask (std.sys.write_text makes it 0600), and one that is
+/// there keeps its mode.
+pub fn write_plain(path: str, text: str) needs { std.sys.Fs, gasho.c.C } fails { std.sys.IoError } {
+    if stat_follow(path).is_none() {
+        write_new(path, std.bytes.of_str(text), 0o666u32)?
+    } else {
+        std.sys.write_text(path, text)?
+    }
+}
+
 /// Writes `bytes` beside `path` and renames it over, so that a save that fails, or ends on the way, leaves the file
 /// before. The new file has `mode` (less the umask).
 pub fn replace(path: str, tmp: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {

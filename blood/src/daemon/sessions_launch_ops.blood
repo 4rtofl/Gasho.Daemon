@@ -60,6 +60,8 @@ pub struct Switches {
     pub plan: Option<bool> = .None
     pub goal: bool = false
     pub orchestration: Option<bool> = .None
+    /// A level this version does not know was asked for (`effort` holds none): the sessions over ACP say it was left.
+    pub unknown_effort: bool = false
 }
 
 /// Whether Claude Code is switched by commands and keys of its own for one of the fields.

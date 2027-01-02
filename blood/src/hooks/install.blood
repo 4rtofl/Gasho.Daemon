@@ -238,7 +238,7 @@ priv fn merge_hooks(settings_file: str, ours: gasho.json.Value, port: u16) -> st
     let backup = ""
     if original is .Some(o) {
         backup = "$settings_file.gasho-backup-${gasho.time.now_ms()}"
-        match try { std.sys.write_text(backup, o)? } {
+        match try { gasho.fsx.write_plain(backup, o)? } {
             .Ok(_) => {}
             .Err(e) => { fail io_failure(backup, e) }
         }
@@ -297,7 +297,7 @@ pub fn write_settings(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.m
     let tmp = "$real.gasho-${gasho.c.C.getpid()}"
     // ~/.claude is there once Claude Code has run.
     gasho.fsx.make_dirs(gasho.util.parent(real), 0o777u32)?
-    std.sys.write_text(tmp, text)?
+    gasho.fsx.write_plain(tmp, text)?
     if gasho.fsx.stat_follow(real) is .Some(m) {
         let c = std.ffi.CStr.from_str(tmp) catch { _ => { return } }
         let _ = gasho.c.C.chmod(c, m.mode.to_u32() & 0o7777u32)

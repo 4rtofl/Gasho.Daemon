@@ -1008,6 +1008,7 @@ priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
     }
     // An effort level this version does not know is left, and said to be.
+    if !codex && switches.unknown_effort { unapplied.push(gasho.proto.SwitchField.Effort) }
     let effort: Option<str> = match switches.effort {
         .Some(e) => {
             if codex {
