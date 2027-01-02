@@ -317,9 +317,18 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 別のフォルダー（`folder`）は、symlink と `..` を解いた本当のパスで見分けます。司令塔と同じフォルダーなら、省いたときと同じです。
 
 - 渡せるのは、フォルダーの外も利用者に聞かずに触れる司令塔だけ：Claude Code の auto・bypassPermissions、Codex の danger-full-access、および git リポジトリの中のフォルダー（`.git` などの保護された場所を除く）なら Antigravity の auto（`agy` 1.6.7 以上で、`settings.json` の `toolPermission` が `strict` でなく、`permissions` に `ask`・`deny` の規則がなく、設定を読めるとき）。ほかの設定の司令塔や、別のエージェントの作業を制限つきで引き継いだ司令塔には、起動せずに理由を返す。司令塔のフォルダーの中のフォルダー（submodule など）も、別のフォルダーとして扱う
-- 利用者がまだ信頼していないフォルダーを、信頼済みにしない。Claude Code の信頼の確認には答えず、起動しないで理由を返す（作った worktree は消す）。Codex には、そのスレッドだけの設定で、フォルダーとその上のフォルダーを `trust_level = "untrusted"` と伝える（伝えないと、Codex は書き込むフォルダーを信頼済みと保存する）
+- 利用者がまだ信頼していないフォルダーを、利用者の答えなしに信頼済みにしない。Claude Code の信頼の確認には答えずに終わらせ（作った worktree は消す）、子を確認待ちにする（下の「未信頼のフォルダーの確認」）。Codex には、そのスレッドだけの設定で、フォルダーとその上のフォルダーを `trust_level = "untrusted"` と伝える（伝えないと、Codex は書き込むフォルダーを信頼済みと保存する）
 - そのフォルダーの設定で動かさない。Claude Code は、司令塔が Claude Code でも `--restricted` で起動する。Codex は、上の `untrusted` で `.codex` の設定・hook・rules を読まない。Qwen Code は、フォルダーに `.qwen/settings.json` があれば任せない。Antigravity（信頼していないフォルダーの扱いを確かめていない）と、設定 codex-acp の Codex（スレッドの設定を渡せない）には任せない。役割で任せた作業は、任せられない候補を飛ばす
 - 利用枠の上限で次の候補に替わった子も、同じフォルダーと制限で続ける。そのときの司令塔が上の範囲に無ければ、替えない
+
+未信頼のフォルダーの確認（4rtofl/Gasho.Epic#2185、`orchestration/trust.rs`）は、Claude Code の子にだけあります。司令塔の `SessionInfo.trustRequests` に、子の名前・フォルダー・Claude Code の注意書きを入れて、アプリに聞きます。
+
+- 「信頼する」（`session.trustFolder` の `trust` が true）なら、同じフォルダー・モデル・Effort・権限で起動し直す（worktree は、同じ名前で同じコミットから作り直す）。Claude Code の確認に答えるのは、注意書きの全文が、利用者の見たものと同じときだけ。違えば答えずに終わらせ、新しい ID でもう一度聞く。司令塔が、もうフォルダーの外に利用者の確認なしに触れない設定になっていれば、起動しない
+- 「信頼しない」なら起動せず、断られたことを `orchestration_collect` で 1 回だけ返す
+- 司令塔のセッションが終わると取り消す。gasho-daemon の再起動では消えない（`trusts.json`）
+- ホームのフォルダーも一緒に信頼する確認と、注意書きの全文を読み取れない確認には答えず、理由を返す
+- 答えは、Gasho サーバーからだけ受け取る。司令塔のエージェントが呼べる道具の引数と control socket には、信頼を渡す口を作らない
+- 聞くのは、確認のカードを出せるアプリがつながっているときだけ。Gasho サーバーが `app.features` で送り、`welcome` のたびに忘れる。つながっていなければ、起動しないで理由を返す
 
 ### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
 

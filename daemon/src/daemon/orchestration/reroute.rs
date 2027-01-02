@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::super::Daemon;
 use super::collect::State;
 use super::model_of;
+use crate::launch::Trust;
 use crate::log;
 use crate::orchestration::access::Access;
 use crate::orchestration::limits::{Hit, called, claude_hit, reason_of};
@@ -447,7 +448,7 @@ impl Daemon {
                 outcome: None,
                 ..given.clone()
             };
-            match self.start_subtask_in(&giver, next, &p, &still).await {
+            match self.start_subtask_in(&giver, next, &p, Trust::No, &still).await {
                 Ok((new, _)) => {
                     // The work of the session that gave it was handed on meanwhile.
                     let by = self.plugin_sessions().into_iter().find(|s| s.session_id == id);
@@ -463,6 +464,7 @@ impl Daemon {
                     return Ok(());
                 }
                 Err(e) => {
+                    let e = e.why();
                     log!(
                         "the subtask {id} could not go on with {}: {e}",
                         called(&on),

@@ -181,6 +181,12 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 |---|---|---|
 | SetupInstall.startedAt | `now_ms()` | daemon/src/daemon/tools.rs |
 
+## 未信頼のフォルダーの確認（4rtofl/Gasho.Epic#2185）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| TrustRequest.at | `now_ms()` | daemon/src/daemon/orchestration/trust.rs |
+
 ## ハードウェアモニタ（4rtofl/Gasho.Epic#2234）
 
 | 型.フィールド | 根拠 | 箇所 |

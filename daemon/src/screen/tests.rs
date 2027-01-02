@@ -1156,7 +1156,8 @@ fn the_trust_question_is_found_by_its_two_choices_at_the_bottom_with_where_the_c
         Some(TrustQuestion {
             on_yes: false,
             yes_below: true,
-            warnings: vec![]
+            warnings: vec![],
+            said: Some(vec![]),
         })
     );
     assert_eq!(
@@ -1164,7 +1165,8 @@ fn the_trust_question_is_found_by_its_two_choices_at_the_bottom_with_where_the_c
         Some(TrustQuestion {
             on_yes: true,
             yes_below: true,
-            warnings: vec![]
+            warnings: vec![],
+            said: Some(vec![]),
         })
     );
     assert!(dialog_open(&trust_screen(false, &[])));
@@ -1205,15 +1207,17 @@ fn the_question_about_a_folder_in_a_git_repository_comes_with_the_repository_tha
         "-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-p",
         "robe/repo",
     ];
+    let warnings = vec![
+                "⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration.".to_string(),
+                "This folder is part of the repository at: /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-probe/repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.".to_string(),
+            ];
     assert_eq!(
         trust_question(&trust_screen_in(false, &[PERMISSIONS_WARNING], &repository)),
         Some(TrustQuestion {
             on_yes: false,
             yes_below: true,
-            warnings: vec![
-                "⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration.".into(),
-                "This folder is part of the repository at: /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-probe/repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.".into(),
-            ],
+            said: Some(warnings.clone()),
+            warnings,
         })
     );
     assert!(trust_question(&trust_screen_in(true, &[], &repository)).is_some_and(|q| q.on_yes));
@@ -1222,15 +1226,19 @@ fn the_question_about_a_folder_in_a_git_repository_comes_with_the_repository_tha
 #[test]
 fn the_trust_question_of_claude_code_2_1_358_is_found_with_the_folder_and_what_its_files_can_do() {
     let yes = "Yes, I trust this repository";
+    let warnings = [
+        "/home/u/src/Foo",
+        "Opened from /home/u/src/Foo-worktrees/79-x",
+        "Files here can run code without asking.",
+    ]
+    .map(String::from)
+    .to_vec();
     let question = |on_yes| {
         Some(TrustQuestion {
             on_yes,
             yes_below: true,
-            warnings: vec![
-                "/home/u/src/Foo".into(),
-                "Opened from /home/u/src/Foo-worktrees/79-x".into(),
-                "Files here can run code without asking.".into(),
-            ],
+            warnings: warnings.clone(),
+            said: Some(warnings.clone()),
         })
     };
     let screen = trust_screen_2_1_358(false, yes);
@@ -1240,10 +1248,33 @@ fn the_trust_question_of_claude_code_2_1_358_is_found_with_the_folder_and_what_i
     assert_eq!(typed_in_box(&plain_screen(&screen)), None);
     // Without the empty lines, and with the heading scrolled away, as in the log of the Issue.
     let logged: Vec<&str> = screen.lines().skip(3).filter(|l| !l.is_empty()).collect();
-    assert_eq!(trust_question(&logged.join("\n")), question(false));
+    let cut = trust_question(&logged.join("\n")).unwrap();
+    assert_eq!((cut.warnings, cut.said), (warnings.clone(), None));
     // Quoted in a conversation above the prompt box, it is not the question.
     let quoted: Vec<&str> = screen.lines().collect();
     assert_eq!(trust_question(&repl_screen(&quoted)), None);
+}
+
+// 4rtofl/Gasho.Daemon#611: the person's answer holds only for all that they were asked with.
+#[test]
+fn all_that_the_trust_question_points_out_is_told_apart_from_what_is_cut_or_out_of_sight() {
+    let long = format!(" ⚠ This folder pre-approves: {}", "Bash(ls:*), ".repeat(80));
+    let many = [" ⚠ One more."; 13];
+    for said in [&[long.trim_end()][..], &many] {
+        let q = trust_question(&trust_screen(false, said)).unwrap();
+        let all: Vec<&str> = said.iter().map(|s| s.trim()).collect();
+        assert_eq!(q.said.unwrap(), all);
+        assert_ne!(q.warnings, all);
+    }
+    // The line they come after has scrolled away.
+    let screen = trust_screen(false, &[PERMISSIONS_WARNING]);
+    let below: Vec<&str> = screen.lines().skip_while(|l| !l.contains('⚠')).collect();
+    let q = trust_question(&below.join("\n")).unwrap();
+    assert_eq!((q.warnings, q.said), (vec![], None));
+    // Also with the box of the repository below it.
+    let screen = trust_screen_in(false, &[PERMISSIONS_WARNING], &["/tmp/repo"]);
+    let below: Vec<&str> = screen.lines().skip_while(|l| !l.contains('⚠')).collect();
+    assert_eq!(trust_question(&below.join("\n")).unwrap().said, None);
 }
 
 #[test]

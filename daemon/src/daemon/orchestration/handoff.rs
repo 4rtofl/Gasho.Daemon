@@ -428,7 +428,7 @@ impl Daemon {
                 &before.at.cwd,
                 Some(&handoff_name(&name)),
                 // Claude Code trusts the folder of a session of its own already.
-                before.agent == AgentKind::Claude,
+                (before.agent == AgentKind::Claude).into(),
                 Some(offer.agent),
                 false,
                 None,
@@ -543,6 +543,7 @@ impl Daemon {
     /// Makes `to` the session that gave all the subtasks of `from`, those still being started too.
     async fn give_all_to(&self, from: &str, to: &str) {
         self.subtasks.hand_on(from, to);
+        self.hand_on_trusts(from, to);
         // Again for one that started meanwhile. One that starts later is given to it by what starts it.
         for _ in 0..2 {
             let ids: Vec<String> = self.given_by(from).into_iter().map(|(i, _)| i.session_id).collect();

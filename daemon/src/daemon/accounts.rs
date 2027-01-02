@@ -363,6 +363,7 @@ impl Daemon {
         self.limits.rename(Agent::Claude, gone, into);
         self.handoffs.rename_account(gone, into);
         self.reroutes.rename_account(gone, into);
+        self.trusts.rename_account(gone, into);
     }
 
     /// Whether no copy of a session is asked, nor waits to be (ask_copy.rs).

@@ -1554,7 +1554,7 @@ impl Session {
         let pace = scenario::pace();
         let mut last_text = String::new();
         let mut answer: Option<String> = None;
-        let mut giving = super::orchestration::Giving::default();
+        let mut giving = super::orchestration::Giving::in_home(self.home.clone());
         let mut ended = Ended::Done;
         // The work this turn leaves running in the background.
         let mut started: Vec<Left> = Vec::new();
@@ -2043,6 +2043,7 @@ impl Session {
                     }
                 }
                 Step::PlanMode(on) => self.ui.with(|t| t.plan(on)),
+                Step::AutoMode => self.ui.with(|t| t.permission_mode = Some("auto".into())),
                 Step::Limit(l) => {
                     let limit = limits::Claude::of(&self.transcript.lock().unwrap().model);
                     let home = self.home.as_deref();
@@ -2291,6 +2292,75 @@ enum Ended {
     Refused,
 }
 
+/// Whether the mock asks about its folder `cwd` (orchestration::UNTRUSTED_DIR). What was answered is not kept: the
+/// question can be seen again.
+fn is_untrusted(cwd: &Path) -> bool {
+    let own = super::mock_home().map(|h| h.join(super::orchestration::UNTRUSTED_DIR));
+    own.and_then(|d| gasho_os::fs::real_path(d).ok())
+        .is_some_and(|d| cwd.starts_with(d))
+}
+
+/// Claude Code's question whether to trust the folder `cwd`, of which it points out the permissions it allows, as
+/// 2.1.348 drew it (screen::trust_question reads it).
+pub(crate) fn trust_question(cwd: &str, on_yes: bool) -> Vec<String> {
+    let (no, yes) = if on_yes { (' ', '❯') } else { ('❯', ' ') };
+    format!(
+        " Accessing workspace:
+
+ {cwd}
+
+ Quick safety check: Is this a project you
+ created or one you trust? (Like your own code, a
+ well-known open source project, or work from
+ your team). If not, take a moment to review
+ what's in this folder first.
+
+ Claude Code'll be able to read, edit, and
+ execute files here.
+
+ ⚠ This folder pre-approves 2 tool permissions in
+ .claude/settings.json:
+   Bash(npm run *), Bash(git push *)
+ These will apply without asking. Only proceed if
+ you trust this configuration.
+
+ Security guide
+
+ {no} No, exit
+ {yes} Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel"
+    )
+    .lines()
+    .map(String::from)
+    .collect()
+}
+
+/// Asks whether to trust `cwd` (trust_question) until `keys` answer. Only Enter on its "Yes, …" does.
+fn is_told_to_trust(cwd: &str, keys: &mut impl Read, draw: &mut dyn FnMut(Vec<String>)) -> bool {
+    let mut on_yes = false;
+    let mut pending = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        draw(trust_question(cwd, on_yes));
+        match keys.read(&mut buf) {
+            Ok(n) if n > 0 => pending.extend_from_slice(&buf[..n]),
+            _ => return false,
+        }
+        let (pressed, rest) = keys_of(&pending);
+        pending = rest;
+        for key in pressed {
+            match key {
+                Key::Up => on_yes = false,
+                Key::Down => on_yes = true,
+                Key::Enter => return on_yes,
+                Key::Esc => return false,
+                _ => {}
+            }
+        }
+    }
+}
+
 fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
@@ -2368,6 +2438,18 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         }),
     });
     let _raw = gasho_os::tty::Raw::on();
+    // Before the handlers: a signal ends it while it asks.
+    if args.resume.is_none() && is_untrusted(Path::new(&cwd)) {
+        let mut draw = |lines: Vec<String>| {
+            let (w, _) = size();
+            let lines: Vec<String> = lines.iter().flat_map(|l| wrap(l, w)).collect();
+            print!("\x1b[2J\x1b[H{}", lines.join("\r\n"));
+            let _ = std::io::stdout().flush();
+        };
+        if !is_told_to_trust(&cwd, &mut std::io::stdin(), &mut draw) {
+            return Ok(());
+        }
+    }
     process::when_told(&ENDING);
     // Bracketed paste, the whole screen.
     print!("\x1b[?2004h\x1b[2J");
@@ -3131,6 +3213,7 @@ mod tests {
                 "orchestrate-near.md",
                 "orchestrate-read.md",
                 "orchestrate-stop.md",
+                "orchestrate-trust.md",
                 "orchestrate-worktree.md",
                 "plain.md",
                 "plan.md",
@@ -4108,5 +4191,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         session_in(dir.path(), None).run_turn("/mock:orchestrate-ask");
         assert_eq!(said(dir.path()).pop().unwrap(), NO_TOOLS_TEXT);
+    }
+
+    // 4rtofl/Gasho.Daemon#611, 10
+    #[test]
+    fn it_asks_whether_to_trust_a_folder_as_claude_code_does_and_goes_on_only_when_told_to() {
+        let draw = |on_yes: bool| {
+            let lines = trust_question("/s/mock-agents/untrusted/website", on_yes);
+            crate::screen::trust_question(&lines.join("\n")).expect("the question of Claude Code")
+        };
+        let (no, yes) = (draw(false), draw(true));
+        assert!(!no.on_yes && no.yes_below && yes.on_yes);
+        assert!(no.warnings[0].contains("pre-approves 2 tool permissions"), "{no:?}");
+        assert_eq!(no.warnings, yes.warnings);
+
+        let told = |keys: &[u8]| {
+            let mut drawn = 0;
+            let trusted = is_told_to_trust("/w", &mut &keys[..], &mut |_| drawn += 1);
+            (trusted, drawn)
+        };
+        // What gasho-daemon presses to trust it, and everything else.
+        assert!(told(b"\x1b[B\r").0);
+        for no in [&b"\r"[..], b"\x1b[B\x1b[A\r", b"\x03", b""] {
+            assert!(!told(no).0, "{no:?}");
+        }
+        assert!(told(b"\x1b[B").1 > 1, "the cursor is drawn where it went");
+    }
+
+    // 4rtofl/Gasho.Daemon#611: only such a session gives work in another folder without the person's permission.
+    #[test]
+    fn a_step_puts_the_session_in_auto_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:orchestrate-trust");
+        let shown = screen_of(&s.ui.tui.lock().unwrap()).plain;
+        assert_eq!(permission_mode_shown(&shown), Some("auto"));
     }
 }

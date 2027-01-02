@@ -902,7 +902,7 @@ impl Daemon {
         let start = |claude_args: Vec<String>, account: Option<String>, trust: bool| ClaudeStart {
             claude_args,
             resuming: true,
-            trust,
+            trust: trust.into(),
             chrome: m.chrome,
             chat: m.is_chat(),
             options: m.start_options(),
@@ -1213,7 +1213,7 @@ impl Daemon {
                 &checked,
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
-                    trust,
+                    trust: trust.into(),
                     chrome: with_chrome,
                     chat,
                     // The copy gets its own id; never take the session it was forked from for it.

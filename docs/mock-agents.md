@@ -128,6 +128,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:orchestrate-limit` | 任せた先が利用枠の上限 | （「/」からだけ） | 役割「実装」で作業を 1 つ任せる。任せた先は利用枠の上限で止まり、次の候補のセッションが続きをして、替えた理由と一緒に答える（下の「利用枠の上限」） |
 | `/mock:orchestrate-near` | 司令塔の利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を 96% まで使ったことにしてから、工程を書き、作業を 1 つ任せてターンを終える。引き継ぎの確認が出る（下の「司令塔の引き継ぎ」） |
 | `/mock:orchestrate-stop` | 司令塔が利用枠の上限 | （「/」からだけ） | 工程を書き、作業を 1 つ任せたあと、自分が利用枠の上限で止まる。引き継ぎの確認が出る（下の「司令塔の引き継ぎ」） |
+| `/mock:orchestrate-trust` | 未信頼のフォルダーに任せる | （「/」からだけ。Claude Code だけ） | auto モードになり、信頼していないフォルダーの作業を 2 つと、このフォルダーの作業を 1 つ任せる。信頼の確認が 2 つ出る（下の「未信頼のフォルダーの確認」） |
 | `/mock:limit-near` | 利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を、5 分のあいだ、96% まで使ったことにする（下の「利用枠の上限」） |
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 | `/mock:switches` | いまの切り替え | （「/」からだけ） | このセッションの Plan・Fast・ゴールと、オーケストレーションの道具の有無を、モックに届いているとおりに答える（下の「入力からの切り替え」） |
@@ -199,10 +200,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `plan_mode` | | `true` なら Plan のモードに入り、`false` なら抜ける。エージェントが自分で変えたときと同じ口で伝える（下の「入力からの切り替え」） |
+| `auto_mode` | | `true` だけ。セッションを auto モードにする（別のフォルダーの作業を任せられるモード）。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `limit` | | `near` なら、いま動いているモデルの利用枠を残りわずかにする。`reached` なら、使い切ったことにして、そのエージェントの本物と同じ形でターンを止める。ほかのモデルの利用枠を使い切った印があれば、止めずに続ける（下の「利用枠の上限」） |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は `question` より後の、`{card}` は `card` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`plan_mode`・`limit` と、`{switches}` のある `text` は、`sample` のあるシナリオには置けません。
+`{answer}` は `question` より後の、`{card}` は `card` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`plan_mode`・`auto_mode`・`limit` と、`{switches}` のある `text` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -401,7 +403,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 ### オーケストレーション
 
-オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`・`/mock:orchestrate-mixed`・`/mock:orchestrate-limit`・`/mock:orchestrate-near`・`/mock:orchestrate-stop`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、任された子の印（`subtask`）、確認のカード、worktree は、本物のときと同じに出ます。
+オーケストレーションのシナリオ（`/mock:orchestrate-read`・`/mock:orchestrate-worktree`・`/mock:orchestrate-ask`・`/mock:orchestrate-mixed`・`/mock:orchestrate-limit`・`/mock:orchestrate-near`・`/mock:orchestrate-stop`・`/mock:orchestrate-trust`）は、1 つのセッション（司令塔）が、ほかのエージェントとモデルに作業を並列で任せる動き（4rtofl/Gasho.Epic#1735）を、触って確かめるためのものです（4rtofl/Gasho.Daemon#501）。道具は本当に呼ぶので、gasho-daemon は、任せた数だけモックのセッションを起動します。セッションの一覧、司令塔とのつながり（`launchedBy`）、任された子の印（`subtask`）、確認のカード、worktree は、本物のときと同じに出ます。
 
 #### 確かめる手順
 
@@ -436,6 +438,17 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 1. 途中で上限に達する：オーケストレーションを On にして起動したセッションで、`/mock:orchestrate-limit` を送る。役割「実装」のはじめの候補が止まり、次の候補が続きをする
 2. 前もって飛ばす：1 の 5 分以内に、もう一度 `/mock:orchestrate-limit` を送る。はじめの候補は飛ばされ、次の候補だけが起動する
 3. 残りわずか：役割「実装」のはじめの候補のモデルでセッションを起動し、`/mock:limit-near` を送る。gasho-daemon が残枠を読み直したあと（長くて 5 分。画面で使用量を開いて読み直しても同じ）に、別のセッションで `/mock:orchestrate-limit` を送ると、そのモデルが飛ばされる
+
+#### 未信頼のフォルダーの確認
+
+利用者がまだ信頼していないフォルダーに、Claude Code の子を任せたときの確認（4rtofl/Gasho.Epic#2185）を確かめるシナリオです。`orchestration_delegate` の `folder` に `{untrusted}/<名前>` と書くと、モックのフォルダーの `untrusted/<名前>` を作って渡します。Claude Code のモックは、その中で起動するたびに、本物と同じ形で、信頼するかを尋ねます（再開のときは尋ねません）。答えは覚えないので、何度でも確かめられます。
+
+1. オーケストレーションを On にして起動した Claude Code のセッションで、`/mock:orchestrate-trust` を送る。「このフォルダーを調べる」のセッションが 1 つ増え、司令塔に信頼の確認が 2 つ出る（`website` と `tools`。注意書きは「⚠ This folder pre-approves 2 tool permissions …」）
+2. 片方で「信頼して始める」を選ぶ。その確認だけが消え、「Web サイトを調べる」か「道具を調べる」のセッションが増えて、最後まで進む
+3. もう片方で「信頼しない」を選ぶ。確認が消え、セッションは増えない
+4. 取り消し：もう一度送り、確認が出ているあいだに司令塔のセッションを終わらせる。確認が消え、セッションは増えない
+
+確認のカードを出せる画面がつながっていないとき（Gasho サーバーが `app.features` を送らないときも）は、確認は出ず、司令塔が 2 つの失敗の理由を答えます。
 
 #### 司令塔の引き継ぎ
 
@@ -511,6 +524,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 |---|---|
 | `mock-agents/bin/` | モックを起動する `claude`・`codex`・`agy`。起動のたびに書き直す |
 | `mock-agents/files/` | 送る見本のファイル（`send_file`） |
+| `mock-agents/untrusted/` | 信頼していないことにするフォルダー（`/mock:orchestrate-trust` が任せるときに作る） |
 | `mock-agents/claude/` | Claude Code のフォルダーの代わり（gasho-daemon の `GASHO_CLAUDE_DIR` もここを向く）。gasho-daemon の hook を入れた `settings.json` と、シナリオのコマンドのファイル（`commands/mock/`。起動のたびに書き直す）も置く |
 | `mock-agents/codex/` | Codex の会話（`mock-threads/`）と app-server の socket |
 | `mock-agents/agy/` | Antigravity の会話（`sessions/`） |
