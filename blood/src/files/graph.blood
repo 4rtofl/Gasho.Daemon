@@ -43,7 +43,8 @@ pub struct Refs {
 
 priv fn add_tip(mut tips: Map<str, Vec<gasho.proto.GitRef>>, hash: str, name: str, kind: gasho.proto.GitRefKind) {
     let tip = gasho.proto.GitRef { kind: kind, name: name.clone() }
-    let _ = tips.update_or_insert_str(hash, { => Vec.new() }, { mut l => l.push(tip.clone()) })
+    if !tips.contains_str(hash) { let _ = tips.insert(hash.clone(), Vec.new()) }
+    let _ = tips.modify(hash, { mut l => l.push(tip.clone()) })
 }
 
 priv fn field(f: Vec<str>, i: u64, fallback: str) -> str {
