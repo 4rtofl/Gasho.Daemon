@@ -33,7 +33,7 @@ use crate::managed::random_uuid;
 use crate::senju::tools::{self, ANSWER_WAIT, CALL_OP, DEVICES, MAX_WAIT_SECONDS, RESULT_WAIT, WAIT};
 use crate::senju::{self, Access, Answer, Decision, level_of, level_words, refusal};
 use crate::session_args::{ScreenEnv, ScreenKeys};
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// The keys of the sessions, kept in the state folder: a restart of gasho-daemon (an update) leaves the sessions'
 /// servers with the keys they were started with.
@@ -66,14 +66,14 @@ impl ScreenTools {
     }
 
     fn save_keys(&self, keys: &HashMap<String, String>) {
-        use std::os::unix::fs::OpenOptionsExt;
+        use gasho_os::fs::OpenPrivate;
         let text = serde_json::to_vec(keys).unwrap_or_default();
         let tmp = self.keys_file.with_extension("json.tmp");
         let written = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
+            .private()
             .open(&tmp)
             .and_then(|mut f| std::io::Write::write_all(&mut f, &text))
             .and_then(|()| std::fs::rename(&tmp, &self.keys_file));
@@ -338,7 +338,7 @@ impl Daemon {
             if !r.ok {
                 log!(
                     "could not tell {session} the answer about its tools: {}",
-                    r.error.unwrap_or_default()
+                    aside(r.error.unwrap_or_default())
                 );
             }
         });

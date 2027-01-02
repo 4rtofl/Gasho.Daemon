@@ -39,7 +39,7 @@ use crate::screen::{PLAN, permission_mode_shown, resume_question_shown, typed_in
 use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
-use crate::util::{now_ms, resolve};
+use crate::util::{aside, by_name, named, now_ms, resolve, terminal_label};
 
 /// How often the sessions are looked at for one to hibernate (see hibernate_idle).
 pub const HIBERNATE_CHECK: Duration = Duration::from_secs(60);
@@ -85,6 +85,11 @@ pub struct Asleep {
     /// the look at their inputs that gives them.
     pub(crate) reopening: Mutex<HashSet<String>>,
     sweeping_idle: AtomicBool,
+    /// The rows of Claude Code's accounts that are one account are being made one (merge.rs), and may be.
+    merging: AtomicBool,
+    merge_ready: AtomicBool,
+    /// The sessions that did not come back with the account kept of two that are one: they stay with theirs.
+    stays: Mutex<HashSet<String>>,
     /// No look at the /model picker just for the model names before this time (ms; models.rs).
     pub(crate) next_models_probe: Mutex<i64>,
     /// Sessions where a /model picker may still open from a look at the model names, and until when (ms) to watch them.
@@ -239,7 +244,7 @@ impl Daemon {
                             }
                         }
                         Err(e) => {
-                            log!("could not clone {repo}: {e}");
+                            log!("could not clone {repo}: {e}", e = aside(&e));
                             error(e)
                         }
                     }
@@ -254,7 +259,7 @@ impl Daemon {
                             ..result(true)
                         },
                         Err(e) => {
-                            log!("could not list the repositories gh can clone: {e}");
+                            log!("could not list the repositories gh can clone: {e}", e = aside(&e));
                             error(e)
                         }
                     }
@@ -347,7 +352,7 @@ impl Daemon {
             return;
         };
         if tokio::fs::metadata(&found).await.is_err() {
-            log!("{name}: cannot read {}", found.display());
+            log!("{}: cannot read {}", by_name(name, from), found.display());
             return;
         }
         let meta = self.meta_of(found).await;
@@ -444,7 +449,11 @@ impl Daemon {
             self.launched.terminals.kill(&terminal).await;
             return;
         }
-        log!("{name} ({id}) still runs in {terminal}; it is not hibernated");
+        log!(
+            "{} still runs in {}; it is not hibernated",
+            named(&name, id),
+            terminal_label(&terminal)
+        );
         self.stay_awake(id);
     }
 
@@ -537,7 +546,10 @@ impl Daemon {
         }
         if self.managed().pending_inputs(&id) > 0 {
             if error.as_deref() != Some(OPEN_OUTSIDE) {
-                log!("hibernated session {name} ({id}) was opened outside Gasho; the inputs waiting for it are kept");
+                log!(
+                    "hibernated session {} was opened outside Gasho; the inputs waiting for it are kept",
+                    named(&name, &id)
+                );
                 if let Some(h) = self.managed().get_mut(&id).and_then(|m| m.hibernated.as_mut()) {
                     h.resume_error = Some(OPEN_OUTSIDE.into());
                 }
@@ -545,7 +557,10 @@ impl Daemon {
             }
             return true;
         }
-        log!("hibernated session {name} ({id}) was opened outside Gasho; it is no longer one of Gasho's sessions");
+        log!(
+            "hibernated session {} was opened outside Gasho; it is no longer one of Gasho's sessions",
+            named(&name, &id)
+        );
         self.managed().remove(&id);
         self.save_managed().await;
         false
@@ -763,8 +778,8 @@ impl Daemon {
         };
         if let Err(e) = self.try_save_managed().await {
             log!(
-                "could not save that {} ({id}) is hibernated; it goes on running {e}",
-                m.name
+                "could not save that {} is hibernated; it goes on running {e}",
+                named(&m.name, id)
             );
             // Only this hibernation is called off: what it saved meanwhile is the session's.
             if self.managed().get(id).and_then(|m| m.hibernated.as_ref()) == Some(h) {
@@ -779,7 +794,7 @@ impl Daemon {
         if let Some(info) = self.state.lock().unwrap().tracked.get_mut(id) {
             info.pid = None;
         }
-        log!("hibernated {} ({id})", m.name);
+        log!("hibernated {}", named(&m.name, id));
     }
 
     /// `session.wake`: brings a hibernated session back; the screen follows how that goes with the session's state.
@@ -875,32 +890,43 @@ impl Daemon {
         else {
             return asleep_result(session_id);
         };
-        // The account it was started with.
-        if account
-            .as_ref()
-            .is_some_and(|a| !self.accounts.has(crate::accounts::Agent::Claude, a))
-        {
+        // The account it was started with, or the one that is now.
+        if account.as_ref().is_some_and(|a| {
+            !self
+                .accounts
+                .has(crate::accounts::Agent::Claude, &self.accounts.kept(a))
+        }) {
             return self.wake_failed(session_id, ACCOUNT_GONE).await;
         }
         let id = session_id.to_string();
-        let start = |claude_args: Vec<String>| ClaudeStart {
+        let start = |claude_args: Vec<String>, account: Option<String>, trust: bool| ClaudeStart {
             claude_args,
             resuming: true,
+            trust: trust.into(),
             chrome: m.chrome,
             chat: m.is_chat(),
             options: m.start_options(),
-            account: account.clone(),
+            account,
             accept: Some({
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
             }),
-            ..ClaudeStart::default()
         };
         let running = self.asleep().interrupted.lock().unwrap().remove(session_id);
         let started = if let Some((terminal, pid)) = running {
-            log!("going on with bringing {} ({session_id}) back in {terminal}", m.name);
-            self.claude_listed(&terminal, pid, &m.cwd, &m.name, &start(Vec::new()))
-                .await
+            log!(
+                "going on with bringing {} back in {}",
+                named(&m.name, session_id),
+                terminal_label(&terminal)
+            );
+            self.claude_listed(
+                &terminal,
+                pid,
+                &m.cwd,
+                &m.name,
+                &start(Vec::new(), account.clone(), m.trusted),
+            )
+            .await
         } else {
             let rows = match self.list_claude(self.claude_account_of(session_id).as_deref()).await {
                 Ok(r) => r,
@@ -914,9 +940,9 @@ impl Daemon {
             // A restart cut its end short, and it was not listed then: it goes on, and takes what waits for it.
             if still_runs(m.pid.0, session_id, &rows) && !self.ends_in_time(m.pid.0, None).await {
                 log!(
-                    "{} ({session_id}) still runs in {}; it is not hibernated",
-                    m.name,
-                    m.terminal
+                    "{} still runs in {}; it is not hibernated",
+                    named(&m.name, session_id),
+                    terminal_label(&m.terminal)
                 );
                 self.stay_awake(session_id);
                 self.save_managed().await;
@@ -942,6 +968,10 @@ impl Daemon {
                         .await;
                 }
             }
+            // From here it is started anew: with the one kept, where its account is one of two that are one (merge.rs).
+            let account = account.map(|a| self.account_to_wake(session_id, &a));
+            self.give_account(session_id, account.clone());
+            let trust = self.managed().get(session_id).is_some_and(|m| m.trusted);
             let resuming_in = terminal_name(&m.name, None);
             if let Some(h) = self.managed().get_mut(session_id).and_then(|m| m.hibernated.as_mut()) {
                 h.resuming_in = Some(resuming_in.clone());
@@ -956,7 +986,8 @@ impl Daemon {
             if h.unused == Some(true) {
                 args[0] = "--session-id".into();
             }
-            self.start_claude(&m.cwd, &m.name, start(args), Some(resuming_in)).await
+            self.start_claude(&m.cwd, &m.name, start(args, account, trust), Some(resuming_in))
+                .await
         };
         let started = match started {
             Ok(s) => s,
@@ -983,12 +1014,15 @@ impl Daemon {
             if let Err(e) = self.set_ultracode(&terminal, true, &mut out).await {
                 let why = match e {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
-                    SwitchError::Failed(e) => e,
+                    SwitchError::Failed(e) => aside(e),
                 };
-                log!("{}: could not turn ultracode on again {why}", m.name);
+                log!(
+                    "{}: could not turn ultracode on again {why}",
+                    by_name(&m.name, session_id)
+                );
             }
             for w in out.warnings {
-                log!("{}: {w}", m.name);
+                log!("{}: {w}", by_name(&m.name, session_id), w = aside(&w));
             }
         }
         // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
@@ -998,13 +1032,16 @@ impl Daemon {
             if let Err(e) = self.set_fast(&terminal, session_id, true, None, &mut out).await {
                 let why = match e {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
-                    SwitchError::Failed(e) => e,
+                    SwitchError::Failed(e) => aside(e),
                 };
-                log!("{}: could not turn fast mode on again {why}", m.name);
+                log!(
+                    "{}: could not turn fast mode on again {why}",
+                    by_name(&m.name, session_id)
+                );
             }
             // The input that woke it has had its answer already: what came of this is only logged.
             for w in out.warnings {
-                log!("{}: {w}", m.name);
+                log!("{}: {w}", by_name(&m.name, session_id), w = aside(&w));
             }
         }
         {
@@ -1019,6 +1056,7 @@ impl Daemon {
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;
+                s.trusted = false;
                 if kept {
                     s.woken_from = Some(Hibernated {
                         resuming_in: None,
@@ -1039,7 +1077,7 @@ impl Daemon {
             }
         }
         self.save_managed().await;
-        log!("brought {} ({session_id}) back", m.name);
+        log!("brought {} back", named(&m.name, session_id));
         // Brought back with --effort: after /clear, its transcript says no effort level, nor does the screen for long.
         self.started_with_effort(session_id, h.effort.as_deref().and_then(effort_of))
             .await;
@@ -1079,7 +1117,11 @@ impl Daemon {
             };
             if resume_question_shown(&s.plain) {
                 if let Err(e) = self.answer_resume_question(terminal).await {
-                    log!("{terminal}: could not answer the question about resuming {e}");
+                    log!(
+                        "{}: could not answer the question about resuming {e}",
+                        terminal_label(terminal),
+                        e = aside(&e)
+                    );
                 }
                 continue;
             }
@@ -1160,12 +1202,18 @@ impl Daemon {
             return error("チャットのセッションは、Claude in Chrome つきではフォークできません。");
         }
         let source_id = session_id.to_string();
+        // As the session itself would come back (merge.rs).
+        let trust = source
+            .account
+            .as_ref()
+            .is_some_and(|own| (source.trusted && *own == account) || self.trusted_before(own, &account, &source.cwd));
         let started = self
             .start_claude(
                 &source.cwd,
                 &checked,
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
+                    trust: trust.into(),
                     chrome: with_chrome,
                     chat,
                     // The copy gets its own id; never take the session it was forked from for it.
@@ -1173,7 +1221,6 @@ impl Daemon {
                     resuming: true,
                     account: Some(account.clone()),
                     options: source.start_options(),
-                    ..ClaudeStart::default()
                 },
                 None,
             )
@@ -1209,7 +1256,12 @@ impl Daemon {
             if resume_question_shown(&s.plain) {
                 match self.answer_resume_question(&terminal).await {
                     Ok(answered) => resume_asked |= answered,
-                    Err(e) => log!("{checked}: could not answer the question about resuming {e}"),
+                    // The copy has no id yet: its terminal, in the files of the log.
+                    Err(e) => log!(
+                        "{}: could not answer the question about resuming {e}",
+                        by_name(&checked, &terminal_label(&terminal)),
+                        e = aside(&e)
+                    ),
                 }
                 continue;
             }
@@ -1262,7 +1314,11 @@ impl Daemon {
             }
         }
         self.save_managed().await;
-        log!("forked {} ({session_id}) as \"{checked}\" ({fork_id})", source.name);
+        log!(
+            "forked {} as \"{}\" ({fork_id})",
+            named(&source.name, session_id),
+            aside(&checked)
+        );
         if resume_asked {
             warnings.push(FORK_RESUME_ASKED.into());
         }
@@ -1300,9 +1356,7 @@ impl Daemon {
                     Ok(a) => a,
                     Err(e) => return error(e),
                 };
-                if let Some(m) = self.managed().get_mut(session_id) {
-                    m.account = Some(picked);
-                }
+                self.give_account(session_id, Some(picked));
                 self.save_managed().await;
             }
             return self.wake_asked(session_id);
@@ -1425,7 +1479,7 @@ impl Daemon {
         }
         self.managed().add(m);
         self.save_managed().await;
-        log!("resumed {session_id} as \"{name}\" ({id})");
+        log!("resumed {session_id} as \"{}\" ({id})", aside(&name));
         let mut warnings: Vec<String> = Vec::new();
         if started.mcp_declined {
             warnings.push(MCP_DECLINED.into());
@@ -1450,7 +1504,8 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
             .any(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref() == Some(id))
 }
 
+mod merge;
 mod orchestrate;
 mod switch;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

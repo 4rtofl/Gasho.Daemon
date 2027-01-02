@@ -248,7 +248,7 @@ pub fn set_in_folder(agent: AgentKind, home: &Path, folder: &Path, top: &Path) -
         AgentKind::Qwen => &[".qwen/settings.json"],
         _ => &[],
     };
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let real = |p: &Path| gasho_os::fs::real_path(p).ok();
     folder
         .ancestors()
         .take_while(|a| a.starts_with(top))

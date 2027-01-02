@@ -22,7 +22,7 @@ use gasho_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::log;
-use crate::util::is_inside;
+use crate::util::{is_inside, json_error};
 
 /// Sessions started a day (from the working server's midnight), by all the automations together.
 pub const DAILY_LIMIT: usize = 20;
@@ -142,7 +142,7 @@ pub const ME: &str = "@me";
 
 /// Whether the folder `dir` is `root` or one below it, as they are written or as their symbolic links lead.
 fn in_folder(dir: &str, root: &str) -> bool {
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let real = |p: &str| gasho_os::fs::real_path(p).unwrap_or_else(|_| PathBuf::from(p));
     is_inside(Path::new(dir), Path::new(root)) || is_inside(&real(dir), &real(root))
 }
 
@@ -693,7 +693,11 @@ struct RunsFile {
 fn read_json<T: for<'de> Deserialize<'de> + Default>(file: &Path) -> T {
     match std::fs::read_to_string(file) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            log!("{}: cannot read it ({e}); starting without it", file.display());
+            log!(
+                "{}: cannot read it ({}); starting without it",
+                file.display(),
+                json_error(&e)
+            );
             T::default()
         }),
         Err(_) => T::default(),
@@ -703,9 +707,8 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(file: &Path) -> T {
 /// Written beside the file and renamed over it, only its owner can read it: an exit while writing leaves the last one.
 fn write_json(file: &Path, v: &impl Serialize) {
     let write = || -> std::io::Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
         if let Some(dir) = file.parent() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            gasho_os::fs::create_private_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(v).map_err(std::io::Error::other)? + "\n";
         let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
@@ -822,5 +825,5 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

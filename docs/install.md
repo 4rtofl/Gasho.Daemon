@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # gasho-daemon の入れ方
 
-gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。
+gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。Windows（x64）は、install.ps1 で入れます（[windows.md](windows.md)）。
 
 ```sh
 curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7742 --code <登録コード>
@@ -20,7 +20,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 
 ## install.sh がすること
 
-1. このマシンの tarball（`gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz`）を、`https://gasho.4rtofl.org/daemon/<版>/` から一時フォルダーに取る
+1. このマシンの tarball（`gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz`）を、`https://gasho.4rtofl.org/daemon/<版>/` から一時フォルダーに取る。一時フォルダーは、`TMPDIR` を指定していればその中、無ければ `/tmp` に作る。`/tmp` でプログラムを実行できないマシン（noexec で mount したサーバーなど）では、入れる先の隣（`~/.local/share/gasho/`）に作る。`TMPDIR` を指定していて、そこで実行できないときは、ほかの場所は使わず、そう伝えて 1 で終わる
 2. install.sh に書き込まれた SHA-256 と合うかを確かめる。合わなければ、何も変えずに 1 で終わる
 3. 展開して、中の `gasho-daemon install` に引数を渡して流す。終わったら一時フォルダーを消す
 
@@ -106,7 +106,7 @@ TS 版（`service install` で常駐させた 0.x）のマシンで、install.sh
 |---|---|
 | `gasho-daemon <版> runs and is confirmed`：Rust 版で動いている | 0 |
 | `gasho-daemon <版> did not start well, so it went back to <前の版>: <理由>`：Rust 版が試しの期間に止まったので、TS 版に戻した。画面にも、戻ったことと理由が出る | 1 |
-| `gasho-daemon <版> is not confirmed yet; …`：待つあいだに結果が出なかった。うまく起動しなければ、あとで自分で TS 版に戻る。ログを見る（Linux は `journalctl --user -u gasho-daemon -n 100`、Mac は `~/Library/Logs/gasho-daemon.log`） | 2 |
+| `gasho-daemon <版> is not confirmed yet; …`：待つあいだに結果が出なかった。うまく起動しなければ、あとで自分で TS 版に戻る。ログを見る（Linux は `journalctl --user -u gasho-daemon -n 100`、Mac は `~/Library/Logs/gasho-daemon.log`。どちらも、すべての行は[実行ログ](logs.md)のフォルダーにある） | 2 |
 
 - 動いていたセッションは、そのまま続けて使えます（セッションの端末は daemon とは別のプロセスで、Rust 版が引き継ぎます）
 - 切り替えの前に TS 版が起動したセッションのスキルは、`current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` を呼びます。Rust 版の `versions/<版>/` には、そこに `gasho-daemon` へのリンクを置いてあります
@@ -189,4 +189,4 @@ node scripts/serve-releases.ts dist/releases --port 17760   # http://127.0.0.1:1
 echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daemon.env
 ```
 
-`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。
+`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。`scripts/check-direct-update.ts` は、登録していないマシンで、直接の通り道（[direct-connection.md](direct-connection.md)）につないだ画面から更新し、途中で止めた新しい版が前の版に戻ること、セッションとターミナルが続くことを確かめます（`darwin-arm64` と、Windows の `install.ps1 (windows-x64)`）。

@@ -13,6 +13,10 @@ use super::*;
 
 /// Logging in again to an account that is listed (4rtofl/Gasho.Epic#1446).
 mod again;
+/// The rows of one account made one (4rtofl/Gasho.Epic#2156).
+mod merge;
+/// An accounts.json that cannot be read or written (4rtofl/Gasho.Epic#2265).
+mod unread;
 
 /// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
 const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
@@ -1809,4 +1813,30 @@ async fn with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_
     let home = &accounts.machine(false, true, false).codex.unwrap().accounts[0];
     assert_eq!(home.status, AgentStatus::Available);
     assert_eq!(home.email.as_deref(), Some("codex@example.com"));
+}
+
+#[tokio::test]
+async fn an_account_logged_in_while_the_others_are_read_keeps_what_was_read_of_it() {
+    let t = Setup::new();
+    let acp = crate::codex_acp::fake::FakeCodexAcp::new();
+    // "home" takes as long to read as auth/status_update is waited for.
+    acp.world.lock().unwrap().never_status = true;
+    let mut o = Setup::options(t.dir.path(), Arc::default());
+    o.codex_acp = Some(fake_codex_acp(&acp));
+    let accounts = Accounts::load(o);
+    let reading = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.refresh(Agent::Codex).await })
+    };
+    until("home to be read", 5000, || !acp.received("auth/status").is_empty()).await;
+    let id = "11111111-1111-1111-1111-111111111111";
+    accounts
+        .save(|s| s.of_mut(Agent::Codex).accounts.push(id.into()))
+        .await
+        .unwrap();
+    accounts.set_status_for_tests(Agent::Codex, id, AgentStatus::Available);
+    reading.await.unwrap();
+    let listed = accounts.machine(false, true, false).codex.unwrap().accounts;
+    let told: Vec<_> = listed.iter().map(|a| (a.id.as_str(), a.status)).collect();
+    assert_eq!(told, [(HOME, AgentStatus::Available), (id, AgentStatus::Available)]);
 }

@@ -102,9 +102,13 @@ pub async fn read_memory() -> Option<MachineMemory> {
         let out = run("/usr/bin/vm_stat", &[], &o).await.ok()?;
         memory_of_vm_stat(&out, total_memory())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        None
+        let (total, used) = gasho_os::machine::memory()?;
+        Some(MachineMemory {
+            total: Int(total as i64),
+            used: Int(used as i64),
+        })
     }
 }
 
@@ -331,7 +335,7 @@ pub fn codex_acp_found(bin: &str) -> bool {
 
 /// Whether a program is there to be run: `bin` as a path, or found on PATH.
 pub fn found(bin: &str) -> bool {
-    if bin.contains('/') {
+    if bin.contains(std::path::is_separator) {
         let p = std::path::Path::new(bin);
         return p.is_file() && crate::install::executable(p);
     }
@@ -339,6 +343,7 @@ pub fn found(bin: &str) -> bool {
 }
 
 /// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
+#[cfg(unix)]
 pub fn terminal_works() -> bool {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty writes the two descriptors, which are closed right after.
@@ -359,6 +364,12 @@ pub fn terminal_works() -> bool {
         libc::close(master);
         libc::close(slave);
     }
+    true
+}
+
+/// Every Windows gasho-daemon runs on has pseudoconsoles.
+#[cfg(windows)]
+pub fn terminal_works() -> bool {
     true
 }
 

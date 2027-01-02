@@ -128,7 +128,7 @@ pub struct Account {
 impl Account {
     /// The account of `cli` that `given` (the value of its variable) names, among the mocks' accounts in `mocks`.
     pub fn of(cli: Cli, mocks: &Path, given: Option<&Path>) -> Account {
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| gasho_os::fs::real_path(p).unwrap_or_else(|_| p.to_path_buf());
         let (root, home) = (real(mocks), real(&cli.home_of(mocks)));
         let dir = given
             .filter(|g| !g.as_os_str().is_empty())

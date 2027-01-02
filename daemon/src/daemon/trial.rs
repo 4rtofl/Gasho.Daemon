@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
+use crate::util::panic_reason;
 
 /// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
 /// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
@@ -174,13 +175,7 @@ impl Daemon {
         }
         let d = self.clone();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
-            use std::io::Write;
-            // Not eprintln!, which panics when it cannot be written (util::print_log).
-            let _ = writeln!(
-                std::io::stderr(),
-                "{} [gasho-daemon] stopped on trial: {why}",
-                crate::util::iso_time(crate::util::now_ms())
-            );
+            crate::log_error!("stopped on trial: {}", panic_reason(&why));
             tokio::spawn(async move { d.quit(1).await });
         });
         let previous = std::panic::take_hook();
@@ -314,6 +309,7 @@ pub(super) mod tests {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: dir.join("claude-dir"),
@@ -486,6 +482,11 @@ pub(super) mod tests {
             roles[3]["recommended"],
             serde_json::json!({ "effort": "medium", "hard": "xhigh" })
         );
+        // 4rtofl/Gasho.Daemon#655
+        assert_eq!(
+            own["commander"],
+            serde_json::json!({ "agent": "antigravity", "model": "gemini-4-neon" })
+        );
         // 4rtofl/Gasho.Daemon#511: also how the screen tells that gasho-daemon goes by the usage limits.
         assert_eq!(own["limits"], serde_json::json!({ "worker": 90, "commander": 95 }));
         let models = own["models"].as_array().unwrap();
@@ -543,6 +544,19 @@ pub(super) mod tests {
         assert!(!now.again(asked).g2rusl);
     }
 
+    // 4rtofl/Gasho.Daemon#651: an app sends `gasshoMode` only where both have it.
+    #[tokio::test]
+    async fn the_gassho_mode_is_among_what_an_input_takes_and_what_claude_codes_sessions_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        let has = |v: &Value| v.as_array().is_some_and(|a| a.contains(&json!("gasshoMode")));
+        assert!(has(&told["features"]), "{told}");
+        assert!(super::super::CLAUDE_OPERATIONS.contains(&gasho_protocol::AgentOperation::GasshoMode));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_repositories_gh_can_clone_are_listed() {
         let dir = tempfile::tempdir().unwrap();
@@ -875,6 +889,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
 
     // 4rtofl/Gasho.Epic#1682: on macOS, what gasho-daemon starts while it asks the new version for `hooks relay` can get
     // the pipe of the answer, which then does not end: the version was taken for one without it.
+    #[cfg(unix)]
     #[test]
     fn as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay() {
         const FOLDER: &str = "GASHO_TEST_QUIT_IN";
@@ -944,7 +959,8 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(current_version(&layout).as_deref(), Some(DAEMON_VERSION));
     }
 
-    // 4rtofl/Gasho.Epic#1425
+    // 4rtofl/Gasho.Epic#1425. On Windows, no path is too long for it.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_version_on_trial_without_its_hook_socket_ends_though_its_port_answers_and_the_version_before_says_why() {
         let dir = tempfile::tempdir().unwrap();

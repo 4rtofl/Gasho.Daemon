@@ -214,7 +214,7 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
         assert!(remove().await.unwrap_err().contains("作業中"));
         f.registry(mine, json!({ "pid": mine, "sessionId": "mine", "status": "idle" }));
         let id = d
-            .schedule_create("mine", "続けて", crate::util::now_ms() + 600_000)
+            .schedule_create("mine", "続けて", crate::util::now_ms() + 600_000, InputFrom::Scheduled)
             .scheduled_id
             .unwrap();
         assert!(remove().await.unwrap_err().contains("予約"));

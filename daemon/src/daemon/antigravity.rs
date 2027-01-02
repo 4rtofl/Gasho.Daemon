@@ -33,18 +33,19 @@ use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::{js_len, now_ms};
+use crate::util::{aside, js_len, now_ms, shown};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
 /// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
-/// "/", be told to simplify its replies, be put in Plan, and be given a goal. It has no "!" (agy asks before every
+/// "/", be told to simplify its replies, be put in the Gassho mode, be put in Plan, and be given a goal. It has no "!" (agy asks before every
 /// command), no work in the background, and is not forked: ACP's session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 6] = [
+const AGY_OPERATIONS: [AgentOperation; 7] = [
     AgentOperation::Effort,
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Simplify,
+    AgentOperation::GasshoMode,
     AgentOperation::Plan,
     AgentOperation::Goal,
 ];
@@ -149,7 +150,7 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
             crate::codex_acp::CODEX.name,
             &bin,
             &[],
-            "/",
+            gasho_os::fs::root(),
             env,
             handler,
         ))
@@ -855,7 +856,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of {} {e}", flavor.name);
-                if e == LOGIN || e == QWEN_LOGIN || e == QWEN_NO_KEY {
+                if [LOGIN, QWEN_LOGIN, QWEN_NO_KEY].contains(&shown(&e).as_str()) {
                     return error(e);
                 }
                 error(format!("{} のセッションを起動できませんでした：{e}", flavor.name))
@@ -914,7 +915,10 @@ impl Daemon {
                 }
                 Err(e) if e == NO_RECORD => {}
                 Err(e) => {
-                    log!("could not open {name}'s conversation {session_id} again {e}");
+                    log!(
+                        "could not open {name}'s conversation {session_id} again {e}",
+                        e = aside(&e)
+                    );
                     return Some(error(e));
                 }
             }
@@ -973,6 +977,7 @@ impl Daemon {
             },
             shell,
             simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             ..AgyInput::default()
         };
         if !files.is_empty() {
@@ -1090,5 +1095,5 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

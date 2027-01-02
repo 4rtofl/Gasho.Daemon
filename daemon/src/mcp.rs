@@ -30,6 +30,9 @@ pub const TOOLS_OPTION: &str = "--tools";
 pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
 pub const SET_STEPS: &str = "set_steps";
+/// The key of a tool's `_meta` that has Claude Code load the tool from the start, not when it looks for it with
+/// ToolSearch (https://code.claude.com/docs/en/mcp). Its start does not wait for the server because of it.
+const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
 /// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, and the
 /// browser tools. Every session is given the figures' and the steps' each time it starts (Tools::ALL, also when it
@@ -85,6 +88,8 @@ pub struct StartOptions {
     pub orchestration: bool,
     /// It is a subtask that another session gave: what it is kept to.
     pub subtask: Option<Subtask>,
+    /// In the Gassho mode from its first message on (gassho_mode.rs).
+    pub gassho_mode: bool,
 }
 
 impl Tools {
@@ -273,14 +278,15 @@ impl Tools {
 /// newest.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The tools it serves, as tools/list says them.
+/// The tools it serves, as tools/list says them. Those for writing a reply (the figures', the steps' and the cards')
+/// are marked to load from the start (ALWAYS_LOAD); the screen and orchestration tools are not.
 fn tools(on: Tools) -> Value {
     let mut list = Vec::new();
     if on.visuals {
-        list.extend(visual_tools());
+        list.extend(visual_tools().map(always_load));
     }
     if on.steps {
-        list.push(steps::tool(SET_STEPS));
+        list.push(always_load(steps::tool(SET_STEPS)));
     }
     if on.screen {
         list.extend(screen::list());
@@ -289,12 +295,18 @@ fn tools(on: Tools) -> Value {
         list.extend(browser::list());
     }
     if on.g2rusl {
-        list.extend(g2_tools());
+        list.extend(g2_tools().map(always_load));
     }
     if on.orchestration {
         list.extend(orchestration::list());
     }
     Value::Array(list)
+}
+
+/// The tool, marked to load from the start.
+fn always_load(mut tool: Value) -> Value {
+    tool["_meta"] = json!({ ALWAYS_LOAD: true });
+    tool
 }
 
 fn visual_tools() -> [Value; 2] {

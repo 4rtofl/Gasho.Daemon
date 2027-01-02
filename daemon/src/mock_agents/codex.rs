@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use gasho_os::unix_socket::{UnixListener, UnixStream, listens};
 use serde_json::{Value, json};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -239,7 +239,7 @@ fn socket_of(home: &Path) -> PathBuf {
         });
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        .map_or_else(gasho_os::fs::short_temp, PathBuf::from);
     base.join(format!("gasho-mock-codex-{hash:016x}")).join(SOCKET)
 }
 
@@ -251,7 +251,7 @@ fn daemon_start() -> i32 {
         return 1;
     };
     let socket = socket_of(&home);
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if listens(&socket) {
         println!("{}", json!({ "status": "alreadyRunning", "socketPath": socket }));
         return 0;
     }
@@ -262,22 +262,21 @@ fn daemon_start() -> i32 {
             return 1;
         }
     };
-    use std::os::unix::process::CommandExt;
-    let started = std::process::Command::new(exe)
+    let mut server = std::process::Command::new(exe);
+    server
         .args(["mock-agent", "codex", "app-server", "serve"])
         .arg(&home)
         .arg(&socket)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
+        .stderr(std::process::Stdio::null());
+    let started = gasho_os::process::spawn_group(&mut server);
     if let Err(e) = started {
         eprintln!("could not start the mock app-server: {e}");
         return 1;
     }
     for _ in 0..100 {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if listens(&socket) {
             println!("{}", json!({ "status": "started", "socketPath": socket }));
             return 0;
         }
@@ -296,10 +295,7 @@ fn daemon_stop() -> i32 {
         .ok()
         .and_then(|p| p.trim().parse::<i32>().ok())
     {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
+        gasho_os::process::signal(pid, gasho_os::process::SIGTERM);
     }
     let _ = std::fs::remove_file(dir.join(PID_FILE));
     let _ = std::fs::remove_file(&socket);
@@ -983,7 +979,8 @@ impl Server {
                 | Step::SendFile { .. }
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_) => {}
+                | Step::OlderPageError(_)
+                | Step::AutoMode => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }

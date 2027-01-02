@@ -25,11 +25,13 @@ cd "$(dirname "$0")/.."
   cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml --features api-2-1 --target-dir plugin-host/probe/target/api-2-1
 } >&2
 
-export GASHO_WASM_PROBE="$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm"
-export GASHO_WASM_PROBE_2_0="$PWD/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm"
-export GASHO_WASM_PROBE_2_1="$PWD/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm"
-export GASHO_HUB_PROBE="$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm"
-export GASHO_HUB_PROBE_2_1="$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm"
+# On Windows (Git Bash), as its programs take a path.
+here=$(pwd -W 2>/dev/null || pwd)
+export GASHO_WASM_PROBE="$here/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm"
+export GASHO_WASM_PROBE_2_0="$here/wasm-host/probe/target/api-2-0/wasm32-wasip3/release/gasho_wasm_probe.wasm"
+export GASHO_WASM_PROBE_2_1="$here/wasm-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_wasm_probe.wasm"
+export GASHO_HUB_PROBE="$here/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm"
+export GASHO_HUB_PROBE_2_1="$here/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm"
 
 [ $# -eq 0 ] || exec "$@"
 printf '%s\n' \

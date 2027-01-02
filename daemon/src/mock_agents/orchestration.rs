@@ -6,6 +6,8 @@
 // screen tool's does (mock_agents/screen.rs), which starts the subtasks as real sessions, of the mocks. A file cannot
 // know what the machine offers nor the ids of the sessions started: the mock fills them in, as an agent would from the
 // answers before.
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 
 use super::scenario::clip;
@@ -20,6 +22,12 @@ pub const NO_TOOLS_TEXT: &str = "このセッションには、オーケスト�
 
 /// What the mock says when a call was refused as a whole, and the turn ends.
 pub const REFUSED_TEXT: &str = "オーケストレーションの道具が断ったので、ここで止めます。";
+
+/// Begins the folder of a subtask that the person has not trusted: a folder of UNTRUSTED_DIR, made as it is given.
+const UNTRUSTED: &str = "{untrusted}/";
+
+/// In the mocks' folder: the mock of Claude Code asks whether to trust those in it, each time it starts in one.
+pub const UNTRUSTED_DIR: &str = "untrusted";
 
 /// How much of a subtask's reply is shown, in characters.
 const REPLY_SHOWN: usize = 80;
@@ -56,20 +64,53 @@ pub struct Giving {
     started: Option<Vec<Value>>,
     /// SUBTASKS, by the last answer.
     subtasks: String,
+    /// The mocks' folder.
+    home: Option<PathBuf>,
 }
 
 impl Giving {
+    pub fn in_home(home: Option<PathBuf>) -> Giving {
+        Giving {
+            home,
+            ..Giving::default()
+        }
+    }
+
     /// The input of a call as the mock makes it: a subtask that names neither a role nor an agent goes to the agents of
-    /// the roster in turn, and a collect without sessions waits for those that the turn gave.
+    /// the roster in turn, one that names an agent alone to its first model, one in a folder of UNTRUSTED works there,
+    /// and a collect without sessions waits for those that the turn gave.
     pub fn input(&self, tool: &str, input: Value) -> Value {
         let mut input = input;
         if tool == DELEGATE && !self.models.is_empty() {
             let tasks = input.get_mut("tasks").and_then(Value::as_array_mut);
             for (task, (agent, model)) in tasks.into_iter().flatten().zip(self.models.iter().cycle()) {
-                if task.get("role").is_none() && task.get("agent").is_none() {
-                    task["agent"] = agent.clone();
+                if task.get("role").is_some() || task.get("model").is_some() {
+                    continue;
+                }
+                let model = match task.get("agent") {
+                    None => {
+                        task["agent"] = agent.clone();
+                        Some(model)
+                    }
+                    Some(named) => self.models.iter().find(|(a, _)| a == named).map(|(_, m)| m),
+                };
+                if let Some(model) = model {
                     task["model"] = model.clone();
                 }
+            }
+        }
+        for task in input
+            .get_mut("tasks")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let name = task["folder"].as_str().and_then(|f| f.strip_prefix(UNTRUSTED));
+            if let (Some(name), Some(home)) = (name, &self.home) {
+                let folder = home.join(UNTRUSTED_DIR).join(name);
+                // gasho-daemon says so of one that is not there.
+                let _ = std::fs::create_dir_all(&folder);
+                task["folder"] = json!(folder);
             }
         }
         if tool == COLLECT

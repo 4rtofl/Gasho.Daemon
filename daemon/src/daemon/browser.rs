@@ -137,7 +137,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use serde_json::{Value, json};
 
@@ -200,8 +199,10 @@ mod tests {
     }
 
     // 4rtofl/Gasho.Daemon#430, 3: the question is one of the session's, and answered as they are
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_question_about_a_site_is_the_sessions_and_its_answer_goes_to_the_tool() {
+        use std::time::Duration;
         if crate::browser::no_chromium() {
             return;
         }

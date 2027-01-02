@@ -7,7 +7,6 @@
 // Testing, of one version named here with its size and SHA-256: nothing is unpacked before both match, and it is put in
 // place whole, by a rename.
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::release::{Asset, download_telling};
@@ -56,10 +55,6 @@ pub fn for_this_machine() -> Option<Download> {
     })
 }
 
-fn is_program(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 /// Chrome, Chromium or Edge as this machine has it. `path` is PATH. The programs themselves come before their wrappers
 /// in PATH, which add processes of their own that hold the pipes. One from a snap is left out: it may not read the
 /// state folder nor take the pipes.
@@ -99,12 +94,14 @@ fn installed(path: &str, home: &Path) -> Option<PathBuf> {
     let of_a_snap = |p: &Path| {
         let snap = |p: &Path| p.components().any(|c| c == Component::Normal("snap".as_ref()));
         snap(p)
-            || std::fs::canonicalize(p).is_ok_and(|p| snap(&p))
+            || gasho_os::fs::real_path(p).is_ok_and(|p| snap(&p))
             // Ubuntu's /usr/bin/chromium-browser is a script that runs the snap.
             || std::fs::metadata(p).is_ok_and(|m| m.len() < 64 * 1024)
                 && std::fs::read_to_string(p).is_ok_and(|s| s.contains("/snap/bin/"))
     };
-    candidates.into_iter().find(|p| is_program(p) && !of_a_snap(p))
+    candidates
+        .into_iter()
+        .find(|p| gasho_os::fs::is_program(p) && !of_a_snap(p))
 }
 
 /// The program to draw with. `dir` is where the downloaded one is put.
@@ -129,7 +126,7 @@ pub fn bars_sandbox(proc: &Path) -> bool {
 
 /// The downloaded program of `d`, once it is in place.
 pub(super) fn downloaded(dir: &Path, d: &Download) -> Option<PathBuf> {
-    Some(dir.join(&d.version).join(PROGRAM)).filter(|p| is_program(p))
+    Some(dir.join(&d.version).join(PROGRAM)).filter(|p| gasho_os::fs::is_program(p))
 }
 
 /// Downloads `d` into `dir`, and removes the versions before it. Blocks. What does not match its size and SHA-256 is
@@ -149,7 +146,7 @@ pub fn fetch(dir: &Path, d: &Download, told: &mut dyn FnMut(u64)) -> Result<Path
         download_telling(&d.url, &d.asset, &zip, told).map_err(|e| e.replace("manifest.json ", "決めてある値"))?;
         let into = tmp.join("chromium");
         unzip(&zip, &into).map_err(|e| format!("Chromium を展開できませんでした：{e}"))?;
-        if !is_program(&into.join(PROGRAM)) {
+        if !gasho_os::fs::is_program(&into.join(PROGRAM)) {
             return Err(format!("取ってきた Chromium に {PROGRAM} がありません。"));
         }
         let to = dir.join(&d.version);
@@ -252,11 +249,11 @@ fn unzip(zip: &Path, into: &Path) -> Result<(), String> {
             return Err(bad("大きさ"));
         }
         out.flush().map_err(io)?;
-        let exec = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        out.set_permissions(std::fs::Permissions::from_mode(exec)).map_err(io)?;
+        drop(out);
+        gasho_os::fs::make_program_if(&to, mode & 0o111 != 0).map_err(io)?;
     }
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) mod tests;

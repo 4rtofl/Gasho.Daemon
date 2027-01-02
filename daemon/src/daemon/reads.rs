@@ -25,7 +25,7 @@ use crate::git_graph::read_git_graph;
 use crate::log;
 use crate::media::{MediaFailed, file_in, mime_of, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
-use crate::util::{home_dir, now_ms};
+use crate::util::{aside, filed, home_dir, now_ms};
 use crate::worktrees::gone_folders;
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
@@ -151,7 +151,7 @@ impl Daemon {
                     Ok(Limits::Codex(l)) => codex = Some(l),
                     Ok(Limits::Antigravity(a)) => antigravity = Some(a),
                     Err(e) => {
-                        log!("could not read the plan's usage limits {e}");
+                        log!("could not read the plan's usage limits {e}", e = aside(&e));
                         error = Some(e);
                     }
                 }
@@ -175,7 +175,11 @@ impl Daemon {
                         ..ok()
                     },
                     Err(e) => {
-                        log!("could not read GitHub's issues and pull requests: {}", e.message);
+                        log!(
+                            "could not read GitHub's issues and pull requests: {}{}",
+                            aside(&e.message),
+                            filed(format!(" ({:?})", e.kind))
+                        );
                         CommandResult {
                             github_error: Some(e.kind),
                             ..failed(&e.message)
@@ -215,7 +219,7 @@ impl Daemon {
                         ..ok()
                     },
                     Err(e) => {
-                        log!("could not resolve GitHub refs from context: {e}");
+                        log!("could not resolve GitHub refs from context: {e}", e = aside(&e));
                         failed(&e)
                     }
                 };
@@ -303,7 +307,10 @@ impl Daemon {
         if let Some(read) = over_acp {
             return read
                 .map_err(|e| {
-                    log!("codex-acp did not tell the usage limits of the account {id} {e}");
+                    log!(
+                        "codex-acp did not tell the usage limits of the account {id} {e}",
+                        e = aside(&e)
+                    );
                     "Codex の使用量の上限を読めませんでした。".to_string()
                 })?
                 .map(Limits::Codex)
@@ -316,7 +323,10 @@ impl Daemon {
             None => self.accounts.read_codex_limits(id).await,
         }
         .map_err(|e| {
-            log!("Codex did not tell the usage limits of the account {id} {e}");
+            log!(
+                "Codex did not tell the usage limits of the account {id} {e}",
+                e = aside(&e)
+            );
             "Codex の使用量の上限を読めませんでした。".to_string()
         })?;
         limits_of(snapshot_of_read(&answer), None, now_ms())
@@ -495,7 +505,7 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
 

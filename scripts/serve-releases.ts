@@ -6,14 +6,14 @@
 // update (scripts/check-update.sh): point GASHO_DAEMON_RELEASES at what it prints. The folder holds a release per
 // version, as pack.ts builds it in dist/release (scripts/next-release.ts puts one there):
 //
-//   <dir>/<version>/manifest.json, install.sh, gasho-daemon-<platform>.tar.gz
+//   <dir>/<version>/manifest.json, install.sh, install.ps1, gasho-daemon-<platform>.tar.gz
 //
 // and it answers:
 //
-//   /daemon/<version>/manifest.json, /daemon/<version>/install.sh     the file
+//   /daemon/<version>/manifest.json, …/install.sh, …/install.ps1      the file
 //   /daemon/<version>/<tarball>                                       302 to /github/…, which is 302 to /assets/… (the
 //                                                                     two redirects of the real one), the file at last
-//   /daemon/latest.json, /daemon/install.sh                           the --latest version's, else 404 (pre-releases only)
+//   /daemon/latest.json, /daemon/install.sh, /daemon/install.ps1      the --latest version's, else 404 (pre-releases only)
 //
 //   node scripts/serve-releases.ts <dir> [--port N] [--host H] [--latest VERSION]
 //
@@ -39,7 +39,7 @@ export function route(o: Options, url: string): { file: string } | { redirect: s
     return fs.existsSync(f) && fs.statSync(f).isFile() ? f : undefined;
   };
   const [top, a, b] = parts;
-  if (parts.length === 2 && top === "daemon" && (a === "latest.json" || a === "install.sh") && o.latest) {
+  if (parts.length === 2 && top === "daemon" && (a === "latest.json" || a === "install.sh" || a === "install.ps1") && o.latest) {
     const f = file(o.latest, a === "latest.json" ? "manifest.json" : a);
     if (f) return { file: f };
   }

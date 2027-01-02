@@ -11,15 +11,16 @@ SPDX-License-Identifier: MPL-2.0
 | パス | 返すもの |
 |---|---|
 | `/daemon/install.sh` | 最新のリリースの `install.sh`（GitHub の `releases/latest/download/install.sh`） |
+| `/daemon/install.ps1` | 最新のリリースの `install.ps1`（Windows） |
 | `/daemon/latest.json` | 最新のリリースの `manifest.json` |
 | `/daemon/stable/install.sh` | `/daemon/install.sh` と同じ |
 | `/daemon/stable/latest.json` | `/daemon/latest.json` と同じ |
-| `/daemon/<版>/install.sh`・`/daemon/<版>/manifest.json` | tag `daemon-v<版>` のリリースのもの（pre-release も） |
-| `/daemon/<版>/gasho-daemon-<platform>.tar.gz` | `https://github.com/4rtofl/Gasho.Daemon/releases/download/daemon-v<版>/<ファイル>` への 302 |
+| `/daemon/<版>/install.sh`・`/daemon/<版>/install.ps1`・`/daemon/<版>/manifest.json` | tag `daemon-v<版>` のリリースのもの（pre-release も） |
+| `/daemon/<版>/gasho-daemon-<platform>.tar.gz`・`/daemon/<版>/gasho-plugin-host-windows-x64.tar.gz` | `https://github.com/4rtofl/Gasho.Daemon/releases/download/daemon-v<版>/<ファイル>` への 302 |
 
 - `install.sh` と JSON は、Worker が GitHub から取って（GitHub のリダイレクトをたどる）200 で返す。`Content-Type` は `text/plain; charset=utf-8`・`application/json`
 - tarball は Worker を通さない。Worker は GitHub に問い合わせずに 302 を返し、GitHub がさらにファイルの置き場（`release-assets.githubusercontent.com`）へ 302 する。取る側（curl の `-L`、ureq）は、2 段のリダイレクトをたどる。無い版・無いファイルは、たどった先で GitHub が 404 を返す
-- 受け付けるのは、`x.y.z`（`/^\d{1,9}\.\d{1,9}\.\d{1,9}$/`）の版と、上のファイル名（platform は `darwin-arm64`・`linux-x64`）だけ。ほかは 404。メソッドは GET と HEAD だけ（ほかは 405）
+- 受け付けるのは、`x.y.z`（`/^\d{1,9}\.\d{1,9}\.\d{1,9}$/`）の版と、上のファイル名（platform は `darwin-arm64`・`linux-x64`・`windows-x64`）だけ。ほかは 404。メソッドは GET と HEAD だけ（ほかは 405）
 - GitHub が 404 を返したものは 404。GitHub の `releases/latest` は pre-release を返さないので、pre-release しか無いあいだ（`DAEMON_PRERELEASE=true`）、`/daemon/install.sh` と `/daemon/latest.json` は 404 になる。リリースに `install.sh` が無い版（1.0.0。#25 で足す）の `install.sh` も 404
 - GitHub が 404 のほかの失敗を返したとき・つながらないとき・5 秒のうちにファイルを送り終えないときは、GitHub の同じファイルへの 302 を返す（`Cache-Control: no-store`。キャッシュしない）。取る側は、GitHub から直接取る。取れなかった理由はログに出す
 - キャッシュ：GitHub から取ったものは、Cloudflare の Cache API に、200 は 5 分、404 は 1 分置く（キーはパス。クエリは見ない）。応答の `Cache-Control` も同じ長さ（`public, max-age=300`・`max-age=60`）。tarball の 302 と、受け付けないパスの 404 は `max-age=300`。そのため、新しいリリースを公開してから `/daemon/latest.json` などに出るまで、最長 5 分（それまで 404 だったものは 1 分）かかる

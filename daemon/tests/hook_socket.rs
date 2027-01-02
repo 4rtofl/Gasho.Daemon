@@ -8,6 +8,8 @@
 // when gasho-daemon starts (4rtofl/Gasho.Epic#1555), in a settings file of the test's own (GASHO_CLAUDE_DIR). And its
 // log, which goes to the stdout of the process, where the tests of the crate have the test harness's
 // (4rtofl/Gasho.Epic#1626).
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -143,7 +145,9 @@ impl Home {
             .env("GASHO_HOOK_PORT", self.port.to_string())
             .env("GASHO_HUB_URL", "ws://127.0.0.1:1/ws/daemon")
             .env("GASHO_PLUGINS", "none")
-            .env("GASHO_HIBERNATE", "off");
+            .env("GASHO_HIBERNATE", "off")
+            // Everything it logs is on stdout then, which is a file here (Running::log).
+            .env("GASHO_DAEMON_RUNLOG", "off");
         for bin in ["CLAUDE", "CODEX", "AGY", "QWEN", "CODEX_ACP", "GH"] {
             c.env(format!("GASHO_{bin}_BIN"), "/nonexistent/gasho-test");
         }

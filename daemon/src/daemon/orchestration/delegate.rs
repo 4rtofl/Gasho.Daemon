@@ -19,10 +19,11 @@ use tokio::time::Instant;
 
 use super::super::Daemon;
 use super::reroute::{Given, passed};
+use super::trust::{Waiting, waits_for};
 use super::{Offer, candidates, model_of, own_effort, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
 use crate::antigravity::SessionAccount;
-use crate::launch::{InputFrom, MAX_INPUT, Switches};
+use crate::launch::{InputFrom, MAX_INPUT, Switches, Trust};
 use crate::log;
 use crate::managed::random_hex;
 use crate::mcp::StartOptions;
@@ -30,7 +31,7 @@ use crate::orchestration::access::{Access, Subtask, already_allowed, set_in_fold
 use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
-use crate::util::js_len;
+use crate::util::{aside, js_len};
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
@@ -56,7 +57,7 @@ const NOT_CARRIED: &str = "次の変更（notIncluded）は、このサブタス
 pub(crate) struct Subtasks {
     unstarted: Mutex<Vec<Unstarted>>,
     /// git makes one worktree at a time: two at once can want the same lock.
-    worktrees: tokio::sync::Mutex<()>,
+    pub(super) worktrees: tokio::sync::Mutex<()>,
 }
 
 struct Unstarted {
@@ -122,6 +123,30 @@ impl Subtasks {
         let told = told.map(|u| (u.name.clone(), u.error.clone())).collect();
         all.retain(|u| u.by != by || u.error.is_none());
         told
+    }
+}
+
+/// Why a subtask has no session.
+#[derive(Debug)]
+pub(super) enum NotStarted {
+    /// The person has not trusted its folder, of which Claude Code points out this. Only with Trust::Ask and
+    /// Trust::Shown, which are for when they can be asked.
+    Untrusted(Vec<String>),
+    For(String),
+}
+
+impl NotStarted {
+    pub(super) fn why(self) -> String {
+        match self {
+            NotStarted::Untrusted(_) => "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
+            NotStarted::For(why) => why,
+        }
+    }
+}
+
+impl From<String> for NotStarted {
+    fn from(why: String) -> Self {
+        NotStarted::For(why)
     }
 }
 
@@ -278,7 +303,7 @@ fn held_to_its_folder(giver: &Giver, folder: &str) -> String {
 
 /// Whether `folder` is inside a git work tree and outside git's metadata (`.git`, submodule git dirs, bare repos).
 pub(super) async fn in_git_worktree(folder: &Path) -> bool {
-    let Ok(real) = tokio::fs::canonicalize(folder).await else {
+    let Ok(real) = gasho_os::fs::real_path_async(folder).await else {
         return false;
     };
     let Ok(out) = crate::git::git(&real, &["rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"]).await else {
@@ -289,12 +314,12 @@ pub(super) async fn in_git_worktree(folder: &Path) -> bool {
 }
 
 /// The real path of `folder`, which a task of `giver` names; none when it is the giver's own.
-async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, String> {
+pub(super) async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, String> {
     if !Path::new(folder).is_absolute() {
         return Err(format!("folder は、絶対パスで渡してください：{folder}"));
     }
-    let real = tokio::fs::canonicalize(folder).await.ok();
-    if real.is_some() && real == tokio::fs::canonicalize(&giver.at.cwd).await.ok() {
+    let real = gasho_os::fs::real_path_async(folder).await.ok();
+    if real.is_some() && real == gasho_os::fs::real_path_async(&giver.at.cwd).await.ok() {
         return Ok(None);
     }
     if !giver.leaves_its_folder(true) {
@@ -317,7 +342,7 @@ async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, Str
 pub(super) struct Pick {
     pub(super) offer: Offer,
     pub(super) effort: Option<String>,
-    /// The level the person fixed for the role or its candidate, which `effort` is the nearest to.
+    /// The level fixed for the role or its candidate, which `effort` is the nearest to.
     pub(super) fixed: Option<OrchestrationEffort>,
     /// The candidates of its role passed over for their usage limits, the best first.
     pub(super) rerouted: Vec<OrchestrationRerouted>,
@@ -670,9 +695,14 @@ impl Daemon {
                     // The work of the session that gave it was handed on meanwhile.
                     if let Some(by) = by.filter(|by| *by != giver.at.session_id)
                         && let Ok(started) = &r
-                        && let Some(id) = started["session"].as_str()
                     {
-                        d.give_to(&[id.to_string()], &by).await;
+                        match started["session"].as_str() {
+                            Some(id) => d.give_to(&[id.to_string()], &by).await,
+                            None => d.trusts.hand_on(&giver.at.session_id, &by),
+                        }
+                    }
+                    if r.as_ref().is_ok_and(|t| t["status"] == "waiting") {
+                        d.emit_sessions();
                     }
                     r
                 });
@@ -693,14 +723,15 @@ impl Daemon {
                 Ok(Ok(Err(e))) => e,
                 Ok(Err(e)) => e.to_string(),
             };
-            log!("a subtask of {me} did not start: {error}");
+            log!("a subtask of {me} did not start: {error}", error = aside(&error));
             self.subtasks.end(number, None);
             tasks.push(json!({ "name": name, "status": "failed", "error": error }));
         }
         Ok(with_unread(json!({ "tasks": tasks }), unread))
     }
 
-    /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away.
+    /// Starts one subtask, and sends it its instructions. A worktree made for one that does not start is taken away, also
+    /// when it waits for the person to trust its folder: it is made again then.
     async fn start_subtask(self: &Arc<Self>, giver: &Giver, mut task: Task, name: String) -> Result<Value, String> {
         if let Some(folder) = task.folder.take() {
             task.folder = other_folder(giver, &folder).await?;
@@ -757,19 +788,35 @@ impl Daemon {
             outcome: None,
             task: task.clone(),
         };
-        let started = self.start_subtask_in(giver, given, &p, &|| Ok(())).await;
+        let trust = if self.can_ask_to_trust() { Trust::Ask } else { Trust::No };
+        let started = self.start_subtask_in(giver, given.clone(), &p, trust, &|| Ok(())).await;
         let (id, warning) = match started {
             Ok(s) => s,
             Err(e) => {
                 if let Some(m) = &made
                     && let Err(left) = remove_worktree(&m.worktree, true, true).await
                 {
-                    log!("left the worktree of a subtask that did not start: {left}");
+                    log!(
+                        "left the worktree of a subtask that did not start: {left}",
+                        left = aside(&left)
+                    );
                 }
-                return Err(e);
+                let warnings = match e {
+                    NotStarted::For(why) => return Err(why),
+                    NotStarted::Untrusted(warnings) => warnings,
+                };
+                log!(
+                    "the subtask {} of {} waits for the person to trust {folder}",
+                    aside(&name),
+                    giver.at.session_id
+                );
+                let answer =
+                    json!({ "name": name, "status": "waiting", "reason": waits_for(folder), "folder": folder });
+                self.trusts.ask(Waiting::new(giver, given, p.effort, folder, warnings));
+                return Ok(answer);
             }
         };
-        log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        log!("{} gave the subtask {id} ({})", giver.at.session_id, aside(&name));
         let Pick {
             offer,
             effort,
@@ -835,26 +882,32 @@ impl Daemon {
     }
 
     /// The session of a subtask, started with its instructions on the model of `p`: its id, and what was not as asked.
-    /// `go`: why it is not to work after all, looked at once more when it is ready to; it is removed then.
+    /// `untrusted`: what Claude Code is told when it asks whether to trust another folder than the giver's. `go`: why it
+    /// is not to work after all, looked at once more when it is ready to; it is removed then.
     pub(super) async fn start_subtask_in(
         self: &Arc<Self>,
         giver: &Giver,
         given: Given,
         p: &Pick,
+        untrusted: Trust,
         go: &(dyn Fn() -> Result<(), String> + Sync),
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Option<String>), NotStarted> {
         let offer = &p.offer;
         let sub = giver.keeps(given.task.isolation, offer.agent, given.base.clone());
         if let Some(why) = self.kept_from(&sub, offer.agent, Path::new(&given.cwd)).await {
-            return Err(format!(
-                "{why}、このエージェントには任せられません。別のエージェントを選んでください。"
-            ));
+            return Err(
+                format!("{why}、このエージェントには任せられません。別のエージェントを選んでください。").into(),
+            );
         }
         // A session of Claude Code works in a folder that Claude Code trusts already; a worktree is that of a commit of
         // it, and with another agent's session the settings of the folder are not read (Subtask::claude_args). Of
         // another folder nothing is known: whether to trust it is the person's to say.
-        let trust =
-            !giver.elsewhere && (giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree);
+        let trust = if giver.elsewhere {
+            untrusted
+        } else {
+            (giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree).into()
+        };
+        let can_ask = matches!(trust, Trust::Ask | Trust::Shown(_));
         let started = self
             .launch_with_profile(
                 &given.cwd,
@@ -878,11 +931,14 @@ impl Daemon {
             )
             .await;
         let Some(id) = started.session_id.filter(|_| started.ok) else {
+            if let Some(warnings) = started.trust_warnings.filter(|_| can_ask) {
+                return Err(NotStarted::Untrusted(warnings));
+            }
             let mut why = started.error.unwrap_or_else(|| "起動できませんでした。".into());
             if let (Some(true), Some(folder)) = (started.needs_trust, &given.task.folder) {
                 why += &format!("利用者が {folder} で Claude Code を一度起動し、信頼すると、任せられます。");
             }
-            return Err(why);
+            return Err(why.into());
         };
         let branch = given.branch.clone();
         // Only Claude Code in auto mode is known to commit without asking. The git folder of a worktree is outside of it:
@@ -906,7 +962,7 @@ impl Daemon {
         let drop_it = async |why: String| {
             self.remove(&id).await;
             self.reroutes.forget(&id);
-            Err(why)
+            Err(NotStarted::For(why))
         };
         if let Err(why) = go() {
             return drop_it(why).await;
@@ -984,7 +1040,9 @@ impl Daemon {
 
 /// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).
 async fn real_folders(cwd: &Path) -> (PathBuf, PathBuf) {
-    let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
+    let folder = gasho_os::fs::real_path_async(cwd)
+        .await
+        .unwrap_or_else(|_| cwd.to_path_buf());
     let top = match crate::git::worktree_of(&folder).await {
         Some(w) => PathBuf::from(w.path),
         None => folder.clone(),

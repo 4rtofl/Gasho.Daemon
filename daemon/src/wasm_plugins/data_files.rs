@@ -6,12 +6,11 @@
 //! would open any path as gasho-daemon, past what the component may read: only a file in its data-dir is taken, opened
 //! here without following a symbolic link, and gh is given a copy the component cannot change.
 
-use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, FromRawFd as _};
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use gasho_os::fs::OpenPrivate as _;
 
 use super::gh_args;
 
@@ -51,7 +50,7 @@ const NOT_IN_DATA_DIR: &str = "gh に渡せるのは、プラグインの data-d
 
 fn read(data_dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
     let inside = path.strip_prefix(data_dir).map_err(|_| NOT_IN_DATA_DIR.to_string())?;
-    let file = open_inside(data_dir, inside).map_err(|e| format!("{NOT_IN_DATA_DIR}（{e}）"))?;
+    let file = gasho_os::fs::open_inside(data_dir, inside).map_err(|e| format!("{NOT_IN_DATA_DIR}（{e}）"))?;
     let mut text = Vec::new();
     file.take(MAX_TEXT + 1)
         .read_to_end(&mut text)
@@ -60,36 +59,6 @@ fn read(data_dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
         return Err("1 MiB を超えています。".into());
     }
     Ok(text)
-}
-
-/// The regular file `path` of `dir`, each part opened in the one before it, none of them a symbolic link: what the
-/// component puts there meanwhile cannot lead outside.
-fn open_inside(dir: &Path, path: &Path) -> std::io::Result<File> {
-    use std::os::unix::ffi::OsStrExt as _;
-    let mut at = File::open(dir)?;
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
-        };
-        let name = std::ffi::CString::new(name.as_bytes())?;
-        // Not blocking: a FIFO waits for a writer when it is opened.
-        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        if parts.peek().is_some() {
-            flags |= libc::O_DIRECTORY;
-        }
-        // SAFETY: openat(2) with an open folder and a NUL-terminated name; it returns a descriptor of ours, or -1.
-        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: fd was just opened, and nothing else owns it.
-        at = unsafe { File::from_raw_fd(fd) };
-    }
-    if !at.metadata()?.is_file() {
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
-    }
-    Ok(at)
 }
 
 /// A new file that only this user may read, with `text`.
@@ -104,7 +73,7 @@ fn write(text: &[u8]) -> std::io::Result<PathBuf> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&path)?;
     if let Err(e) = file.write_all(text) {
         let _ = std::fs::remove_file(&path);
@@ -113,5 +82,5 @@ fn write(text: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -229,13 +229,14 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
         "simplify",
+        "gasshoMode",
         "plan",
         "goal",
         "orchestration",
@@ -307,6 +308,14 @@
         "models"
       ],
       "type": "object"
+    },
+    "AppFeature": {
+      "description": "What an app takes beyond what every one does (features): \"machine.sessions\" (only the sessions that changed, rather than the whole machine), \"session.trustFolder\" (it shows SessionInfo.trustRequests, and sends what the person answers).",
+      "enum": [
+        "machine.sessions",
+        "session.trustFolder"
+      ],
+      "type": "string"
     },
     "AskedOption": {
       "additionalProperties": false,
@@ -2511,6 +2520,22 @@
             "machine": {
               "type": "string"
             },
+            "type": {
+              "const": "monitor.watch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
             "repo": {
               "type": "string"
             },
@@ -3038,6 +3063,9 @@
             "g2rusl": {
               "type": "boolean"
             },
+            "gasshoMode": {
+              "type": "boolean"
+            },
             "machine": {
               "type": "string"
             },
@@ -3311,6 +3339,9 @@
               },
               "type": "array"
             },
+            "gasshoMode": {
+              "type": "boolean"
+            },
             "goal": {
               "type": "boolean"
             },
@@ -3558,6 +3589,39 @@
             "machine",
             "requestId",
             "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "trust": {
+              "type": "boolean"
+            },
+            "trustRequest": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.trustFolder",
+              "type": "string"
+            }
+          },
+          "required": [
+            "machine",
+            "requestId",
+            "sessionId",
+            "trust",
+            "trustRequest",
             "type"
           ],
           "type": "object"
@@ -4944,8 +5008,7 @@
             },
             "features": {
               "items": {
-                "const": "machine.sessions",
-                "type": "string"
+                "$ref": "#/definitions/AppFeature"
               },
               "type": "array"
             },
@@ -5367,7 +5430,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
         },
         "setupTools": {
@@ -6529,6 +6592,26 @@
         {
           "additionalProperties": false,
           "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "sample": {
+              "$ref": "#/definitions/MonitorSample"
+            },
+            "type": {
+              "const": "machine.monitor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "days": {
               "additionalProperties": {
                 "items": {
@@ -7469,9 +7552,13 @@
         {
           "const": "simplify",
           "type": "string"
+        },
+        {
+          "const": "gasshoMode",
+          "type": "string"
         }
       ],
-      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`)."
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's `gasshoMode`)."
     },
     "InputFile": {
       "additionalProperties": false,
@@ -7615,6 +7702,24 @@
       ],
       "type": "object"
     },
+    "MachineHost": {
+      "additionalProperties": false,
+      "description": "The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by the Gasho server to the browsers and the apps, never to a gasho-daemon.",
+      "properties": {
+        "mark": {
+          "description": "The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits, random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent when it could not be kept.",
+          "type": "string"
+        },
+        "os": {
+          "$ref": "#/definitions/MachineOs"
+        },
+        "osName": {
+          "description": "What a Linux calls itself (\"Ubuntu\": NAME of its os-release).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "MachineInfo": {
       "additionalProperties": false,
       "description": "A working server: a machine that runs Claude Code and gasho-daemon.",
@@ -7696,6 +7801,10 @@
         },
         "canManageAntigravityAccounts": {
           "description": "Whether gasho-daemon saves several accounts of Antigravity too, and answers account.login.start, account.login.code, account.login.cancel, account.logout and account.default.set for agent \"antigravity\" (`accounts.antigravity`). Absent from an older one.",
+          "type": "boolean"
+        },
+        "canMonitor": {
+          "description": "Whether gasho-daemon reads what the hardware monitor shows (monitor.watch, 4rtofl/Gasho.Epic#2234). Absent from an older one, and from an older Gasho server.",
           "type": "boolean"
         },
         "canPickAccount": {
@@ -7809,6 +7918,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on, as it last told, also while it is offline. Absent from an older gasho-daemon or Gasho server."
         },
         "id": {
           "description": "Id issued when the machine was registered.",
@@ -7927,6 +8040,15 @@
       ],
       "type": "object"
     },
+    "MachineOs": {
+      "description": "The kind of a machine's OS.",
+      "enum": [
+        "macos",
+        "linux",
+        "windows"
+      ],
+      "type": "string"
+    },
     "MachineUsage": {
       "additionalProperties": false,
       "description": "What the Gasho server knows of a working server's plan usage (usage.get): kept in memory, also while it is offline.",
@@ -7968,6 +8090,221 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "MonitorDisk": {
+      "additionalProperties": false,
+      "description": "A file system of a working server, in bytes.",
+      "properties": {
+        "fs": {
+          "description": "Its kind (\"ext4\", \"apfs\").",
+          "type": "string"
+        },
+        "mount": {
+          "description": "Where it is mounted (\"/\"). Up to 100 characters.",
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/definitions/Int"
+        },
+        "used": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "mount",
+        "total",
+        "used"
+      ],
+      "type": "object"
+    },
+    "MonitorGpu": {
+      "additionalProperties": false,
+      "description": "A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is here: gasho-daemon never repeats an earlier value.",
+      "properties": {
+        "clockMaxMhz": {
+          "$ref": "#/definitions/Int"
+        },
+        "clockMhz": {
+          "$ref": "#/definitions/Int",
+          "description": "The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read."
+        },
+        "id": {
+          "description": "The same GPU's in every sample: its PCI address on Linux (\"0000:01:00.0\", lowercase), \"apple\" on Apple silicon.",
+          "type": "string"
+        },
+        "memoryTotal": {
+          "$ref": "#/definitions/Int"
+        },
+        "memoryUsed": {
+          "$ref": "#/definitions/Int",
+          "description": "Its own memory, in bytes."
+        },
+        "name": {
+          "description": "Up to 100 characters.",
+          "type": "string"
+        },
+        "unreadable": {
+          "description": "Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.",
+          "enum": [
+            "driver",
+            "permission",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        "usage": {
+          "description": "How busy it is, 0 to 100.",
+          "type": "number"
+        },
+        "vendor": {
+          "enum": [
+            "nvidia",
+            "amd",
+            "intel",
+            "apple",
+            "other"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MonitorNet": {
+      "additionalProperties": false,
+      "description": "A network interface of a working server.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "rxBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        },
+        "txBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "name",
+        "rxBytesPerSec",
+        "txBytesPerSec"
+      ],
+      "type": "object"
+    },
+    "MonitorSample": {
+      "additionalProperties": false,
+      "description": "What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was read (ms since the epoch, the working server's clock)."
+        },
+        "cpu": {
+          "additionalProperties": false,
+          "description": "`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.",
+          "properties": {
+            "cores": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "load1": {
+              "type": "number"
+            },
+            "usage": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "usage"
+          ],
+          "type": "object"
+        },
+        "diskIo": {
+          "additionalProperties": false,
+          "description": "What the physical disks read and write, all together.",
+          "properties": {
+            "readBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "writeBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "readBytesPerSec",
+            "writeBytesPerSec"
+          ],
+          "type": "object"
+        },
+        "disks": {
+          "description": "The largest first, up to 8. Neither those in memory nor those over the network.",
+          "items": {
+            "$ref": "#/definitions/MonitorDisk"
+          },
+          "type": "array"
+        },
+        "gpus": {
+          "description": "Up to 16. Absent: they could not be told; []: there is none.",
+          "items": {
+            "$ref": "#/definitions/MonitorGpu"
+          },
+          "type": "array"
+        },
+        "memory": {
+          "additionalProperties": false,
+          "description": "In bytes. `used` is MachineMemory.used.",
+          "properties": {
+            "swapTotal": {
+              "$ref": "#/definitions/Int"
+            },
+            "swapUsed": {
+              "$ref": "#/definitions/Int"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            },
+            "used": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "total",
+            "used"
+          ],
+          "type": "object"
+        },
+        "net": {
+          "additionalProperties": false,
+          "description": "What the physical interfaces receive and send: all together, and each (up to 8).",
+          "properties": {
+            "interfaces": {
+              "items": {
+                "$ref": "#/definitions/MonitorNet"
+              },
+              "type": "array"
+            },
+            "rxBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "txBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "rxBytesPerSec",
+            "txBytesPerSec"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "at"
       ],
       "type": "object"
     },
@@ -8014,8 +8351,26 @@
     },
     "OrchestrationDefaults": {
       "additionalProperties": false,
-      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+      "description": "What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the person chooses one (absent from an older gasho-daemon). The effort level of each role is \"recommended\", but for a candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
       "properties": {
+        "commander": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "type": "object"
+        },
         "limits": {
           "additionalProperties": false,
           "description": "Absent from a gasho-daemon that goes by no usage limit.",
@@ -8045,7 +8400,7 @@
             "properties": {
               "candidates": {
                 "items": {
-                  "$ref": "#/definitions/OrchestrationModel"
+                  "$ref": "#/definitions/OrchestrationCandidate"
                 },
                 "type": "array"
               },
@@ -8239,7 +8594,7 @@
     },
     "OrchestrationRole": {
       "additionalProperties": true,
-      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\". An `effort` other than \"recommended\" without `candidates` also replaces those that gasho-daemon has for its own candidates of the role.",
       "properties": {
         "candidates": {
           "items": {
@@ -14453,6 +14808,10 @@
         "connected": {
           "type": "boolean"
         },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and the apps, as `update`."
+        },
         "id": {
           "description": "The id of its registered device.",
           "type": "string"
@@ -14744,6 +15103,10 @@
             "$ref": "#/definitions/NotificationKind"
           },
           "type": "array"
+        },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on: a working server whose `host` has the same mark is on it. Absent from an older one."
         },
         "orchestration": {
           "$ref": "#/definitions/OrchestrationSettings",
@@ -15106,6 +15469,13 @@
         "tokens": {
           "$ref": "#/definitions/TokenUsage",
           "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it."
+        },
+        "trustRequests": {
+          "description": "A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted: what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a gasho-daemon before it was added.",
+          "items": {
+            "$ref": "#/definitions/TrustRequest"
+          },
+          "type": "array"
         },
         "ultracode": {
           "type": "boolean"
@@ -15642,6 +16012,43 @@
         "index",
         "uuid",
         "prompt"
+      ],
+      "type": "object"
+    },
+    "TrustRequest": {
+      "additionalProperties": false,
+      "description": "Whether to trust a folder in Claude Code and start the subtask that was given in it.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When the person was first asked (ms since the epoch)."
+        },
+        "folder": {
+          "description": "The folder, by its real path.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name of the subtask's session.",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of the sort.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "folder",
+        "warnings",
+        "at"
       ],
       "type": "object"
     },

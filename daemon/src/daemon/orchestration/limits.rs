@@ -19,7 +19,7 @@ use crate::accounts::Agent;
 use crate::log;
 use crate::orchestration::Task;
 use crate::orchestration::limits::{Hit, Window, near, windows_of_antigravity, windows_of_claude, windows_of_codex};
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// How old what was read may be to go by it; as long, a plan is not asked for again, nor after it did not answer.
 const FRESH_MS: i64 = 5 * 60_000;
@@ -68,6 +68,17 @@ impl KnownLimits {
     pub(super) fn stopped_at(&self, plan: Plan, window: Window, at: i64) {
         let until = window.resets_at.unwrap_or(at + UNTOLD_MS);
         self.reached.lock().unwrap().push(Reached { plan, window, until });
+    }
+
+    /// The account `gone` of `agent` is `into` now: a limit that a session stopped at holds for that one. What was read
+    /// is read again.
+    pub(in crate::daemon) fn rename(&self, agent: Agent, gone: &str, into: &str) {
+        for r in self.reached.lock().unwrap().iter_mut() {
+            if r.plan.0 == agent && r.plan.1 == gone {
+                r.plan.1 = into.into();
+            }
+        }
+        self.read.lock().unwrap().remove(&(agent, gone.to_string()));
     }
 
     /// The limit of `plan` that keeps its model `id`, shown as `name`, from being used now: one that a session stopped
@@ -175,7 +186,10 @@ impl Daemon {
             // Of its own: it goes on when it is no longer waited for.
             tokio::spawn(async move {
                 if let Err(e) = d.usage_of(Some(kind), Some(&account)).await {
-                    log!("could not read the usage limits of {kind}'s account {account}; its models are used: {e}");
+                    log!(
+                        "could not read the usage limits of {kind}'s account {account}; its models are used: {e}",
+                        e = aside(&e)
+                    );
                 }
             })
         });

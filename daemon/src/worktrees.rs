@@ -6,10 +6,10 @@
 // lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. Also
 // which worktrees' folders are gone (worktree.check), and the worktrees made for subtasks (daemon/orchestration), and
 // what was changed in them.
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gasho_os::fs::native;
 use gasho_protocol::{Int, WorktreeChanges};
 use serde::Serialize;
 
@@ -49,6 +49,11 @@ async fn git_with(
 
 const QUICK: Duration = Duration::from_secs(15);
 
+/// The setting with which git runs none of the repository's hooks.
+fn no_hooks() -> String {
+    format!("core.hooksPath={}", gasho_os::fs::no_folder())
+}
+
 /// A worktree that may be removed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemovableWorktree {
@@ -67,8 +72,8 @@ async fn is_main_worktree(top: &Path) -> Option<bool> {
         .await
         .ok()?;
     let mut lines = out.lines();
-    let own = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
-    let shared = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
+    let own = gasho_os::fs::real_path_async(top.join(lines.next()?)).await.ok()?;
+    let shared = gasho_os::fs::real_path_async(top.join(lines.next()?)).await.ok()?;
     Some(own == shared)
 }
 
@@ -78,7 +83,7 @@ pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> 
     if !Path::new(dir).is_absolute() {
         return Err("フォルダーを絶対パスで指定してください。".into());
     }
-    let Ok(real) = tokio::fs::canonicalize(dir).await else {
+    let Ok(real) = gasho_os::fs::real_path_async(dir).await else {
         return Err(format!("フォルダーがありません：{dir}"));
     };
     let real = real.to_string_lossy().into_owned();
@@ -257,9 +262,9 @@ pub async fn add_worktree(cwd: &Path, name: &str, at: Option<&str>) -> Result<Ad
         return Err("このフォルダーは git のリポジトリではないため、worktree を作れません。".into());
     };
     let mut lines = out.lines();
-    let top = PathBuf::from(lines.next().unwrap_or_default());
-    let inside = lines.next().unwrap_or_default().to_string();
-    let outer = lines.next().map_or_else(|| top.clone(), PathBuf::from);
+    let top = PathBuf::from(native(lines.next().unwrap_or_default()));
+    let inside = native(lines.next().unwrap_or_default());
+    let outer = lines.next().map_or_else(|| top.clone(), |outer| native(outer).into());
     let at = at.unwrap_or("HEAD");
     let Ok(base) = git(cwd, &["rev-parse", "--verify", "--quiet", at], QUICK).await else {
         return Err("このリポジトリにはまだコミットがないため、worktree を作れません。".into());
@@ -276,17 +281,8 @@ pub async fn add_worktree(cwd: &Path, name: &str, at: Option<&str>) -> Result<Ad
     };
     let path = folder.join(name);
     let shown = path.to_string_lossy().into_owned();
-    let args: [&str; 9] = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "worktree",
-        "add",
-        "--quiet",
-        "-b",
-        name,
-        &shown,
-        &base,
-    ];
+    let no_hooks = no_hooks();
+    let args: [&str; 9] = ["-c", &no_hooks, "worktree", "add", "--quiet", "-b", name, &shown, &base];
     git(cwd, &args, FILES_TIMEOUT)
         .await
         .map_err(|e| format!("worktree を作れませんでした：{}", git_message(&e)))?;
@@ -367,14 +363,13 @@ async fn carry_with(cwd: &Path, scratch: &Path) -> Result<Carried, String> {
         return Err(format!("git rev-parse の答えを読めませんでした：{out}"));
     };
     let copy = scratch.join("index");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(scratch)
+    gasho_os::fs::create_private_dir(scratch)
         .and_then(|()| copy_index(&cwd.join(index), &copy))
         .map_err(|e| format!("index を写せませんでした：{e}"))?;
     let copy = copy.to_string_lossy();
+    let no_hooks = no_hooks();
     let git = async |args: &[&str], stdin: Option<&[u8]>| {
-        let quiet = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+        let quiet = ["-c", "core.fsmonitor=false", "-c", &no_hooks];
         let env = [
             ("GIT_INDEX_FILE", copy.as_ref()),
             ("GIT_AUTHOR_NAME", "Gasho"),
@@ -518,7 +513,7 @@ pub async fn remove_worktree(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;

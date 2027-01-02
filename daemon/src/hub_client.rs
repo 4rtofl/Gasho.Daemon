@@ -17,6 +17,35 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::config::NoNewUrl;
 use crate::log;
+use crate::util::{aside, filed};
+
+/// What a Gasho server says in words that are always the same: why it closes a machine's connection, and why it does not
+/// take what /api/handover gives it. The files of the log have these, and no other words of it (`said_by_hub`).
+const HUB_SAYS: [&str; 13] = [
+    "hello first",
+    "invalid credentials",
+    "registration revoked",
+    "replaced by a new connection",
+    "this working server is not registered",
+    "bad origin",
+    "cross-origin request",
+    "send application/json",
+    "request too large",
+    "invalid JSON",
+    "the handover is not as expected",
+    "internal error",
+    "not found",
+];
+
+/// A reason that the Gasho server gives, in a line of the log. In words of its own it may have anything, as the name of a
+/// session: then the files have only the code or the status it came with.
+pub fn said_by_hub(reason: &str) -> String {
+    if reason.is_empty() || HUB_SAYS.contains(&reason) {
+        reason.into()
+    } else {
+        aside(reason)
+    }
+}
 
 /// Close code the Gasho server uses for unknown or revoked registrations.
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
@@ -170,6 +199,26 @@ impl Hub {
     }
 }
 
+/// What the direct way (direct.rs) does in place of a connection to the Gasho server.
+impl Hub {
+    /// What is sent from now on goes out, as once the Gasho server welcomed gasho-daemon.
+    pub fn opened(&self) {
+        *self.since.lock().unwrap() = Some(Instant::now());
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn closed(&self) {
+        self.ready.store(false, Ordering::SeqCst);
+    }
+
+    /// A message of this many bytes was taken.
+    pub fn taken(&self, len: usize) {
+        let _ = self
+            .pending
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(len)));
+    }
+}
+
 /// The type of a message, from its JSON (which starts with it).
 fn kind_of(text: &str) -> &str {
     text.strip_prefix(r#"{"type":""#)
@@ -293,6 +342,13 @@ pub struct Connector {
     out: mpsc::UnboundedReceiver<String>,
 }
 
+impl Connector {
+    /// What is sent, for who takes it in place of the Gasho server (direct.rs).
+    pub fn into_parts(self) -> (Hub, mpsc::UnboundedReceiver<String>) {
+        (self.hub, self.out)
+    }
+}
+
 pub fn new() -> (Hub, Connector) {
     let (out_tx, out) = mpsc::unbounded_channel::<String>();
     let hub = Hub {
@@ -336,6 +392,30 @@ pub async fn opens(server: &str) -> bool {
     matches!(opened, Ok(Ok(_)))
 }
 
+/// Why connections to each URL do not open, so that one that stays the same does not fill the log.
+#[derive(Default)]
+struct Failures(HashMap<String, (String, u32)>);
+
+impl Failures {
+    /// The line for one more failure: when why is not what it was the last time, and at every tenth time.
+    fn told(&mut self, url: &str, why: &str) -> Option<String> {
+        let (last, times) = self.0.entry(url.into()).or_default();
+        if last != why {
+            (*last, *times) = (why.into(), 0);
+        }
+        *times += 1;
+        match *times {
+            1 => Some(format!("hub: cannot connect to {url}: {why}")),
+            n if n % 10 == 0 => Some(format!("hub: cannot connect to {url}: {why} ({n} times)")),
+            _ => None,
+        }
+    }
+
+    fn connected(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (None); but
 /// orchestration.settings that cannot be read stand for none, not to go on by those sent before.
 fn message_of(text: &str) -> Option<HubToDaemon> {
@@ -347,7 +427,10 @@ fn message_of(text: &str) -> Option<HubToDaemon> {
     if m["type"] != "orchestration.settings" {
         return None;
     }
-    log!("could not read the settings of the orchestration, so it goes by Gasho's own {e}");
+    log!(
+        "could not read the settings of the orchestration, so it goes by Gasho's own {}",
+        aside(&e)
+    );
     Some(HubToDaemon::OrchestrationSettings {
         settings: OrchestrationSettings::default(),
     })
@@ -376,9 +459,14 @@ pub fn connect(
         let mut trying: Option<(String, String)> = None;
         // Why the URL it named last is not followed: told once, not at each attempt.
         let mut told: Option<NoNewUrl> = None;
+        let mut failures = Failures::default();
         loop {
             let target = trying.as_ref().map_or_else(|| url.clone(), |(_, ws)| ws.clone());
             let mut opened = false;
+            // Why no connection was opened.
+            let mut unopened: Option<String> = None;
+            // What ended it, when neither end closed it.
+            let mut cut = String::new();
             let close = match timeout(OPEN_WITHIN, tokio_tungstenite::connect_async(target.as_str())).await {
                 Ok(Ok((ws, _))) => {
                     opened = true;
@@ -406,6 +494,7 @@ pub fn connect(
                                                 h.ready.store(true, Ordering::SeqCst);
                                                 backoff = Duration::from_secs(1);
                                                 told = None;
+                                                failures.connected();
                                                 log!("hub: connected to {target}");
                                                 if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
                                                     log!("hub: the Gasho server moved from {} to {server}", f.server);
@@ -419,11 +508,15 @@ pub fn connect(
                                             }
                                         }
                                         Some(Ok(Message::Close(frame))) => {
-                                            close = frame.map(|f| (u16::from(f.code), f.reason.to_string()));
+                                            close = frame.map(|f| (u16::from(f.code), said_by_hub(&f.reason)));
                                             break;
                                         }
                                         Some(Ok(_)) => {}
-                                        Some(Err(_)) | None => break,
+                                        Some(Err(e)) => {
+                                            cut = e.to_string();
+                                            break;
+                                        }
+                                        None => break,
                                     }
                                 }
                                 text = out_rx.recv(), if h.connected() => {
@@ -435,7 +528,10 @@ pub fn connect(
                                     let _ = h.pending.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
                                     match sent {
                                         Ok(Ok(())) => {}
-                                        Ok(Err(_)) => break,
+                                        Ok(Err(e)) => {
+                                            cut = e.to_string();
+                                            break;
+                                        }
                                         Err(_) => {
                                             log_gone();
                                             break;
@@ -447,12 +543,25 @@ pub fn connect(
                     }
                     close
                 }
-                Ok(Err(_)) | Err(_) => None,
+                Ok(Err(e)) => {
+                    unopened = Some(e.to_string());
+                    None
+                }
+                Err(_) => {
+                    unopened = Some(format!("no answer within {} seconds", OPEN_WITHIN.as_secs()));
+                    None
+                }
             };
             let was_ready = h.ready.swap(false, Ordering::SeqCst);
             let (code, reason) = close.unwrap_or((u16::from(CloseCode::Abnormal), String::new()));
             if was_ready {
-                log!("hub: disconnected ({code} {reason})");
+                // stdout has the line as it was before the log had files, without it.
+                log!("hub: disconnected ({code} {reason}{})", filed(&cut));
+            } else {
+                let why = unopened.unwrap_or_else(|| format!("closed before it was taken ({code} {reason}{cut})"));
+                if let Some(line) = failures.told(&target, &why) {
+                    log!("{line}");
+                }
             }
             // The Gasho server that was named did not take the daemon: back to the URL in daemon.json, which is
             // left as it is.
@@ -595,6 +704,7 @@ mod tests {
         WelcomeThenStall,
         WelcomeThenClose,
         Close(u16),
+        CloseSaying(u16, &'static str),
     }
 
     async fn fake_hub(answers: Vec<Answer>) -> (String, Log, Arc<tokio::sync::Notify>) {
@@ -622,15 +732,18 @@ mod tests {
                     if let Some(Ok(Message::Text(t))) = ws.next().await {
                         seen.lock().unwrap().push(t.to_string());
                     }
-                    let close = |code: u16| {
+                    let close = |code: u16, reason: &'static str| {
                         Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
                             code: CloseCode::from(code),
-                            reason: "".into(),
+                            reason: reason.into(),
                         }))
                     };
                     match answer {
                         Answer::Close(code) => {
-                            let _ = ws.send(close(code)).await;
+                            let _ = ws.send(close(code, "")).await;
+                        }
+                        Answer::CloseSaying(code, reason) => {
+                            let _ = ws.send(close(code, reason)).await;
                         }
                         Answer::Welcome | Answer::WelcomeThenStall | Answer::WelcomeThenClose => {
                             let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
@@ -639,7 +752,7 @@ mod tests {
                             }
                             if matches!(answer, Answer::WelcomeThenClose) {
                                 closing.notified().await;
-                                let _ = ws.send(close(1001)).await;
+                                let _ = ws.send(close(1001, "")).await;
                             }
                         }
                     }
@@ -970,6 +1083,127 @@ mod tests {
         assert_eq!(hellos.lock().unwrap().len(), 2);
         assert_eq!(*paths.lock().unwrap(), vec!["/ws/daemon", "/.well-known/gasho-hub"]);
         assert_eq!(moved.lock().unwrap().len(), 1);
+    }
+
+    /// What was logged of `what` so far.
+    fn logged(what: &str) -> Vec<String> {
+        let all = crate::util::LOGGED.lock().unwrap();
+        all.iter().filter(|l| l.contains(what)).cloned().collect()
+    }
+
+    // 4rtofl/Gasho.Daemon#637, 8
+    #[tokio::test]
+    async fn why_it_cannot_connect_is_logged_once_while_it_is_the_same() {
+        // A server that is no Gasho server, and a port that nothing listens on.
+        let (web, paths) = fake_web(None).await;
+        let closed = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let (_web, _rx, _) = start(&web);
+        let (_closed, _rx2, _) = start(&closed);
+        let ws = |url: &str| crate::config::daemon_url(url).unwrap();
+        let asked = || paths.lock().unwrap().iter().filter(|p| *p == "/ws/daemon").count();
+        until("three attempts", || asked() >= 3).await;
+        for (url, why) in [(&web, "404"), (&closed, "refused")] {
+            let told = logged(&format!("hub: cannot connect to {}: ", ws(url)));
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].to_lowercase().contains(why), "{told:?}");
+            // So it is in the files of the log.
+            assert_eq!(crate::util::kept_with(&told[0]), told);
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#637: a reason in words of its own is not kept in the files of the log, which have its code.
+    #[tokio::test]
+    async fn why_the_gasho_server_closed_is_kept_in_the_files_of_the_log_only_as_one_of_its_fixed_reasons() {
+        const OWN: &str = "full, as of the merger with Litware";
+        for (code, reason, kept) in [
+            (1013, OWN, "…"),
+            (1008, "hello first", "hello first"),
+            (1008, "hello first, Litware", "…"),
+            (4002, "replaced by a new connection", "replaced by a new connection"),
+        ] {
+            let (hub_url, hellos, _) = fake_hub(vec![Answer::CloseSaying(code, reason)]).await;
+            let (_hub, _rx, _) = start(&hub_url);
+            until("a second hello", || hellos.lock().unwrap().len() >= 2).await;
+            let line = |reason: &str| {
+                let url = crate::config::daemon_url(&hub_url).unwrap();
+                format!("hub: cannot connect to {url}: closed before it was taken ({code} {reason})")
+            };
+            crate::util::assert_logged(&line(reason), &line(kept));
+        }
+        assert_eq!(crate::util::kept_with("Litware"), Vec::<String>::new());
+    }
+
+    // The registration is refused: the daemon ends, and says why (daemon.rs).
+    #[tokio::test]
+    async fn the_reason_of_a_rejection_is_told_as_it_is_and_kept_only_as_one_of_its_fixed_reasons() {
+        for (reason, kept) in [
+            ("invalid credentials", "invalid credentials"),
+            ("gone, says Litware", "…"),
+        ] {
+            let (hub_url, _, _) = fake_hub(vec![Answer::CloseSaying(CLOSE_INVALID_CREDENTIALS, reason)]).await;
+            let (_hub, mut rx, _) = start(&hub_url);
+            let HubEvent::Rejected(told) = next_event(&mut rx).await else {
+                panic!("not rejected");
+            };
+            assert_eq!(crate::util::shown(&told), reason);
+            assert_eq!(crate::util::kept(&told), kept);
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#637, 8
+    #[tokio::test]
+    async fn a_connection_closed_before_the_welcome_or_cut_after_it_says_why() {
+        let (hub_url, hellos, _) = fake_hub(vec![Answer::Close(1013)]).await;
+        let (_hub, _rx, _) = start(&hub_url);
+        until("a second hello", || hellos.lock().unwrap().len() >= 2).await;
+        let told = logged(&format!(
+            "hub: cannot connect to {}: ",
+            crate::config::daemon_url(&hub_url).unwrap()
+        ));
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("1013"), "{told:?}");
+
+        // Cut without a closing frame, as when the Gasho server dies.
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_hub, mut rx, _) = start(&format!("http://{}", l.local_addr().unwrap()));
+        let (s, _) = l.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        ws.send(Message::text(r#"{"type":"welcome"}"#)).await.unwrap();
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        drop(ws);
+        // stdout as it was before there were files of the log, which have why it was cut.
+        const CUT: &str = "hub: disconnected (1006 ";
+        until("why it was cut", || {
+            crate::util::kept_with(CUT)
+                .iter()
+                .any(|l| l.len() > "hub: disconnected (1006 )".len())
+        })
+        .await;
+        assert!(logged(CUT).iter().all(|l| l == "hub: disconnected (1006 )"));
+    }
+
+    #[test]
+    fn a_reason_that_stays_is_told_again_at_every_tenth_time_and_at_once_when_it_changes() {
+        let mut f = Failures::default();
+        let told: Vec<_> = (0..21).filter_map(|_| f.told("ws://a", "refused")).collect();
+        assert_eq!(
+            told,
+            [
+                "hub: cannot connect to ws://a: refused",
+                "hub: cannot connect to ws://a: refused (10 times)",
+                "hub: cannot connect to ws://a: refused (20 times)",
+            ]
+        );
+        assert!(f.told("ws://a", "404").is_some());
+        assert!(f.told("ws://b", "404").is_some());
+        assert!(f.told("ws://a", "404").is_none());
+        // Once connected, the same reason is news again.
+        f.connected();
+        assert!(f.told("ws://a", "404").is_some());
     }
 
     #[tokio::test]

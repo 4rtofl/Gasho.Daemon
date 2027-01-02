@@ -21,11 +21,12 @@ use super::limits::KnownLimits;
 use super::{Offer, model_of};
 use crate::accounts::{Agent, ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
-use crate::managed::ManagedSession;
+use crate::managed::{ManagedSession, QueuedInput};
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::limits::{self, Window};
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{Collect, Isolation, Task};
+use crate::util::now_ms;
 
 const SID: &str = "s-1";
 
@@ -70,10 +71,10 @@ fn roster(guide: &Guide, offered: &[Offer]) -> Value {
 #[test]
 fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
     let offered = [
-        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "high"]),
+        offer(AgentKind::Antigravity, "gemini-4-neon", &["low", "high"]),
         offer(AgentKind::Claude, "opus", &["high"]),
         // Its model has the name of a candidate, but it is another's API.
-        api("fable"),
+        api("sonnet"),
     ];
     let models = |guide: &Guide, r: &str| -> Vec<String> {
         candidates(guide.role(r).unwrap(), &offered)
@@ -82,18 +83,18 @@ fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
             .collect()
     };
     let own = Guide::default();
-    assert_eq!(models(&own, "設計"), ["gemini-4-carbon", "opus"]);
-    assert_eq!(models(&own, "実装"), ["opus", "gemini-4-carbon"]);
+    assert_eq!(models(&own, "設計"), ["gemini-4-neon", "opus"]);
+    assert_eq!(models(&own, "設計レビュー"), ["opus", "gemini-4-neon"]);
     assert!(models(&own, "軽量作業").is_empty());
 
     // In the order the person set: past an agent not logged in and an account that is gone, and an API connection only
     // by its account and the model it runs.
     let set = guide(json!({ "roles": [{ "name": "実装", "candidates": [
         { "agent": "codex", "model": "gpt-6.3-astra" },
-        { "agent": "claude", "account": "gone", "model": "fable" },
-        { "agent": "claude", "model": "fable" },
-        { "agent": "claude", "account": "api-1", "model": "fable" },
-        { "agent": "antigravity", "model": "gemini-4-carbon" },
+        { "agent": "claude", "account": "gone", "model": "sonnet" },
+        { "agent": "claude", "model": "sonnet" },
+        { "agent": "claude", "account": "api-1", "model": "sonnet" },
+        { "agent": "antigravity", "model": "gemini-4-neon" },
     ] }] }));
     let first = candidates(set.role("実装").unwrap(), &offered);
     assert_eq!(first, [&offered[2], &offered[0]]);
@@ -103,32 +104,25 @@ fn a_role_is_given_to_its_first_model_that_can_be_used_now() {
 #[test]
 fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_levels_and_roles() {
     let offered = [
-        offer(AgentKind::Claude, "haiku", &[]),
+        offer(AgentKind::Claude, "sonnet", &[]),
         offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "high"]),
         offer(AgentKind::Qwen, "qwen4-coder", &["low"]),
-        api("haiku"),
+        api("sonnet"),
     ];
     let r = roster(&Guide::default(), &offered);
     let models = r["models"].as_array().unwrap();
     assert_eq!(models.len(), 4);
     assert_eq!(
         (&models[0]["agent"], &models[0]["model"], &models[0]["name"]),
-        (&json!("claude"), &json!("haiku"), &json!("The haiku"))
+        (&json!("claude"), &json!("sonnet"), &json!("The sonnet"))
     );
     assert_eq!(models[0]["efforts"], json!([]));
     assert_eq!(models[0]["roles"], json!(["軽量作業"]));
-    assert!(models[0]["note"].as_str().unwrap().contains("安い"));
+    assert!(models[0]["note"].as_str().unwrap().contains("バグの修正"));
     assert_eq!(models[1]["efforts"], json!(["low", "high"]));
     assert_eq!(
         models[1]["roles"],
-        json!([
-            "コード調査",
-            "設計",
-            "設計レビュー",
-            "実装",
-            "コードレビュー",
-            "軽量作業"
-        ])
+        json!(["コード調査", "設計", "実装", "UI・フロントエンド"])
     );
     // A model Gasho knows nothing of: listed, with no guess about it.
     assert_eq!(
@@ -140,24 +134,18 @@ fn the_roster_has_the_offered_models_with_what_they_are_good_at_their_effort_lev
     assert!(models[3].get("note").is_none());
     assert_eq!(models[3]["roles"], json!([]));
 
-    let light = r["roles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["role"] == "軽量作業")
-        .unwrap();
+    let of = |name: &str| {
+        let roles = r["roles"].as_array().unwrap();
+        roles.iter().find(|r| r["role"] == name).unwrap()["candidates"].clone()
+    };
+    assert_eq!(of("軽量作業"), json!([{ "agent": "claude", "model": "sonnet" }]));
+    // With the effort level that Gasho has for a candidate alone.
     assert_eq!(
-        light["candidates"],
-        json!([{ "agent": "claude", "model": "haiku" }, { "agent": "codex", "model": "gpt-6.2-sol" }])
+        of("設計"),
+        json!([{ "agent": "codex", "model": "gpt-6.2-sol", "effort": "high" }])
     );
     // With nothing to use for a role, it says so with an empty list.
-    let ui = r["roles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["role"] == "UI・フロントエンド")
-        .unwrap();
-    assert_eq!(ui["candidates"], json!([]));
+    assert_eq!(of("設計レビュー"), json!([]));
     // Until the person fixes one, the effort level is the session's to choose.
     let efforts: Vec<&Value> = r["roles"].as_array().unwrap().iter().map(|r| &r["effort"]).collect();
     assert_eq!(efforts, [&json!("recommended"); 7]);
@@ -413,7 +401,7 @@ fn task(more: Value) -> Task {
 #[test]
 fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_nearest_effort_level() {
     let offered = [
-        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "medium", "high"]),
+        offer(AgentKind::Antigravity, "gemini-4-neon", &["low", "medium", "high"]),
         offer(AgentKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max"]),
         offer(AgentKind::Claude, "haiku", &[]),
         offer(
@@ -433,17 +421,16 @@ fn a_subtask_runs_on_the_first_model_of_its_role_or_on_the_one_it_names_at_the_n
     assert_eq!(picked(json!({ "role": "UI・フロントエンド" })), ("opus".into(), None));
     assert_eq!(
         picked(json!({ "role": "UI・フロントエンド", "agent": "antigravity", "effort": "high" })),
-        ("gemini-4-carbon".into(), e("high"))
+        ("gemini-4-neon".into(), e("high"))
     );
     // An agent and a model: that one, whatever the role says of it.
     let haiku = json!({ "agent": "claude", "model": "haiku", "role": "設計", "effort": "max" });
     // It has no effort levels: none is set.
     assert_eq!(picked(haiku), ("haiku".into(), None));
     // The nearest level below the one asked for, else the lowest.
-    let carbon =
-        |effort: &str| picked(json!({ "agent": "antigravity", "model": "gemini-4-carbon", "effort": effort })).1;
+    let neon = |effort: &str| picked(json!({ "agent": "antigravity", "model": "gemini-4-neon", "effort": effort })).1;
     assert_eq!(
-        (carbon("max"), carbon("xhigh"), carbon("low")),
+        (neon("max"), neon("xhigh"), neon("low")),
         (e("high"), e("high"), e("low"))
     );
     let sol = |effort: &str| picked(json!({ "agent": "codex", "model": "gpt-6.2-sol", "effort": effort })).1;
@@ -548,6 +535,101 @@ fn a_subtask_starts_at_the_effort_level_recommended_for_its_role_unless_another_
     }
 }
 
+// 4rtofl/Gasho.Daemon#655
+#[test]
+fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before_the_one_asked_for() {
+    let all = ["low", "medium", "high", "xhigh"];
+    let offered = [
+        offer(AgentKind::Claude, "opus", &all),
+        offer(AgentKind::Claude, "sonnet", &all),
+        offer(AgentKind::Codex, "gpt-6-luna", &all),
+    ];
+    let own = Guide::default();
+    let theirs = json!([{ "agent": "codex", "model": "gpt-6-luna" }]);
+    let theirs = guide(json!({ "roles": [{ "name": "軽量作業", "candidates": theirs }] }));
+    for (guide, more, model, effort, fixed) in [
+        (
+            &own,
+            json!({ "role": "軽量作業", "agent": "codex" }),
+            "gpt-6-luna",
+            Some("xhigh"),
+            Some("xhigh"),
+        ),
+        (
+            &own,
+            json!({ "role": "軽量作業", "agent": "codex", "effort": "low" }),
+            "gpt-6-luna",
+            Some("xhigh"),
+            Some("xhigh"),
+        ),
+        (
+            &own,
+            json!({ "role": "設計", "effort": "low" }),
+            "opus",
+            Some("high"),
+            Some("high"),
+        ),
+        // The others of the role are at its own.
+        (
+            &own,
+            json!({ "role": "軽量作業", "effort": "medium" }),
+            "sonnet",
+            Some("medium"),
+            None,
+        ),
+        // The person's candidates have none of Gasho's.
+        (
+            &theirs,
+            json!({ "role": "軽量作業", "effort": "low" }),
+            "gpt-6-luna",
+            Some("low"),
+            None,
+        ),
+    ] {
+        let p = pick(&task(more.clone()), guide, &offered).unwrap_or_else(|e| panic!("{more}: {e}"));
+        let level = p.fixed.map(|e| e.to_string());
+        assert_eq!(
+            (p.offer.model.as_str(), p.effort.as_deref(), level.as_deref()),
+            (model, effort, fixed),
+            "{more}"
+        );
+    }
+}
+
+// 4rtofl/Gasho.Daemon#655: what the person changed goes before what Gasho has.
+#[test]
+fn an_effort_level_the_person_sets_for_a_role_replaces_those_gasho_has_for_its_candidates() {
+    let offered = [offer(
+        AgentKind::Codex,
+        "gpt-6-luna",
+        &["low", "medium", "high", "xhigh"],
+    )];
+    let kept = json!([{ "agent": "codex", "model": "gpt-6-luna", "effort": "high" }]);
+    for (role, level) in [
+        (json!({ "name": "軽量作業", "effort": "low" }), "low"),
+        // Taken back, or as Gasho has the role itself.
+        (json!({ "name": "軽量作業" }), "xhigh"),
+        (json!({ "name": "軽量作業", "effort": "recommended" }), "xhigh"),
+        // Not one this version knows, and of another role.
+        (json!({ "name": "軽量作業", "effort": "ultra" }), "xhigh"),
+        (json!({ "name": "実装", "effort": "low" }), "xhigh"),
+        // That of the person's own candidate goes before it.
+        (
+            json!({ "name": "軽量作業", "effort": "low", "candidates": kept }),
+            "high",
+        ),
+    ] {
+        let guide = guide(json!({ "roles": [role] }));
+        let p = pick(&task(json!({ "role": "軽量作業" })), &guide, &offered).unwrap();
+        let fixed = p.fixed.map(|e| e.to_string());
+        assert_eq!(
+            (p.effort.as_deref(), fixed.as_deref()),
+            (Some(level), Some(level)),
+            "{role}"
+        );
+    }
+}
+
 // 4rtofl/Gasho.Daemon#507: gasho-hub does not know the roles gasho-daemon has, so it passes one with no candidates on.
 #[test]
 fn a_role_without_candidates_is_told_as_one_that_no_model_can_be_used_for_and_the_others_go_on() {
@@ -579,7 +661,7 @@ fn an_effort_level_the_person_fixed_goes_before_the_one_asked_for_and_recommende
         offer(AgentKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max"]),
         offer(AgentKind::Claude, "haiku", &[]),
         offer(AgentKind::Codex, "gpt-6.2-sol", &["low", "medium", "high"]),
-        offer(AgentKind::Antigravity, "gemini-4-carbon", &["low", "medium", "high"]),
+        offer(AgentKind::Antigravity, "gemini-helium", &["low", "medium", "high"]),
         offer(AgentKind::Qwen, "qwen4-coder", &["none", "low", "high"]),
     ];
     let guide = guide(json!({ "roles": [
@@ -587,7 +669,7 @@ fn an_effort_level_the_person_fixed_goes_before_the_one_asked_for_and_recommende
         { "name": "コードレビュー", "effort": "high", "candidates": [
             { "agent": "claude", "model": "opus", "effort": "recommended" },
             { "agent": "codex", "model": "gpt-6.2-sol", "effort": "max" },
-            { "agent": "antigravity", "model": "gemini-4-carbon" },
+            { "agent": "antigravity", "model": "gemini-helium" },
         ] },
         { "name": "軽量作業", "effort": "none", "candidates": [
             { "agent": "codex", "model": "gpt-6.2-sol" },
@@ -1011,6 +1093,12 @@ fn limited<'a>(
     }
 }
 
+/// What the tools go by with these models for the role "実装", in their order.
+fn built_on(offered: &[Offer]) -> Guide {
+    let candidates: Vec<OrchestrationModel> = offered.iter().map(model_of).collect();
+    guide(json!({ "roles": [{ "name": "実装", "candidates": candidates }] }))
+}
+
 // 4rtofl/Gasho.Daemon#511
 #[test]
 fn a_role_passes_over_the_models_under_a_usage_limit_and_says_which_and_why() {
@@ -1021,7 +1109,7 @@ fn a_role_passes_over_the_models_under_a_usage_limit_and_says_which_and_why() {
         offer(AgentKind::Antigravity, "gemini-4-carbon", &["low"]),
         offer(AgentKind::Antigravity, "gemini-4-neon", &["high"]),
     ];
-    let guide = Guide::default();
+    let guide = built_on(&offered);
     let near = limited(&[("opus", Near, Some(9_000)), ("gpt-6.3-astra", Reached, Some(5_000))]);
     let role = task(json!({ "role": "実装" }));
     let p = delegate::pick(&role, &guide, &offered, &[], &near).unwrap();
@@ -1075,7 +1163,7 @@ fn with_every_model_of_a_role_under_a_limit_the_one_reset_first_is_told_with_whe
     ];
     let role = task(json!({ "role": "実装" }));
     let refused = |limits: &[(&str, OrchestrationLimitKind, Option<i64>)]| {
-        delegate::pick(&role, &Guide::default(), &offered, &[], &limited(limits)).unwrap_err()
+        delegate::pick(&role, &built_on(&offered), &offered, &[], &limited(limits)).unwrap_err()
     };
     let (first, later) = (1_790_000_000_000, 1_790_100_000_000);
     let e = refused(&[
@@ -1312,13 +1400,41 @@ fn child_is(d: &Arc<Daemon>, id: &str, status: SessionStatus) {
 
 /// Has CHILD end its turn with these lines in its transcript.
 fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
+    child_wrote(dir, lines);
+    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+/// The transcript of CHILD has these lines.
+fn child_wrote(dir: &std::path::Path, lines: &[Value]) {
     let project = dir
         .join("claude-dir/projects")
         .join(crate::history::project_dir_name("/work"));
     std::fs::create_dir_all(&project).unwrap();
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
-    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+/// The Claude Code of CHILD, which is this process, wrote that it is in `status` at `at`. The daemon has not read it: its
+/// session stays as child_is made it.
+fn child_state(d: &Arc<Daemon>, dir: &std::path::Path, status: &str, at: i64) {
+    let pid = i64::from(std::process::id());
+    d.managed().get_mut(CHILD).unwrap().pid = Int(pid);
+    let sessions = dir.join("claude-dir/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let state = json!({ "pid": pid, "sessionId": CHILD, "status": status, "statusUpdatedAt": at });
+    std::fs::write(sessions.join(format!("{pid}.json")), state.to_string()).unwrap();
+}
+
+/// An input begins to be typed into CHILD at `at`, as what `gasho-daemon session send` sends.
+fn sent_to_child(d: &Arc<Daemon>, at: i64) -> QueuedInput {
+    let input = QueuedInput {
+        text: "指摘を直して".into(),
+        typing_at: Some(Int(at)),
+        ..QueuedInput::default()
+    };
+    let mut m = d.managed();
+    m.enqueue(CHILD, input);
+    m.next(CHILD, false).unwrap()
 }
 
 fn line(role: &str, block: Value) -> Value {
@@ -1383,6 +1499,79 @@ async fn read_whole(d: &Arc<Daemon>, first: &Value) -> String {
         next = reads_on(&t);
     }
     whole
+}
+
+// 4rtofl/Gasho.Daemon#622: until its status told of the new turn, it was told as done with the reply of the one before.
+#[tokio::test]
+async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_until_that_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let mut said = turn_ending_with("実装しました。");
+    child_said(&d, dir.path(), &said);
+    let wrote = |status: &str, at: i64| child_state(&d, dir.path(), status, at);
+    wrote("idle", now_ms() - 120_000);
+    let told = async || {
+        let t = told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+        (t["status"].clone(), t["reply"].clone())
+    };
+    let done = |reply: &str| (json!("done"), json!(reply));
+    let working = (json!("working"), Value::Null);
+    let typed = |at: i64| sent_to_child(&d, at);
+    assert_eq!(told().await, done("実装しました。"));
+
+    // What begins no turn (/rename) does not keep it at work for long.
+    typed(now_ms() - 60_000);
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, done("実装しました。"));
+
+    typed(now_ms());
+    assert_eq!(told().await, working, "while it is typed");
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, working, "before the turn tells of itself");
+
+    let text = |role: &str, text: &str| line(role, json!({ "type": "text", "text": text }));
+    wrote("busy", now_ms());
+    said.extend([text("user", "指摘を直して"), text("assistant", "直しはじめます。")]);
+    child_wrote(dir.path(), &said);
+    assert_eq!(told().await, working, "on the way");
+
+    said.push(text("assistant", "直しました。"));
+    child_wrote(dir.path(), &said);
+    wrote("idle", now_ms());
+    assert_eq!(told().await, done("直しました。"));
+}
+
+#[tokio::test]
+async fn a_subtask_on_claude_code_sent_more_is_told_as_waiting_for_the_person_and_as_it_was_once_that_is_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("実装しました。"));
+    let told = async || told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+    let is_now = |status: SessionStatus| d.state.lock().unwrap().tracked.get_mut(CHILD).unwrap().status = status;
+
+    child_state(&d, dir.path(), "waiting", now_ms());
+    sent_to_child(&d, now_ms());
+    d.managed().typed(CHILD);
+    is_now(SessionStatus::Waiting);
+    let t = told().await;
+    assert_eq!(t["status"], "waiting", "{t}");
+
+    // It could not be typed, and waits to be typed again until the person takes it back.
+    is_now(SessionStatus::Idle);
+    child_state(&d, dir.path(), "idle", now_ms() - 120_000);
+    let input = sent_to_child(&d, now_ms());
+    d.managed().unshift(CHILD, input);
+    let t = told().await;
+    assert_eq!(t["status"], "working", "{t}");
+    assert_eq!(d.managed().drop_where(CHILD, |_| true), 1);
+    let t = told().await;
+    assert_eq!(
+        (&t["status"], &t["reply"]),
+        (&json!("done"), &json!("実装しました。")),
+        "{t}"
+    );
 }
 
 // 4rtofl/Gasho.Daemon#571: it began with what was said on the way, its own beginning was left out, and the answer said

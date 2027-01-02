@@ -22,7 +22,8 @@
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
 //
-// Logging in to an account that is listed already adds none: its login is renewed (again.rs).
+// Logging in to an account that is listed already adds none: its login is renewed (again.rs). Rows that are one account
+// of Claude Code all the same are made one (merge.rs).
 //
 // Antigravity's CLI (agy) has no variable for its folder: it keeps its login in ~/.gemini/antigravity-cli/ (4rtofl/
 // Gasho.Daemon#231). An account added from Gasho is a folder given to its agy as HOME, which holds a .gemini/ of its own
@@ -33,11 +34,11 @@
 // AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so that it keeps the login in that file rather than in the OS's keyring (the
 // Keychain, the Secret Service), which is one for every HOME.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::fs::OpenPrivate;
 use gasho_protocol::{
     AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
     MachineAccounts,
@@ -50,16 +51,17 @@ use tokio::sync::oneshot;
 
 use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
-use crate::util::{Run, now_ms, run};
+use crate::util::{Run, aside, filed, json_error, now_ms, run};
 
 mod again;
 mod api;
 mod codex_acp;
 mod guard;
 mod memory;
+mod merge;
 mod pty;
 mod stdio_rpc;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
@@ -250,6 +252,13 @@ pub struct SavedAgent {
     /// it, beside it (Claude Code's only; again.rs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<String, Vec<String>>,
+    /// The rows made one with another, by the id they had (Claude Code's only; merge.rs).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merged: BTreeMap<String, merge::Merged>,
+    /// The folders and API keys that were there, by id, as accounts.json could not be read: whose they are is not known,
+    /// so they stay (Accounts::load).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub spared: BTreeSet<String>,
 }
 
 impl Default for SavedAgent {
@@ -261,6 +270,8 @@ impl Default for SavedAgent {
             cvp: BTreeSet::new(),
             identities: BTreeMap::new(),
             names: BTreeMap::new(),
+            merged: BTreeMap::new(),
+            spared: BTreeSet::new(),
         }
     }
 }
@@ -309,6 +320,13 @@ impl Saved {
                 names.retain(|n| is_account_id(n) && !accounts.contains(n));
                 agent == Agent::Claude && accounts.contains(id) && !names.is_empty()
             });
+            // Also where the one it went to is gone since: the row's folder may still be there.
+            a.merged.retain(|id, m| {
+                agent == Agent::Claude
+                    && is_account_id(id)
+                    && !accounts.contains(id)
+                    && (m.into == HOME || is_account_id(&m.into))
+            });
         }
         self
     }
@@ -317,6 +335,15 @@ impl Saved {
 /// An id of an account added from Gasho: a UUID, which names its folder.
 pub fn is_account_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// The names in the folder `dir` that are ids of accounts.
+fn ids_in(dir: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_account_id(name))
+        .collect()
 }
 
 /// What the CLI said of an account.
@@ -494,7 +521,7 @@ pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()>
         if std::fs::symlink_metadata(&link).is_ok() {
             continue;
         }
-        std::os::unix::fs::symlink(entry.path(), &link)?;
+        gasho_os::fs::link(&entry.path(), &link)?;
     }
     for entry in std::fs::read_dir(dir)?.flatten() {
         let path = entry.path();
@@ -502,7 +529,7 @@ pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()>
             continue;
         };
         if target.starts_with(home) && std::fs::metadata(&path).is_err() {
-            let _ = std::fs::remove_file(&path);
+            let _ = gasho_os::fs::remove_link(&path);
         }
     }
     Ok(())
@@ -650,6 +677,10 @@ pub struct Accounts {
     catalog_people: Mutex<HashMap<String, Option<String>>>,
     /// The accounts of Claude Code logged in again (login_renewed), whose models are asked again at once.
     catalog_again: Mutex<HashSet<String>>,
+    /// The rows that wait to be made one with another (merge.rs).
+    waiting: Mutex<merge::Waiting>,
+    /// One login kept, logout or merge of rows at a time.
+    arranging: tokio::sync::Mutex<()>,
 }
 
 /// The login the models of an account were read for: its email address and plan.
@@ -668,25 +699,28 @@ struct Catalog {
 
 impl Accounts {
     /// The accounts kept in accounts.json, without the folders of accounts it does not list (a login gasho-daemon
-    /// stopped during).
+    /// stopped during). Those there while it cannot be read stay, also once another list is saved over it
+    /// (SavedAgent::spared).
     pub fn load(o: AccountsOptions) -> Arc<Accounts> {
         guard::narrow(&o.state_dir);
         let file = o.state_dir.join("accounts.json");
-        let saved = match std::fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<Saved>(&text) {
-                Ok(s) => s.cleaned(),
-                Err(e) => {
-                    log!("cannot read {}; only the accounts of home are used {e}", file.display());
-                    Saved::default()
-                }
-            },
-            Err(_) => Saved::default(),
+        let read = match std::fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str::<Saved>(&text).map_err(|e| json_error(&e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+            Err(e) => Err(e.to_string()),
+        };
+        let (saved, unread) = match read {
+            Ok(s) => (s.cleaned(), false),
+            Err(e) => {
+                log!("cannot read {}; only the accounts of home are used {e}", file.display());
+                (Saved::default(), true)
+            }
         };
         let conversations = std::fs::read_to_string(o.state_dir.join(API_CONVERSATIONS))
             .ok()
             .and_then(|text| {
                 serde_json::from_str(&text)
-                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {e}"))
+                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {}", json_error(&e)))
                     .ok()
             });
         let me = Arc::new(Accounts {
@@ -700,29 +734,43 @@ impl Accounts {
             catalog_reading: tokio::sync::Mutex::new(()),
             catalog_people: Mutex::new(HashMap::new()),
             catalog_again: Mutex::new(HashSet::new()),
+            waiting: Mutex::default(),
+            arranging: tokio::sync::Mutex::new(()),
         });
+        if unread {
+            let mut saved = me.saved.lock().unwrap();
+            for agent in Agent::ALL {
+                saved.of_mut(agent).spared = ids_in(&me.root(agent));
+            }
+            saved.claude.spared.extend(ids_in(&me.keys_dir()));
+        }
         for agent in Agent::ALL {
             let listed: Vec<String> = {
                 let saved = me.saved.lock().unwrap();
                 let a = saved.of(agent);
-                a.accounts.iter().chain(a.names.values().flatten()).cloned().collect()
+                let names = a.names.values().flatten();
+                a.accounts.iter().chain(names).chain(&a.spared).cloned().collect()
             };
             let Ok(entries) = std::fs::read_dir(me.root(agent)) else {
                 continue;
             };
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_account_id(&name) && !listed.contains(&name) {
+                if is_account_id(&name) && !listed.contains(&name) && (agent != Agent::Claude || me.clear_merged(&name))
+                {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
         }
         me.link_names();
         // The keys of API connections no longer saved.
-        let api: Vec<String> = me.saved.lock().unwrap().claude.api.keys().cloned().collect();
+        let keys: Vec<String> = {
+            let saved = me.saved.lock().unwrap();
+            saved.claude.api.keys().chain(&saved.claude.spared).cloned().collect()
+        };
         if let Ok(entries) = std::fs::read_dir(me.keys_dir()) {
             for entry in entries.flatten() {
-                if !api.iter().any(|id| entry.file_name() == id.as_str()) {
+                if !keys.iter().any(|id| entry.file_name() == id.as_str()) {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -858,7 +906,7 @@ impl Accounts {
                 // Where Claude Code never ran with "home", it would make these in the account's folder instead of "home"'s.
                 for name in CLAUDE_READ {
                     let shared = self.home_dir(agent).join(name);
-                    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&shared) {
+                    if let Err(e) = gasho_os::fs::create_private_dir_all(&shared) {
                         log!("cannot make {} {e}", shared.display());
                     }
                 }
@@ -898,7 +946,7 @@ impl Accounts {
         let home = self.home_dir(agent);
         for (level, own) in agent.levels() {
             let here = dir.join(level);
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&here)?;
+            gasho_os::fs::create_private_dir_all(&here)?;
             link_shared(&home.join(level), &here, own)?;
         }
         Ok(())
@@ -1057,7 +1105,10 @@ impl Accounts {
                     (now, Some(models))
                 }
                 Err(e) => {
-                    log!("could not read the models Claude Code offers the account {id} {e}");
+                    log!(
+                        "could not read the models Claude Code offers the account {id} {e}",
+                        e = aside(&e)
+                    );
                     if another_person {
                         changed |= self.judge_cvp(&id, false).await;
                     }
@@ -1177,7 +1228,7 @@ impl Accounts {
         match codex_read(&self.o.codex_bin, env, "account/read", json!({})).await {
             Ok(answer) => codex_state_of(&answer),
             Err(e) => {
-                log!("could not read Codex's account {id} {}", redacted(&e));
+                log!("could not read Codex's account {id} {}", aside(redacted(&e)));
                 AccountState::UNKNOWN
             }
         }
@@ -1192,7 +1243,7 @@ impl Accounts {
             Err(e) => {
                 log!(
                     "could not start codex-acp for an account; Codex's app-server is used {}",
-                    redacted(&e)
+                    aside(redacted(&e))
                 );
                 None
             }
@@ -1212,7 +1263,10 @@ impl Accounts {
                 None
             }
             Err(e) => {
-                log!("could not read Codex's account {id} with codex-acp {}", redacted(&e));
+                log!(
+                    "could not read Codex's account {id} with codex-acp {}",
+                    aside(redacted(&e))
+                );
                 None
             }
         }
@@ -1281,7 +1335,9 @@ impl Accounts {
         }
         let mut states = self.states.lock().unwrap();
         let before = states.clone();
-        states.retain(|(a, _), _| *a != agent);
+        // One logged in meanwhile was not read here: what its login read of it stays.
+        let listed = self.ids(agent);
+        states.retain(|(a, id), _| *a != agent || listed.contains(id));
         for (id, st) in read {
             states.insert((agent, id), st);
         }
@@ -1307,12 +1363,13 @@ impl Accounts {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                .private()
                 .open(&tmp)
                 .await?;
             f.write_all(format!("{text}\n").as_bytes()).await?;
+            f.flush().await?;
             // One left by an older gasho-daemon keeps its mode when opened.
-            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await
+            gasho_os::fs::make_private(&tmp)
         };
         written
             .await
@@ -1328,6 +1385,9 @@ impl Accounts {
 
     /// Makes `id` the default of `agent`. Gives whether it changed.
     pub async fn set_default(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        // A screen may still have a row that goes.
+        let kept = (agent == Agent::Claude).then(|| self.kept(id));
+        let id = kept.as_deref().unwrap_or(id);
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
         }
@@ -1384,6 +1444,7 @@ impl Accounts {
     /// Logs an account out with the agent's CLI. One added from Gasho is then forgotten, with its folder. Gives whether
     /// the default changed (to "home").
     pub async fn logout(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        let _arranging = self.arranging.lock().await;
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
         }
@@ -1426,13 +1487,17 @@ impl Accounts {
         if let Err(e) = done {
             // A folder of Gasho's is taken away all the same: its login goes with it.
             if id == HOME {
-                log!("could not log {} out {}", agent.label(), redacted(&e.message));
+                log!(
+                    "could not log {} out {}",
+                    agent.label(),
+                    e.logged_as(redacted(&e.message))
+                );
                 return Err(format!("{} からログアウトできませんでした。", agent.label()));
             }
             log!(
                 "{} did not log {id} out; its folder is taken away {}",
                 agent.label(),
-                redacted(&e.message)
+                e.logged_as(redacted(&e.message))
             );
         }
         // The logins it had under the other names of its folder: on macOS, each is an item of the Keychain.
@@ -1446,7 +1511,7 @@ impl Accounts {
                 log!(
                     "{} did not log {id} out of an older login {}",
                     agent.label(),
-                    redacted(&e.message)
+                    e.logged_as(redacted(&e.message))
                 );
             }
         }
@@ -1505,7 +1570,7 @@ impl Accounts {
         let dir = self.dir(Agent::Claude, &id);
         let key_file = self.key_file(&id);
         let made = (|| {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+            gasho_os::fs::create_private_dir_all(&dir)?;
             // Claude Code asks a folder without it to go through its first start (the theme, the login): also where
             // "home" never did.
             crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
@@ -1574,14 +1639,10 @@ impl Accounts {
         }
         let id = random_uuid();
         let dir = self.dir(agent, &id);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| {
-                log!("cannot make {} {e}", dir.display());
-                "アカウントのフォルダーを作れませんでした。".to_string()
-            })?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| {
+            log!("cannot make {} {e}", dir.display());
+            "アカウントのフォルダーを作れませんでした。".to_string()
+        })?;
         let env = self.env(agent, &id);
         let login_id = random_uuid();
         let started = match agent {
@@ -1675,6 +1736,7 @@ impl Accounts {
     /// Saves the account a login logged in, with a link for each entry of "home"; or, when that account is listed
     /// already, renews its login (again.rs).
     async fn keep_login(&self, agent: Agent, login_id: &str) -> Result<(), String> {
+        let _arranging = self.arranging.lock().await;
         let (id, dir) = {
             let mut logins = self.logins.lock().unwrap();
             let l = logins
@@ -1795,7 +1857,7 @@ impl Accounts {
         let url = wait_for_url(&child, Agent::Claude).await;
         let Some(url) = url else {
             child.kill();
-            log!("claude auth login gave no URL: {}", said(&child.output(), None));
+            log!("claude auth login gave no URL: {}", aside(said(&child.output(), None)));
             return Err("Claude Code がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Pty(
@@ -1824,7 +1886,7 @@ impl Accounts {
         let child = Arc::new(child);
         let Some(url) = wait_for_url(&child, Agent::Antigravity).await else {
             child.kill();
-            log!("agy login gave no URL: {}", said(&child.output(), None));
+            log!("agy login gave no URL: {}", aside(said(&child.output(), None)));
             return Err("Antigravity がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Pty(
@@ -1884,11 +1946,12 @@ impl Accounts {
                     Err(e)
                 }
             },
-            Ok(Some(_)) => {
+            Ok(Some(ended)) => {
                 log!(
-                    "the login of {} ended without logging in: {}",
+                    "the login of {} ended without logging in: {}{}",
                     agent.label(),
-                    said(&child.output(), Some(code))
+                    aside(said(&child.output(), Some(code))),
+                    filed(format!(" (exit code {ended})"))
                 );
                 // agy does not ask again after a code it did not take: the login is over.
                 let e = "ログインできませんでした。もう一度ログインを始めてください。";
@@ -1924,14 +1987,14 @@ impl Accounts {
             ));
         }
         let rpc = StdioRpc::spawn(&self.o.codex_bin, &codex_env(env)).await.map_err(|e| {
-            log!("cannot start Codex's app-server to log in {e}");
+            log!("cannot start Codex's app-server to log in {e}", e = aside(&e));
             "Codex のログインを始められませんでした。".to_string()
         })?;
         let answer = rpc
             .request("account/login/start", json!({ "type": "chatgptDeviceCode" }), URL_WAIT)
             .await
             .map_err(|e| {
-                log!("Codex did not start the login {e}");
+                log!("Codex did not start the login {e}", e = aside(&e));
                 "Codex がログインを始めませんでした。".to_string()
             })?;
         let s = |k: &str| answer.get(k).and_then(Value::as_str).map(str::to_string);
@@ -1939,7 +2002,7 @@ impl Accounts {
         else {
             log!(
                 "Codex's account/login/start gave no device code: {}",
-                redacted(&answer.to_string())
+                aside(redacted(&answer.to_string()))
             );
             return Err("Codex がログインの URL を出しませんでした。".into());
         };
@@ -1981,7 +2044,7 @@ impl Accounts {
                     return Ok(());
                 }
                 let why = params.get("error").and_then(Value::as_str).unwrap_or("");
-                log!("Codex's login failed {}", redacted(why));
+                log!("Codex's login failed {}", aside(redacted(why)));
                 return Err("Codex にログインできませんでした。".to_string());
             }
         };
@@ -2034,7 +2097,7 @@ impl Accounts {
         let r = match r {
             Ok(Ok(_)) => self.keep_login(Agent::Codex, &login_id).await,
             Ok(Err(e)) => {
-                log!("Codex's login failed {}", redacted(&e.to_string()));
+                log!("Codex's login failed {}", e.logged_as(redacted(&e.to_string())));
                 Err("Codex にログインできませんでした。".to_string())
             }
             Err(_) => Err("Codex のログインが途中で終わりました。".to_string()),

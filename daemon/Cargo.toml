@@ -18,7 +18,13 @@ encoding_rs = "0.8"
 # Unpacks a release downloaded by an update (self_update.rs): its tarball is gzipped.
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# The files of the log (util.rs, runlog.rs; docs/logs.md).
+gasho-log = { path = "../log" }
+# The mark of the machine, the same for the gasho-senju and the gasho-hub on it (the capabilities' `host`).
+gasho-machine = { path = "../machine" }
 gasho-protocol = { path = "../protocol" }
+# What the system does for it: files only its user opens, connections, processes, terminals (os/).
+gasho-os = { path = "../os", features = ["tokio"] }
 # The daemon parts of plugins of plugin API 2 (WebAssembly components): wasmtime and what every host shares.
 gasho-wasm-host = { path = "../wasm-host" }
 # The language of a reply's interactive cards: its check, and what a card shows in words (g2.rs).
@@ -40,6 +46,9 @@ sha2 = "0.10"
 # Splits a command that a session of Codex or Antigravity ran into words, as a shell does, to tell
 # `gasho-daemon session wait` (daemon/awaiting.rs).
 shlex = "1"
+# What the hardware monitor shows (monitor.rs): the CPU and the memory. Without `gpu`, which opens libraries of the
+# system (dlopen) on Linux: the release there is linked statically with musl.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Unpacks the tarball of a release downloaded by an update (self_update.rs).
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
@@ -50,7 +59,24 @@ ureq = "3"
 # already brings it.
 url = "2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# What the disks read and write, of IOKit (monitor/macos.rs). sysinfo already brings both.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "std",
+] }
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["libc", "std"] }
+# The GPU of Apple silicon (IOKit), and the network.
+sysinfo = { version = "0.40", default-features = false, features = ["gpu", "network"] }
+
 [dev-dependencies]
 tempfile = "3"
 # The clock of a test that waits out a limit of minutes (start_paused).
 tokio = { version = "1", features = ["test-util"] }
+
+[target."cfg(windows)".dev-dependencies]
+# Another user of the machine, in tests/windows.rs.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security"] }
