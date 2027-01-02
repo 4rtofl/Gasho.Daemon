@@ -30,15 +30,15 @@ SPDX-License-Identifier: MPL-2.0
 - ASan の全試験（上より前の状態）：2248 件中 2247 件が通り、漏れ・不正なメモリの報告は無し。失敗 1 は ASan で遅くなったときだけの時間の失敗（単体で 2 回通り）
 - 突き合わせ（全 331 場面）：328 が一致（そのまま 318、流し直しで 10）
 
-## 突き合わせで違う 3 場面
+## 突き合わせで違っていた 3 場面（解消）
 
-`agents/antigravity-interrupt`・`agents/codex-interrupt`・`agents/qwen-interrupt`。中断が代役の最初の出力（150 ms）より前に届く、時間の違い。代役に 1 秒の遅れを入れた写しを Rust 版で録り直すと一致した。場面と記録は変えていない。
+`agents/antigravity-interrupt`・`agents/codex-interrupt`・`agents/qwen-interrupt` は、返答が通知を追い越していたのが原因だった（下の「仕上げ」）。場面と記録は変えていない。
 
 ## 弱いところ
 
-- 代役の試験は、待ちを 150 ms から 5 ms に縮めた
-- 引き継ぎの試験は `resetsAt` が null でないことだけを見る。既定のアカウントの試験は capabilities を見ない。代役の許可の試験は、部分一致で見る
-- `codex-acp` を通す、任せる・引き継ぐ試験は無い
+- 代役の試験の待ちは 5 ms。手本の代役も試験では待ちが 0 なので、弱くはなっていない
+- 引き継ぎの試験は `resetsAt` の範囲を、既定のアカウントの試験は capabilities も見るようにした
+- `codex-acp` を通す、任せる・引き継ぐ試験を足した（`daemon/codex_acp_daemon_tests.blood`）
 - 本物の agy・Qwen Code・codex-acp では動かしていない
 
 ## ほかの作業の対応表
@@ -63,3 +63,29 @@ SPDX-License-Identifier: MPL-2.0
 - 直し：返答も `Happened.Answer` として同じチャネルに通す。待ち時間は足していない。直したあとの時系列は手本とほぼ同じ（`command.result:r3` は手本 51.8 ms、Blood 51.9 ms）
 - 確かめ：`agents/codex-interrupt` は `--jobs 1` で 5 回とも通った。3 つの interrupt を `--jobs 4` で 5 回ずつ流すと、`antigravity-interrupt` が 1 回だけ 2 試行続けて落ち（3 試行目は通った）、その後の 10 回は全部通った。agents 32/32、launch・codex・codex-sessions 48/49（`launch/829` は前から不安定）
 - 残り：Antigravity・Qwen の側（`daemon/antigravity.blood` の `result_of`）も、返答が直接届く同じ形。順が入れ替わりうるが、ここでは直していない
+
+## 仕上げ：手本と違うままだった所（2027-01-03）
+
+### 直した
+
+- コマンドの返答を、`sessions` の通知と同じ道に通して順をそろえた（Codex・Antigravity・Qwen。ページ、停止、ターンの通知も）
+- Antigravity・Qwen のターンを、最後に始まった 1 つだけでなく手本と同じに伝える
+- codex-acp のアカウント用プロセスは、入力を閉じて 3 秒待ってから kill する。codex-acp が応じないときは、呼び出し側が最大 3 秒待つ（手本は待たずに戻る）
+- 中継の Hello の型違いと不正な UTF-8、保存ファイルの任意の欄の型違いを、手本と同じに読み失敗にする
+- `antigravity`・`codex` の `Inner.index_of`・`find` を表引きにした（見え方は変わらないので、専用の試験は無い）
+- Antigravity のアカウントの一覧を、agy が見つかった時点で伝える（状態を読み終えるまで伝えていなかった）
+- `core/listen_tests.blood` の補助関数がコンパイルを拒まれ、試験 1 件が流れていなかったのを直した（ほかの作業の分）
+
+直す前に落ちることを流して確かめたのは、アカウントの一覧（`a new session of Antigravity starts with the default account`）だけ。ほかの足した試験は、直す前の形では流していない。
+
+### 確かめ
+
+- 受け持ちの名前（`-k`）の試験：通常は 550 件すべて通った。`--asan` は 550 件中 1 件が**落ちた**（`a session that cannot be opened with the orchestration tools goes on without them`。`switch_tests.blood:278`。単独で 3 回は通った。原因は調べていない）。漏れ・不正なメモリの報告は出ていない
+- `gasho.daemon.codex` の組：通常・`--asan` とも 656 件すべて通った（このとき拒まれた `listen` の 1 件は、直して通常の版で単独で通した）
+- 直している途中の組の実行で `a subtask goes on in the mode its giver noted last when the screen of that tells of a limit instead` が 1 回**落ちた**（`"auto" != "manual"`）。単独の 3 回と、後の組では通った。手本で起きるかは確かめていない
+- 突き合わせ（agents・codex・codex-sessions・launch・hub-commands の 87 件、3 周）：3 回とも不一致は 0。1 回目に**落ちて**流し直しで一致したのは `launch/829`（1・2 周目）、`hub-commands/settings-messages`（1・3 周目）、`codex-sessions/445`（3 周目）
+- interrupt 各 10 回：codex 10、antigravity 10、qwen 9。`agents/qwen-interrupt` の 1 回は 3 試行とも**落ちた**（割り込みの後の `queued` の返事が記録に無い）。ASan の試験と同時に流していたときで、その後に手本と Blood を 20 回ずつ流すとどちらも再現しなかった。負荷で遅れたという推測で、確かめていない
+
+### 残り
+
+- `codex-sessions/445` の揺れ（`thread/name/set` と `thread/status/changed` の順。`blood-final.md`）は、原因を調べていない

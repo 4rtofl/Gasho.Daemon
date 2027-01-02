@@ -33,12 +33,12 @@ priv fn reader_lost(move job: Reader) needs { std.sys.Net } {
     gasho.rt.done(move post)
 }
 
-priv fn answered_long(move listening: std.os.Fd, move client: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+priv fn answered_long(move listening: std.os.Fd, move client: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, std.sys.Unix, std.sys.Signals, gasho.c.C } {
     match try std.sys.Net.send(client, std.bytes.of_str("x\n")) {
         .Ok(_) => {}
         .Err(_) => assert false
     }
-    match try gasho.rt.open(Vec.new()) {
+    match try gasho.rt.open<str>(Vec.new()) {
         .Err(_) => {
             std.sys.Net.close_quiet(move listening)
             std.sys.Net.close_quiet(move client)
