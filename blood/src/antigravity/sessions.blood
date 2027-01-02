@@ -481,6 +481,9 @@ priv fn Sessions.adopt(s: Sessions, move rpc: gasho.acp.rpc.Rpc, move sink: std.
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, error: _ } = move e
             lost_reader(move arg)
+            // Nothing will read it: it is ended, and nothing waits on its barriers.
+            s.close_conn(conn)
+            s.drop_conn(conn)
         }
     }
     conn
@@ -507,12 +510,26 @@ pub fn Sessions.adopt_conn(s: Sessions, move c: gasho.acp.rpc.Conn, move sink: s
 }
 
 pub fn Sessions.keep_thread(s: Sessions, move t: std.sys.Thread<()>) needs { std.sys.Threads } {
+    // Those that have ended are joined here: else each keeps its stack until the sessions end.
+    let ended: Vec<std.sys.Thread<()>> = Vec.new()
     let incoming: Vec<std.sys.Thread<()>> = Vec.new()
     incoming.push(move t)
     s.tasks.with_mutex { mut tasks =>
+        let k: u64 = 0
+        while k < tasks.running.len() {
+            if tasks.running[k].is_finished() {
+                match try tasks.running.swap_remove(k) {
+                    .Ok(done) => ended.push(move done)
+                    .Err(_) => {}
+                }
+            } else {
+                k += 1
+            }
+        }
         while incoming.try_pop() is .Some(x) { tasks.running.push(move x) }
     }
     drop_extra(move incoming)
+    join_all(move ended)
 }
 
 priv fn drop_extra(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
@@ -637,6 +654,12 @@ pub fn Sessions.spawn_agent(s: Sessions, cwd: str, chat: bool, account: Option<s
             }
         }
     }
+    s.spawn_child(cwd, chat, account, instructions)
+}
+
+/// Starts the agent as gasho-daemon's child, whatever the setting acp-relay says.
+pub fn Sessions.spawn_child(s: Sessions, cwd: str, chat: bool, account: Option<str>, instructions: str) -> Result<Spawned, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
     let ch = std.sync.Channel.unbounded<gasho.acp.rpc.Incoming>()
     let hear = ch.sink()
     let barrier = ch.sink()

@@ -651,7 +651,8 @@ priv fn from_client(mut s: RelayState, at: u64, line: str) {
                         s.init_id = .Some(id.clone())
                     }
                     if id.as_u64() is .Some(n) {
-                        if n + 1 > s.next_id { s.next_id = n + 1 }
+                        // The largest number has none after it (adding one would end the process).
+                        if n >= s.next_id && n < 18446744073709551615u64 { s.next_id = n + 1 }
                     }
                     let k = key_of(id)
                     let found = false
@@ -845,7 +846,9 @@ priv fn agent_ended(pid: i32, agent_out: i32, ms: u64) -> bool needs { std.sys.C
     loop {
         if gasho.c.C.waitpid(pid, 0u8) != -2 { return true }
         if now_millis() >= until { return false }
-        while gasho.c.C.fd_read(agent_out, mut buf) > 0 {}
+        // A few reads at a time: an agent that does not stop writing must not keep the time from being looked at.
+        let reads = 0u64
+        while reads < 64 && gasho.c.C.fd_read(agent_out, mut buf) > 0 { reads += 1 }
         wait_ms(10)
     }
     false

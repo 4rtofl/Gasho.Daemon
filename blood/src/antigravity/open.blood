@@ -412,7 +412,8 @@ pub fn Sessions.read_models(s: Sessions, folder: str, account: Option<str>) -> R
 /// process started for it, and closed.
 priv fn Sessions.read_opened_models(s: Sessions, folder: str, account: Option<str>) -> Result<(), str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let f = s.flavor_of()
-    let spawned = s.spawn_agent(folder, false, account, "")?
+    // Never in a relay: it lasts only as long as the reading.
+    let spawned = s.spawn_child(folder, false, account, "")?
     let conn = spawned.conn
     let params = gasho.json.object_new()
     params.set_str("cwd", folder)
@@ -831,6 +832,9 @@ pub fn Sessions.ensure(s: Sessions, id: str) -> Result<(), str> needs { std.sys.
                     } else if i.sessions[k].open_seq == token {
                         if i.sessions[k].open_error is .Some(e) { result = .Err(e.clone()) }
                     }
+                } else {
+                    // Removed while it was opened.
+                    result = .Err(NO_SESSION.clone())
                 }
             }
             if !waiting || s.stopped() { break }

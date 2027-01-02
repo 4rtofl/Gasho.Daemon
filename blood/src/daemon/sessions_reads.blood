@@ -281,16 +281,7 @@ pub fn codex_told(id: str, answer: Result<gasho.json.Value, str>) -> (Option<gas
 /// The same from codex-acp's quota (accounts.rs read_codex_quota); none when codex-acp is not used.
 pub fn codex_quota_told(o: gasho.accounts.Options, env: Vec<str>, plan: Option<str>, id: str) -> Option<(Option<gasho.proto.CodexLimits>, Option<str>)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     match gasho.accounts.read_codex_quota(o, env, plan) {
-        .Some(read) => match read {
-            .Ok(found) => match found {
-                .Some(l) => .Some((.Some(l.clone()), .None))
-                .None => .Some((.None, .Some(CODEX_NO_LIMITS.clone())))
-            }
-            .Err(e) => {
-                gasho.util.log("codex-acp did not tell the usage limits of the account $id $e")
-                .Some((.None, .Some(CODEX_NOT_READ.clone())))
-            }
-        }
+        .Some(read) => .Some(codex_acp_told(id, read))
         .None => .None
     }
 }
@@ -387,6 +378,33 @@ pub fn read_agy_plan(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
     .None
 }
 
+/// usage.get of Codex's account `id` when no process of codex-acp told it: by codex-acp's quota on one of its own, by
+/// the app-server the sessions are connected to, or by one of its own.
+pub fn codex_usage_elsewhere(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, id: str) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let kind = gasho.accounts.Agent.Codex
+    if !gasho.daemon.codex.sessions_with_account(d.codex, id).is_empty() {
+        // Read by Codex's part, which has the app-server its sessions are connected to.
+        d.codex.tasks.push(gasho.daemon.codex.AccountTask.Usage { agent: move agent, account: move account, id: id.clone(), env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) })
+        return
+    }
+    let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: false, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) }
+    let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
+}
+
+/// What usage.get tells of Codex's account `id` from codex-acp's quota.
+pub fn codex_acp_told(id: str, read: Result<Option<gasho.proto.CodexLimits>, str>) -> (Option<gasho.proto.CodexLimits>, Option<str>) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    match read {
+        .Ok(found) => match found {
+            .Some(l) => (.Some(l.clone()), .None)
+            .None => (.None, .Some(CODEX_NO_LIMITS.clone()))
+        }
+        .Err(e) => {
+            gasho.util.log("codex-acp did not tell the usage limits of the account $id $e")
+            (.None, .Some(CODEX_NOT_READ.clone()))
+        }
+    }
+}
+
 /// usage.get: the usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's default.
 pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let kind: gasho.accounts.Agent = match agent {
@@ -421,13 +439,17 @@ pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
                     return
                 }
             }
-        } else if !gasho.daemon.codex.sessions_with_account(d.codex, id).is_empty() {
-            // Read by Codex's part, which has the app-server its sessions are connected to.
-            d.codex.tasks.push(gasho.daemon.codex.AccountTask.Usage { agent: move agent, account: move account, id: id.clone(), env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) })
-            return
         }
-        let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: agy, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) }
-        let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
+        let over_acp = !agy && (!d.antigravity.codex.is_empty() || gasho.settings.read(d.cfg.state_dir).codex_acp)
+        if agy {
+            let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: true, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) }
+            let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
+        } else if over_acp {
+            // Over codex-acp, its quota is read on its process of the account while one runs: its part holds them.
+            d.antigravity.requests.push(gasho.daemon.antigravity.Request.Usage { agent: move agent, account: move account, id: id.clone() })
+        } else {
+            codex_usage_elsewhere(mut d, mut l, move agent, move account, id)
+        }
         return
     }
     d.sessions.usage_count += 1

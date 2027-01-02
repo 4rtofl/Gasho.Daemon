@@ -602,7 +602,10 @@ fn session_wire(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.Sessi
             .Some(a) => a.clone()
             .None => .Claude
         }
-        return .Some(gasho.proto.SessionWire { agent: .Some(agent), cwd: s.cwd.clone(), git_branch: s.git_branch.clone(), github: s.github.clone(), managed: managed.is_some(), name: move named, repos: move repos, session_id: id.clone() })
+        // Gasho started every session of Codex and over ACP.
+        let ours = managed.is_some() || gasho.daemon.sessions.codex_has(d, id) || gasho.daemon.sessions.acp_has(d, id)
+        let run = gasho.daemon.sessions.plugin_run_wire(mut d, id)
+        return .Some(gasho.proto.SessionWire { agent: .Some(agent), cwd: s.cwd.clone(), git_branch: s.git_branch.clone(), github: s.github.clone(), managed: ours, name: move named, repos: move repos, run: .Some(move run), session_id: id.clone() })
     }
     .None
 }

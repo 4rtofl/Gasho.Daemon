@@ -22,6 +22,8 @@ priv fn digits(s: str) -> Option<i64> {
     while i < b.len() {
         if b[i] < '0' || b[i] > '9' { return .None }
         n = n * 10 + (b[i] - '0').to_i64()
+        // No date has more: larger ones would overflow the sums of ms_of_iso, which stops the process.
+        if n > 9999999 { return .None }
         i += 1
     }
     .Some(if neg { 0 - n } else { n })
@@ -364,7 +366,8 @@ pub fn question_of(params: gasho.json.Value) -> Option<Asked> needs { std.sys.Cl
     let questions: Vec<gasho.proto.AskedQuestion> = Vec.new()
     let keys: Vec<QKey> = Vec.new()
     let shown: Vec<gasho.json.Value> = Vec.new()
-    for key in gasho.js.keys(all) {
+    // In the order the agent gave them (serde_json's preserve_order), not JavaScript's.
+    for key in all.keys_view() {
         if key.ends_with("_other") && props.get(key[0..(key.len() - 6)]).is_some() { continue }
         let p = props.get(key) ?? gasho.json.Value.Null
         let choices = choices_of(p)

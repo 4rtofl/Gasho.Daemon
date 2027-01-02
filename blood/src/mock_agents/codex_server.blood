@@ -7,6 +7,9 @@
 // many threads go on together, as in Codex. Only a call of a tool, which waits for the person, has a thread of its own.
 namespace gasho.mock
 
+/// The time of a turn that never goes on (CxServer.hold).
+const CX_HELD: i64 = 9223372036854775807
+
 priv struct CxConn {
     id: u64
     fd: i32
@@ -55,6 +58,8 @@ priv struct CxRun {
     /// The commands left running in the background, by their item's id.
     left: Vec<CxLeft> = []
     reply: Option<gasho.json.Value> = .None
+    /// When the request that waits for a reply was made: an interrupt is seen at the next 50 ms from then.
+    asked_at: i64 = 0
     got: std.bytes.Bytes
     called: bool = false
 }
@@ -242,7 +247,7 @@ pub fn CxServer.busy(s: CxServer, id: str) -> bool {
 /// Marks a turn as one the server works in (for the tests).
 pub fn CxServer.hold(mut s: CxServer, thread: str, turn: str) {
     let t = Turn { id: turn.clone(), prompt: "".clone(), events: [], outcome: .InProgress, usage: Usage {}, started_ms: 0 }
-    s.runs.push(CxRun { thread: thread.clone(), conn: 0, turn: move t, cwd: "".clone(), prompt: "".clone(), n: 0, wake: 9223372036854775807, phase: .Pace, outcome: .InProgress, giving: giving_new(), got: std.bytes.Bytes.new() })
+    s.runs.push(CxRun { thread: thread.clone(), conn: 0, turn: move t, cwd: "".clone(), prompt: "".clone(), n: 0, wake: CX_HELD, phase: .Pace, outcome: .InProgress, giving: giving_new(), got: std.bytes.Bytes.new() })
 }
 
 /// The conversation `id`. As Codex reads one, a turn that has no end and that no app-server works in was interrupted:
@@ -337,7 +342,8 @@ priv fn cx_page(items: Vec<gasho.json.Value>, from: u64, limit: u64) -> gasho.js
     }
     let v = gasho.json.object_new()
     v.set("data", gasho.json.Value.Arr(move page))
-    v.set("nextCursor", if from + limit < items.len() { gasho.json.text("${from + limit}") } else { .Null })
+    // (Not from + limit < len: a client's limit may be the largest number.)
+    v.set("nextCursor", if from < items.len() && limit < items.len() - from { gasho.json.text("${from + limit}") } else { .Null })
     v
 }
 
@@ -562,7 +568,14 @@ priv fn cx_answer(mut s: CxServer, method: str, p: gasho.json.Value, conn: u64) 
         for i in 0..s.runs.len() {
             if s.runs[i].thread != id { continue }
             let matches = match turn { .Some(t) => t == s.runs[i].turn.id, .None => true }
-            if matches { s.runs[i].cancel = true }
+            if matches && !s.runs[i].cancel {
+                s.runs[i].cancel = true
+                // codex.rs looks at the flag every 50 ms while it waits for a reply.
+                if s.runs[i].phase is .Approval { .. } || s.runs[i].phase is .Asked { .. } {
+                    let waited = gasho.time.now_ms() - s.runs[i].asked_at
+                    s.runs[i].wake = s.runs[i].asked_at + (waited / 50 + 1) * 50
+                }
+            }
         }
         return .Ok(cx_empty())
     }
@@ -613,6 +626,7 @@ priv fn tool_job(move job: ToolJob) needs { std.sys.Clock, gasho.c.C } {
 /// Calls the tool on a thread, which writes the answer on the descriptor returned; -1 when no thread started.
 pub fn start_tool_call(env: Option<ScreenEnv>, tool: str, input: gasho.json.Value, mut threads: Vec<std.sys.Thread<()>>) -> i32 needs { std.sys.Threads, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let pipe = gasho.c.C.pipe()
+    if pipe < 0 { return -1 }
     let read_end = (pipe & 0xffffffff).to_i32()
     let write_end = (pipe >> 32).to_i32()
     let job = ToolJob { env: env.clone(), tool: tool.clone(), input: input.clone(), fd: write_end }
@@ -737,6 +751,7 @@ priv fn cx_step(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Thread<(
                 asked.set("availableDecisions", gasho.json.Value.Arr(move decisions))
                 let req = cx_ask(mut s, r.conn, "item/commandExecution/requestApproval", asked)
                 r.reply = .None
+                r.asked_at = gasho.time.now_ms()
                 r.phase = .Approval { req: req, item: id, command: command.clone(), output: output.clone() }
             } else {
                 return cx_command_done(mut s, mut r, id, command, output, "completed")
@@ -762,6 +777,7 @@ priv fn cx_step(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Thread<(
             asked.set("questions", gasho.json.Value.Arr(move questions))
             let req = cx_ask(mut s, r.conn, "item/tool/requestUserInput", asked)
             r.reply = .None
+            r.asked_at = gasho.time.now_ms()
             r.phase = .Asked { req: req, item: id, question: question.clone() }
         }
         .Background(b) => {
@@ -810,6 +826,7 @@ priv fn cx_step(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Thread<(
             }
             r.got = std.bytes.Bytes.new()
             r.called = false
+            r.reply = .None
             r.phase = .Calling { fd: read_end, item: id, tool: tool.clone(), input: move input, may_refuse: may_refuse }
         }
         .PlanMode(on) => {
@@ -892,7 +909,10 @@ priv fn cx_advance(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Threa
         }
         .Pace => {
             if r.wake > now { return false }
-            return cx_step(mut s, mut r, mut threads)
+            if cx_step(mut s, mut r, mut threads) { return true }
+            // The first piece of a text goes with its item's start: nothing comes between.
+            if r.phase is .Pieces { .. } { return cx_advance(mut s, mut r, mut threads) }
+            return false
         }
         .Pieces { id, text, pieces, next } => {
             if r.wake > now { return false }
@@ -912,8 +932,8 @@ priv fn cx_advance(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Threa
         }
         .Approval { req: _, item, command, output } => {
             let reply: Option<gasho.json.Value> = r.reply.clone()
-            if reply.is_none() && !r.cancel && !cx_conn_gone(s, r.conn) { return false }
-            let answer: Option<gasho.json.Value> = if r.cancel { .None } else { reply }
+            if reply.is_none() && !(r.cancel && r.wake <= now) && !cx_conn_gone(s, r.conn) { return false }
+            let answer: Option<gasho.json.Value> = reply
             cx_status(mut s, r.thread, "active", "")
             let allowed = match answer {
                 .Some(a) => match a.get("decision") {
@@ -929,10 +949,10 @@ priv fn cx_advance(mut s: CxServer, mut r: CxRun, mut threads: Vec<std.sys.Threa
         }
         .Asked { req: _, item, question } => {
             let reply: Option<gasho.json.Value> = r.reply.clone()
-            if reply.is_none() && !r.cancel && !cx_conn_gone(s, r.conn) { return false }
+            if reply.is_none() && !(r.cancel && r.wake <= now) && !cx_conn_gone(s, r.conn) { return false }
             cx_status(mut s, r.thread, "active", "")
             let given: Option<str> = match reply {
-                .Some(a) => if r.cancel { .None } else { cx_answer_of(a) }
+                .Some(a) => cx_answer_of(a)
                 .None => .None
             }
             r.turn.events.push(.Question { id: item.clone(), question: question.clone(), answer: given.clone() })
@@ -1082,8 +1102,11 @@ priv fn cx_read(mut s: CxServer, at: u64) needs { std.sys.Fs, std.sys.Clock, std
                     .Some(answer) => {
                         for b in std.bytes.of_str(answer) { s.conns[at].out.push_byte(b) }
                         s.conns[at].open = true
-                        let rest = data[end + 4..data.len()].clone()
-                        s.conns[at].input = std.bytes.Bytes.from_vec(std.slice.to_vec(std.bytes.of_str(rest)))
+                        // The bytes after the request as they came (frames are not text).
+                        let rest: Vec<u8> = []
+                        let came = s.conns[at].input.view_of()
+                        for i in end + 4..came.len() { rest.push(came[i]) }
+                        s.conns[at].input = std.bytes.Bytes.from_vec(move rest)
                     }
                     .None => { s.conns[at].gone = true }
                 }
@@ -1148,8 +1171,12 @@ pub fn CxApp.poll(mut a: CxApp, timeout_ms: u64) needs { std.sys.Fs, std.sys.Clo
             if r.wake < until { until = r.wake }
         } else if r.phase is .Pieces { .. } {
             if r.wake < until { until = r.wake }
-        } else if r.reply.is_some() || r.cancel || r.called {
+        } else if r.phase is .Calling { .. } {
+            if r.called { until = now }
+        } else if r.reply.is_some() {
             until = now
+        } else if r.cancel && r.wake < until {
+            until = r.wake
         }
     }
     for e in a.server.ending {
@@ -1191,7 +1218,8 @@ pub fn CxApp.poll(mut a: CxApp, timeout_ms: u64) needs { std.sys.Fs, std.sys.Clo
         }
     }
     for i in 0..conns {
-        if events[1 + i] & 1 != 0 { cx_read(mut a.server, i) }
+        // 4: the other end hung up or failed.
+        if events[1 + i] & 5 != 0 { cx_read(mut a.server, i) }
     }
     // The turns.
     let all = a.server.runs.clone()
@@ -1199,7 +1227,13 @@ pub fn CxApp.poll(mut a: CxApp, timeout_ms: u64) needs { std.sys.Fs, std.sys.Clo
     for r in all {
         let run = r.clone()
         // While it goes on, it counts as running (load): it is back before anything reads.
-        if !cx_advance(mut a.server, mut run, mut a.threads) { a.server.runs.push(move run) }
+        let ended = cx_advance(mut a.server, mut run, mut a.threads)
+        if !ended && run.phase is .Pace && run.i >= run.steps.len() && run.wake != CX_HELD {
+            // Nothing waits after the last step: the turn ends at once.
+            cx_finish(mut a.server, mut run)
+        } else if !ended {
+            a.server.runs.push(move run)
+        }
     }
     cx_end_due(mut a.server)
     for i in 0..a.server.conns.len() { cx_write(mut a.server, i) }

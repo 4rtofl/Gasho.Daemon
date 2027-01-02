@@ -52,6 +52,8 @@ pub fn mock_home() -> Option<str> needs { gasho.c.C, std.mem.Arena } {
 
 /// `gasho-daemon mock-agent <agent> …`: `args` begin with the agent.
 pub fn mock_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Threads, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // As Rust programs do: a write to a pipe that closed (a hook that ended, the client gone) gives an error.
+    let _ = gasho.c.C.signal_pipe(0u64)
     let agent: str = if args.is_empty() { "".clone() } else { args[0].clone() }
     let rest: Vec<str> = []
     for i in 1..args.len() { rest.push(args[i].clone()) }

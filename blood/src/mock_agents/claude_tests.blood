@@ -649,7 +649,7 @@ priv fn cl_shown(s: ClaudeSession) -> str needs { gasho.c.C } {
 }
 
 /// Enter with `text` in the box, and the turn it queued; the last text Claude wrote.
-priv fn cl_send(mut s: ClaudeSession, dir: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn cl_send(mut s: ClaudeSession, dir: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Threads, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     assert !cl_submit(mut s, text)
     if !s.queue.is_empty() {
         match try s.queue.remove(0) {

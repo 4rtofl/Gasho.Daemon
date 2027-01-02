@@ -175,10 +175,7 @@ pub fn check_main(args: Vec<str>) -> Result<str, str> needs { gasho.wasm.Shim, g
     }
     let bytes = match try std.sys.Fs.read(file) {
         .Ok(b) => move b
-        .Err(e) => {
-            let said = if e.kind == .NotFound { "No such file or directory (os error 2)".clone() } else if e.kind == .Denied { "Permission denied (os error 13)".clone() } else { "$e" }
-            return .Err("$file: $said")
-        }
+        .Err(e) => { return .Err("$file: ${gasho.fsx.rust_error(e.kind)}") }
     }
     let dir = gasho.util.join(temp_root(), "gasho-wasm-check-${gasho.c.C.getpid()}")
     let before = gasho.wasm.Sys.max_rss()

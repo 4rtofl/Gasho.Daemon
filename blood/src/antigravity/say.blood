@@ -306,15 +306,15 @@ priv fn Sessions.shell_ended(s: Sessions, id: str, serial: u64, command: str, mo
                 .Err(e) => { err_done = !timed_out_kind(e) }
             }
         }
-        // Kept from growing past what is shown.
-        if out.len() > 4u64 * MAX_SHELL || err.len() > 4u64 * MAX_SHELL {
-            if s.stopped() { break }
-        }
+        // As the sessions end, what holds the output outside the group that was killed is not waited for.
+        if s.stopped() { break }
     }
     let stopped = match try { child.close_exit()? } {
         .Ok(x) => match x { .Code { code: _ } => false, _ => true }
         .Err(_) => false
     }
+    // Nothing is recorded of a command that ended because gasho-daemon ends (the Rust version drops its task).
+    if s.stopped() { return }
     let said = "<bash-stdout>${gasho.util.clip(std.text.from_utf8_lossy(out.view_of()), MAX_SHELL)}</bash-stdout><bash-stderr>${gasho.util.clip(std.text.from_utf8_lossy(err.view_of()), MAX_SHELL)}</bash-stderr>"
     let there = false
     s.inner.with_mutex { mut i =>

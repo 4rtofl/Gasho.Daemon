@@ -56,6 +56,8 @@ priv struct AgRun {
     usage: Usage
     n: u64
     state: u8 = 0
+    /// It is the session's last prompt (agy.rs's `running`): what session/cancel and the next prompt reach.
+    current: bool = true
     steps: Vec<Step> = []
     i: u64 = 0
     wake: i64
@@ -245,6 +247,13 @@ priv fn ag_open(mut s: AcpServer, c: Conversation, p: gasho.json.Value) {
     let model: str = match c.model { .Some(m) => m.clone(), .None => ag_model(s) }
     let level: str = match c.effort { .Some(e) => e.clone(), .None => ag_default_level(s) }
     let _ = s.sessions.insert(c.id.clone(), AgSession { model: model, level: level, mode: "default".clone(), screen: of_acp(p) })
+    ag_forget_running(mut s, c.id)
+}
+
+priv fn ag_forget_running(mut s: AcpServer, session: str) {
+    for i in 0..s.runs.len() {
+        if s.runs[i].session == session { s.runs[i].current = false }
+    }
 }
 
 /// What is switched on in the session.
@@ -447,6 +456,7 @@ priv fn ag_answer(mut s: AcpServer, request: gasho.json.Value, method: str, p: g
     if method == "session/close" {
         if ag_str(p, "sessionId") is .Some(id) {
             let _ = s.sessions.remove(id)
+            ag_forget_running(mut s, id)
         }
         return .Ok(.Some(gasho.json.object_new()))
     }
@@ -473,7 +483,11 @@ priv fn ag_answer(mut s: AcpServer, request: gasho.json.Value, method: str, p: g
             }
         }
         for i in 0..s.runs.len() {
-            if s.runs[i].session == id && s.runs[i].state == ACP_RUN { s.runs[i].state = ACP_OVERTAKEN }
+            // A prompt that was cancelled and has not ended yet is overtaken too.
+            if s.runs[i].session == id && s.runs[i].current {
+                s.runs[i].state = ACP_OVERTAKEN
+                s.runs[i].current = false
+            }
         }
         let n: u64 = match s.store.load(id) { .Some(c) => c.turns.len(), .None => 0 }
         let reply = reply_to(prompt, .None, n, Agent.Antigravity)
@@ -523,7 +537,7 @@ pub fn AcpServer.line(mut s: AcpServer, line: str) needs { std.sys.Fs, std.sys.C
             if method == .Some("session/cancel".clone()) {
                 if params.str_at("sessionId") is .Some(id) {
                     for i in 0..s.runs.len() {
-                        if s.runs[i].session == id && s.runs[i].state != ACP_OVERTAKEN { s.runs[i].state = ACP_CANCELLED }
+                        if s.runs[i].session == id && s.runs[i].current { s.runs[i].state = ACP_CANCELLED }
                     }
                 }
             }
@@ -733,7 +747,10 @@ priv fn ag_advance(mut s: AcpServer, mut r: AgRun, mut threads: Vec<std.sys.Thre
     match r.phase.clone() {
         .Pace => {
             if r.wake > now { return false }
-            return ag_step(mut s, mut r)
+            if ag_step(mut s, mut r) { return true }
+            // The first piece of a text goes with its step: nothing comes between.
+            if r.phase is .Pieces { .. } { return ag_advance(mut s, mut r, mut threads) }
+            return false
         }
         .Pieces { id, text, pieces, next } => {
             if r.wake > now { return false }
@@ -788,6 +805,7 @@ priv fn ag_advance(mut s: AcpServer, mut r: AgRun, mut threads: Vec<std.sys.Thre
             }
             r.got = std.bytes.Bytes.new()
             r.called = false
+            r.reply = .None
             r.phase = .Calling { fd: fd, id: id.clone(), tool: tool.clone(), input: input.clone(), may_refuse: may_refuse }
         }
         .Calling { fd, id, tool, input, may_refuse } => {
@@ -825,7 +843,9 @@ pub fn AcpServer.due_in(s: AcpServer, most: u64) -> u64 needs { std.sys.Clock, g
             if r.wake < until { until = r.wake }
         } else if r.phase is .Pieces { .. } {
             if r.wake < until { until = r.wake }
-        } else if r.reply.is_some() || r.called {
+        } else if r.phase is .Calling { .. } {
+            if r.called { until = now }
+        } else if r.reply.is_some() {
             until = now
         }
     }
@@ -851,7 +871,13 @@ pub fn AcpApp.advance(mut a: AcpApp) needs { std.sys.Fs, std.sys.Clock, std.sys.
     a.server.runs = []
     for r in runs {
         let run = r.clone()
-        if !ag_advance(mut a.server, mut run, mut a.threads) { a.server.runs.push(move run) }
+        let ended = ag_advance(mut a.server, mut run, mut a.threads)
+        if !ended && run.phase is .Pace && run.i >= run.steps.len() {
+            // Nothing waits after the last step: the turn ends at once.
+            ag_finish(mut a.server, mut run)
+        } else if !ended {
+            a.server.runs.push(move run)
+        }
     }
 }
 
@@ -906,13 +932,35 @@ pub fn AcpApp.close(move a: AcpApp) {
 }
 
 /// Speaks ACP on the standard input and output until the input closes.
-pub fn acp_run_stdio(store: Store, qwen: bool) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+pub fn acp_run_stdio(store: Store, qwen: bool) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     let app = acp_app_new(store, qwen)
     let held = std.bytes.Bytes.new()
     while true {
         let open = app.poll(0, mut held, 1000)
         acp_flush(mut app.server, 1)
         if !open { break }
+    }
+    // The input closed. A last line without a newline counts, and what runs goes on for 500 ms at most.
+    if !held.is_empty() {
+        let line = std.text.from_utf8_lossy(held.view_of())
+        held.clear()
+        app.server.line(line)
+    }
+    let until = gasho.time.now_ms() + 500
+    while true {
+        app.advance()
+        acp_flush(mut app.server, 1)
+        let now = gasho.time.now_ms()
+        if now >= until || (app.server.runs.is_empty() && app.server.commands.is_empty()) { break }
+        // -1: poll(2) skips it.
+        let _ = app.poll(-1i32, mut held, (until - now).to_u64())
+        acp_flush(mut app.server, 1)
+    }
+    // A call that still waits for the person is not waited for: agy ends then.
+    for r in app.server.runs {
+        if r.phase is .Calling { .. } {
+            if !r.called { std.sys.Process.exit(0u8) }
+        }
     }
     app.close()
     0

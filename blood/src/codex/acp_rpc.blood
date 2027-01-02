@@ -478,6 +478,9 @@ priv linear struct AcpStart {
 priv fn start(name: str, read: i32, write: i32, child: i32, relayed: bool, next_id: u64, move waiting: Vec<AcpPending>, move inbuf: std.bytes.Bytes, move hear: std.sync.Sink<Incoming>, going: bool) -> Conn needs { std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { NoThread } {
     let pipe = gasho.c.C.pipe()
     if pipe < 0 {
+        gasho.c.C.fd_close(read)
+        if write != read { gasho.c.C.fd_close(write) }
+        end_unserved(child)
         drop_pending_acp(move waiting)
         hear.release()
         fail NoThread { message: "no pipe" }
@@ -505,14 +508,22 @@ priv fn start(name: str, read: i32, write: i32, child: i32, relayed: bool, next_
 }
 
 priv fn lost_acp(move s: AcpStart) needs { gasho.c.C } {
-    let AcpStart { read, write, child: _, relayed: _, next_id: _, waiting, inbuf: _, going: _, hear, cmd, wake_read, wake_write, state: _, name: _ } = move s
+    let AcpStart { read, write, child, relayed: _, next_id: _, waiting, inbuf: _, going: _, hear, cmd, wake_read, wake_write, state: _, name: _ } = move s
     gasho.c.C.fd_close(read)
     if write != read { gasho.c.C.fd_close(write) }
     gasho.c.C.fd_close(wake_read)
     gasho.c.C.fd_close(wake_write)
+    end_unserved(child)
     drop_pending_acp(move waiting)
     hear.release()
     cmd.close_drain({ move c => release_acp_cmd(move c) })
+}
+
+/// Kills and reaps the agent's process of a connection that no thread serves.
+priv fn end_unserved(child: i32) needs { gasho.c.C } {
+    if child < 0 { return }
+    let _ = gasho.c.C.kill(child, 9i32)
+    let _ = gasho.c.C.waitpid(child, 1u8)
 }
 
 priv fn drop_pending_acp(move v: Vec<AcpPending>) {
@@ -570,6 +581,8 @@ priv struct Serving {
     sent: u64
     /// Nothing more is queued: the write side closes once `out` is written.
     shut: bool
+    /// When the write side is closed though `out` could not be written; 0 until `shut` is asked for.
+    shut_by: u64
     going: bool
     /// When the process is killed if it still runs; 0 while its input is open.
     kill_at: u64
@@ -579,7 +592,7 @@ priv struct Serving {
 
 priv fn run_acp(move s: AcpStart) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C } {
     let AcpStart { read, write, child, relayed, next_id, waiting, inbuf, going, hear, cmd, wake_read, wake_write, state, name } = move s
-    let v = Serving { read: read, write: write, child: child, relayed: relayed, next_id: next_id, inbuf: move inbuf, out: std.bytes.Bytes.new(), sent: 0, shut: false, going: going, kill_at: 0, cancelled: Vec.new() }
+    let v = Serving { read: read, write: write, child: child, relayed: relayed, next_id: next_id, inbuf: move inbuf, out: std.bytes.Bytes.new(), sent: 0, shut: false, shut_by: 0, going: going, kill_at: 0, cancelled: Vec.new() }
     serve_acp(mut v, mut waiting, hear, cmd, wake_read, name)
     // Not a close: a relay that let this connection go (another gasho-daemon attached) goes on.
     v.shut = true
@@ -692,6 +705,7 @@ priv fn take_commands(mut v: Serving, mut waiting: Vec<AcpPending>, cmd: std.syn
                 if !v.shut {
                     push_out(mut v, last)
                     v.shut = true
+                    v.shut_by = std.sys.Clock.now() + END_WAIT_MS * 1000000
                 }
                 fail_waiting(mut waiting, name)
                 // A connection closed before it is read still ends.
@@ -701,6 +715,7 @@ priv fn take_commands(mut v: Serving, mut waiting: Vec<AcpPending>, cmd: std.syn
                 if !v.shut {
                     push_out(mut v, RELAY_DETACH)
                     v.shut = true
+                    v.shut_by = std.sys.Clock.now() + END_WAIT_MS * 1000000
                 }
             }
             .Cancel(token) => {
@@ -753,19 +768,26 @@ priv fn serve_acp(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.S
         if v.going && !lines_of(mut v, mut waiting, hear, name, false) { return }
         time_out_acp(mut waiting, v.cancelled, name)
         let now = std.sys.Clock.now()
-        if v.kill_at != 0 && now >= v.kill_at && v.child >= 0 {
-            if gasho.c.C.waitpid(v.child, 0u8) == -2 {
+        // An agent that no longer reads keeps what is left to write.
+        if v.write >= 0 && v.shut_by != 0 && now >= v.shut_by { close_write(mut v) }
+        if v.kill_at != 0 && now >= v.kill_at {
+            if v.child >= 0 && gasho.c.C.waitpid(v.child, 0u8) == -2 {
                 gasho.util.log("the agent's process did not end once its input was closed; killing it")
                 let _ = gasho.c.C.kill(v.child, 9i32)
                 let _ = gasho.c.C.waitpid(v.child, 1u8)
             }
             v.child = -1i32
+            // A process the agent started may hold its output open: the end of it is not waited for, as the
+            // sessions' end joins this thread.
+            if v.going { let _ = lines_of(mut v, mut waiting, hear, name, true) }
+            return
         }
         let next: u64 = 0
         for p in waiting {
             if p.due != 0 && (next == 0 || p.due < next) { next = p.due }
         }
-        if v.kill_at != 0 && v.child >= 0 && (next == 0 || v.kill_at < next) { next = v.kill_at }
+        if v.kill_at != 0 && (next == 0 || v.kill_at < next) { next = v.kill_at }
+        if v.write >= 0 && v.shut_by != 0 && (next == 0 || v.shut_by < next) { next = v.shut_by }
         let timeout: i64 = if next == 0 {
             -1i64
         } else if next <= now {

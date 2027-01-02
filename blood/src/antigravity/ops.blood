@@ -358,7 +358,7 @@ pub fn Sessions.read_conversation(s: Sessions, id: str) -> Result<Vec<gasho.prot
     if cwd is .Some(c) {
         if gasho.fsx.is_dir(c) { dir = c.clone() }
     }
-    let spawned = s.spawn_agent(dir, false, account, "")?
+    let spawned = s.spawn_child(dir, false, account, "")?
     let f = s.flavor_of()
     // What it says of the session is heard as a conversation read (on_update), under this serial.
     let serial: u64 = 0
@@ -561,7 +561,7 @@ priv fn Sessions.list(s: Sessions, folder: str, cwd: Option<str>, account: Optio
     } else {
         let dir = if gasho.fsx.is_dir(folder) { folder.clone() } else { "/".clone() }
         // Only listed, with the default account: no conversation goes on in it.
-        conn = s.spawn_agent(dir, false, .None, "")?.conn
+        conn = s.spawn_child(dir, false, .None, "")?.conn
     }
     let out = s.list_on(conn, cwd)
     if f.shared { s.done_starting(conn) } else { s.close_conn(conn) }
