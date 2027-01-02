@@ -5067,6 +5067,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
 ///          "type": "boolean"
 ///        },
+///        "canSetPermissions": {
+///          "description": "Answers session.setPermissions, and sends SessionInfo.permissions.",
+///          "type": "boolean"
+///        },
 ///        "canSetUpTools": {
 ///          "description": "Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool.",
 ///          "type": "boolean"
@@ -6626,6 +6630,13 @@ pub enum DaemonToHub {
         ///Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).
         #[serde(rename = "canSenju", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_senju: ::std::option::Option<bool>,
+        ///Answers session.setPermissions, and sends SessionInfo.permissions.
+        #[serde(
+            rename = "canSetPermissions",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_set_permissions: ::std::option::Option<bool>,
         ///Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool.
         #[serde(
             rename = "canSetUpTools",
@@ -11357,6 +11368,31 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "permission",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "permission": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.setPermissions"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "sessionId",
 ///        "type"
@@ -13585,6 +13621,14 @@ pub enum HubToDaemon {
     #[serde(rename = "session.pin")]
     SessionPin {
         pinned: bool,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.setPermissions")]
+    SessionSetPermissions {
+        permission: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
@@ -17473,6 +17517,83 @@ impl ::std::convert::From<&PastConversation> for PastConversation {
         value.clone()
     }
 }
+///How far an agent goes without asking the person, from the narrowest: "read" changes nothing, "ask" asks before each change, "edit" changes its own folder by itself, "auto" goes anywhere.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How far an agent goes without asking the person, from the narrowest: \"read\" changes nothing, \"ask\" asks before each change, \"edit\" changes its own folder by itself, \"auto\" goes anywhere.",
+///  "type": "string",
+///  "enum": [
+///    "read",
+///    "ask",
+///    "edit",
+///    "auto"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PermissionAccess {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "edit")]
+    Edit,
+    #[serde(rename = "auto")]
+    Auto,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PermissionAccess {
+    fn from(value: &PermissionAccess) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PermissionAccess {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Read => f.write_str("read"),
+            Self::Ask => f.write_str("ask"),
+            Self::Edit => f.write_str("edit"),
+            Self::Auto => f.write_str("auto"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PermissionAccess {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "ask" => Ok(Self::Ask),
+            "edit" => Ok(Self::Edit),
+            "auto" => Ok(Self::Auto),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PermissionAccess {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PermissionAccess {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PermissionAccess {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///allow: this once. always: this time and from now on, as Claude Code suggests (a question with `screen`: for the rest of the session). deny: Claude stops and waits.
 ///
 /// <details><summary>JSON schema</summary>
@@ -17543,6 +17664,71 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///One of the permissions a session can be changed to (SessionPermissions.options).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "One of the permissions a session can be changed to (SessionPermissions.options).",
+///  "type": "object",
+///  "required": [
+///    "access",
+///    "id"
+///  ],
+///  "properties": {
+///    "access": {
+///      "$ref": "#/definitions/PermissionAccess"
+///    },
+///    "approval": {
+///      "description": "Codex's approval policy (\"untrusted\", \"on-request\", \"never\"), when it can be told.",
+///      "type": "string"
+///    },
+///    "id": {
+///      "description": "What session.setPermissions takes: \"read-only\", \"ask\", \"workspace-write\", \"full-access-ask\" and \"full-access\" over Codex's app-server, and the ids codex-acp offers over codex-acp (with \"permission-profile:<id>\").",
+///      "type": "string"
+///    },
+///    "label": {
+///      "description": "What the agent calls it, when it gives it a name.",
+///      "type": "string"
+///    },
+///    "rank": {
+///      "description": "Its place among the session's permissions, a larger one going further. Absent when it cannot be told.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "sandbox": {
+///      "description": "Codex's sandbox policy (\"readOnly\", \"workspaceWrite\", \"dangerFullAccess\"), when it can be told.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionOption {
+    pub access: PermissionAccess,
+    ///Codex's approval policy ("untrusted", "on-request", "never"), when it can be told.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub approval: ::std::option::Option<::std::string::String>,
+    ///What session.setPermissions takes: "read-only", "ask", "workspace-write", "full-access-ask" and "full-access" over Codex's app-server, and the ids codex-acp offers over codex-acp (with "permission-profile:<id>").
+    pub id: ::std::string::String,
+    ///What the agent calls it, when it gives it a name.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    ///Its place among the session's permissions, a larger one going further. Absent when it cannot be told.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rank: ::std::option::Option<crate::int::Int>,
+    ///Codex's sandbox policy ("readOnly", "workspaceWrite", "dangerFullAccess"), when it can be told.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub sandbox: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PermissionOption> for PermissionOption {
+    fn from(value: &PermissionOption) -> Self {
+        value.clone()
     }
 }
 ///A permission Claude Code asks for before using a tool.
@@ -30453,6 +30639,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///        "$ref": "#/definitions/PermissionRequestInfo"
 ///      }
 ///    },
+///    "permissions": {
+///      "description": "Sessions of Codex started from Gasho: how far the agent goes without asking the person, and what it can be changed to (session.setPermissions, 4rtofl/Gasho.Epic#1842). Absent for the other agents, and from a gasho-daemon that does not say canSetPermissions.",
+///      "$ref": "#/definitions/SessionPermissions"
+///    },
 ///    "pid": {
 ///      "$ref": "#/definitions/Int"
 ///    },
@@ -30715,6 +30905,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub permission_requests: ::std::option::Option<::std::vec::Vec<PermissionRequestInfo>>,
+    ///Sessions of Codex started from Gasho: how far the agent goes without asking the person, and what it can be changed to (session.setPermissions, 4rtofl/Gasho.Epic#1842). Absent for the other agents, and from a gasho-daemon that does not say canSetPermissions.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub permissions: ::std::option::Option<SessionPermissions>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pid: ::std::option::Option<crate::int::Int>,
     ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.
@@ -30985,6 +31178,81 @@ pub struct SessionParent {
 }
 impl ::std::convert::From<&SessionParent> for SessionParent {
     fn from(value: &SessionParent) -> Self {
+        value.clone()
+    }
+}
+///What a session may do now (SessionInfo.permissions).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session may do now (SessionInfo.permissions).",
+///  "type": "object",
+///  "required": [
+///    "access"
+///  ],
+///  "properties": {
+///    "access": {
+///      "$ref": "#/definitions/PermissionAccess"
+///    },
+///    "approval": {
+///      "description": "Codex's approval policy, as it names it.",
+///      "type": "string"
+///    },
+///    "current": {
+///      "description": "The id of the permission it has. Absent when it is none of those Gasho knows (a permission profile, the granular approval policy, an external sandbox): `sandbox` and `approval` tell what it has then.",
+///      "type": "string"
+///    },
+///    "label": {
+///      "description": "What the agent calls the current one.",
+///      "type": "string"
+///    },
+///    "options": {
+///      "description": "What it can be changed to, the narrowest first. Absent when it cannot be changed: a chat, or a subtask.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PermissionOption"
+///      }
+///    },
+///    "rank": {
+///      "description": "PermissionOption.rank of the current one.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "sandbox": {
+///      "description": "Codex's sandbox policy, as it names it.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPermissions {
+    pub access: PermissionAccess,
+    ///Codex's approval policy, as it names it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub approval: ::std::option::Option<::std::string::String>,
+    ///The id of the permission it has. Absent when it is none of those Gasho knows (a permission profile, the granular approval policy, an external sandbox): `sandbox` and `approval` tell what it has then.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub current: ::std::option::Option<::std::string::String>,
+    ///What the agent calls the current one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    ///What it can be changed to, the narrowest first. Absent when it cannot be changed: a chat, or a subtask.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub options: ::std::option::Option<::std::vec::Vec<PermissionOption>>,
+    ///PermissionOption.rank of the current one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub rank: ::std::option::Option<crate::int::Int>,
+    ///Codex's sandbox policy, as it names it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub sandbox: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionPermissions> for SessionPermissions {
+    fn from(value: &SessionPermissions) -> Self {
         value.clone()
     }
 }

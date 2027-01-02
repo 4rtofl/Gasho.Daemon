@@ -411,6 +411,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         orchestration: None,
         pending_inputs: None,
         permission_requests: None,
+        permissions: None,
         queued_inputs: None,
         pid: None,
         plan: None,
@@ -1932,6 +1933,7 @@ impl Daemon {
             agents: Some(agents),
             can_end: Some(true),
             can_pin_sessions: Some(true),
+            can_set_permissions: Some(true),
             can_take_plugin_caller: Some(true),
             can_schedule_messages: Some(true),
             can_senju: Some(true),
@@ -2135,6 +2137,8 @@ impl Daemon {
             | H::SessionResume { .. }
             | H::SessionSwitchAccount { .. }
             | H::SessionWake { .. } => return,
+            // Answered by on_codex_message.
+            H::SessionSetPermissions { .. } => return,
             // Answered by on_busy_message.
             H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
             // Answered by on_account_message.

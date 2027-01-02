@@ -194,6 +194,12 @@ export interface SessionInfo {
    */
   orchestration?: boolean;
   /**
+   * Sessions of Codex started from Gasho: how far the agent goes without asking the person, and what it can be changed to
+   * (session.setPermissions, 4rtofl/Gasho.Epic#1842). Absent for the other agents, and from a gasho-daemon that does not
+   * say canSetPermissions.
+   */
+  permissions?: SessionPermissions;
+  /**
    * Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`).
    * Absent while it is not, and from an older gasho-daemon.
    */
@@ -386,6 +392,50 @@ export interface SessionAwaiting {
   then: string;
   /** When it said so (ms). */
   at: Int;
+}
+
+/**
+ * How far an agent goes without asking the person, from the narrowest: "read" changes nothing, "ask" asks before each
+ * change, "edit" changes its own folder by itself, "auto" goes anywhere.
+ */
+export type PermissionAccess = "read" | "ask" | "edit" | "auto";
+
+/** One of the permissions a session can be changed to (SessionPermissions.options). */
+export interface PermissionOption {
+  /**
+   * What session.setPermissions takes: "read-only", "ask", "workspace-write", "full-access-ask" and "full-access" over
+   * Codex's app-server, and the ids codex-acp offers over codex-acp (with "permission-profile:<id>").
+   */
+  id: string;
+  access: PermissionAccess;
+  /** Its place among the session's permissions, a larger one going further. Absent when it cannot be told. */
+  rank?: Int;
+  /** What the agent calls it, when it gives it a name. */
+  label?: string;
+  /** Codex's sandbox policy ("readOnly", "workspaceWrite", "dangerFullAccess"), when it can be told. */
+  sandbox?: string;
+  /** Codex's approval policy ("untrusted", "on-request", "never"), when it can be told. */
+  approval?: string;
+}
+
+/** What a session may do now (SessionInfo.permissions). */
+export interface SessionPermissions {
+  /**
+   * The id of the permission it has. Absent when it is none of those Gasho knows (a permission profile, the granular
+   * approval policy, an external sandbox): `sandbox` and `approval` tell what it has then.
+   */
+  current?: string;
+  access: PermissionAccess;
+  /** PermissionOption.rank of the current one. */
+  rank?: Int;
+  /** Codex's sandbox policy, as it names it. */
+  sandbox?: string;
+  /** Codex's approval policy, as it names it. */
+  approval?: string;
+  /** What the agent calls the current one. */
+  label?: string;
+  /** What it can be changed to, the narrowest first. Absent when it cannot be changed: a chat, or a subtask. */
+  options?: PermissionOption[];
 }
 
 /** A permission Claude Code asks for before using a tool. */
@@ -1453,6 +1503,11 @@ export interface MachineInfo {
   canCancelInput?: boolean;
   /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
   canPinSessions?: boolean;
+  /**
+   * Whether gasho-daemon changes the permissions of a session of Codex (session.setPermissions, 4rtofl/Gasho.Epic#1842)
+   * and sends SessionInfo.permissions. Absent from an older one.
+   */
+  canSetPermissions?: boolean;
   /**
    * Whether gasho-daemon takes plugin.request's `caller` and gives it to the part as call-context.caller
    * (4rtofl/Gasho.Epic#1176). Absent from an older one, which the Gasho server sends no call of a hub part
@@ -4516,6 +4571,8 @@ export type DaemonToHub =
       canCancelInput?: boolean;
       /** Answers session.pin. */
       canPinSessions?: boolean;
+      /** Answers session.setPermissions, and sends SessionInfo.permissions. */
+      canSetPermissions?: boolean;
       /**
        * Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the
        * Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.
@@ -5463,6 +5520,14 @@ export type SessionCommand =
    * be pinned.
    */
   | { type: "session.pin"; sessionId: string; pinned: boolean }
+  /**
+   * Changes how far a session of Codex started from Gasho goes without asking the person, keeping its conversation:
+   * `permission` is the id of one of its SessionInfo.permissions.options. It holds from the next turn on, also once the
+   * session is hibernated and brought back, and in its forks. Refused for a chat, a subtask, a session of another agent
+   * and an id the session does not offer. Only the person's choice on a screen sends this: no session, plugin or
+   * command of gasho-daemon does. Answered by a gasho-daemon that says canSetPermissions. 4rtofl/Gasho.Epic#1842.
+   */
+  | { type: "session.setPermissions"; sessionId: string; permission: string }
   /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
    * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was. `account`:
