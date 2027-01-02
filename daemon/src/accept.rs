@@ -6,10 +6,20 @@
 // left for a while, say) is tried again, and does not end the listening.
 use std::future::Future;
 use std::io;
+use std::time::Duration;
 
 use gasho_os::ipc::{LocalListener, LocalStream};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
+
+use crate::log;
+
+/// Before the next try after one that failed.
+const RETRY_WAIT: Duration = Duration::from_millis(100);
+/// Failures are logged this many times at most, until none comes for QUIET.
+const LOG_LIMIT: u32 = 3;
+const QUIET: Duration = Duration::from_secs(60);
 
 /// A listener that connections are taken from.
 pub(crate) trait Accept: Send + Sync + 'static {
@@ -38,21 +48,55 @@ pub(crate) struct Acceptor<A> {
     listener: A,
     /// Which listener it is, in the log.
     what: &'static str,
+    /// The failures logged since the last QUIET without one.
+    logged: u32,
+    failed: Option<Instant>,
 }
 
 impl<A: Accept> Acceptor<A> {
     pub(crate) fn new(listener: A, what: &'static str) -> Acceptor<A> {
-        Acceptor { listener, what }
+        Acceptor {
+            listener,
+            what,
+            logged: 0,
+            failed: None,
+        }
     }
 
     /// The next connection.
     pub(crate) async fn next(&mut self) -> A::Stream {
-        let _ = (&self.listener, self.what);
-        todo!()
+        loop {
+            let tried = self.listener.incoming().await;
+            match tried {
+                Ok(c) => return c,
+                Err(e) => {
+                    self.log(e);
+                    tokio::time::sleep(RETRY_WAIT).await;
+                }
+            }
+        }
+    }
+
+    fn log(&mut self, e: io::Error) {
+        if self.failed.is_none_or(|t| t.elapsed() >= QUIET) {
+            self.logged = 0;
+        }
+        self.failed = Some(Instant::now());
+        if self.logged >= LOG_LIMIT {
+            return;
+        }
+        self.logged += 1;
+        let more = if self.logged == LOG_LIMIT {
+            " (not logged again until a minute passes without a failure)"
+        } else {
+            ""
+        };
+        log!("{}: cannot accept a connection: {e}{more}", self.what);
     }
 }
 
-#[cfg(test)]
+// For the tests of the control socket and of the hooks, which are for Unix.
+#[cfg(all(test, unix))]
 pub(crate) mod fake {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

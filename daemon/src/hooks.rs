@@ -20,15 +20,16 @@ use gasho_os::ipc::{LocalListener, LocalStream, blocking};
 use gasho_protocol::{HookEvent, Int};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
-use crate::accept::Accept;
+use crate::accept::{Accept, Acceptor};
 use crate::agent_commands::program_before;
 use crate::log;
 use crate::util::{aside, clip, input_summary, non_empty, str_of};
@@ -651,17 +652,28 @@ impl Server {
         }
     }
 
-    /// Answers what comes on a connection.
-    fn take(&self, stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) {
+    /// Answers what comes on a connection, which has `slot` of the connections at once.
+    fn take(
+        &self,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        slot: OwnedSemaphorePermit,
+        header_wait: Duration,
+    ) {
         let server = self.clone();
+        let slot: Slot = Arc::new(Mutex::new(Some(slot)));
         tokio::spawn(async move {
-            let service = service_fn(move |req| handle(req, server.clone()));
+            let service = service_fn(move |req| handle(req, server.clone(), slot.clone()));
             let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_wait)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
     }
 }
+
+/// The place of a connection among those at once, until its hook is held.
+type Slot = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 /// Claude's question, which the sessions gasho-daemon starts send by themselves (question_hooks).
 fn is_question(p: &Value) -> bool {
@@ -671,6 +683,7 @@ fn is_question(p: &Value) -> bool {
 async fn handle(
     req: Request<Incoming>,
     server: Server,
+    slot: Slot,
 ) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
     let Server {
         via,
@@ -749,13 +762,20 @@ async fn handle(
     let Some(hold) = hold else {
         return Ok(empty(StatusCode::OK, true));
     };
+    // One that waits for its answer (up to an hour for a permission) leaves its place to others.
+    slot.lock().unwrap().take();
     // Dropped with this future when the connection closes first (hyper drops it then). The reply is declared after it,
     // so that it is dropped first: `dropped` can tell whether another hook still waits for the same request.
     let mut guard = DropGuard(hold.dropped);
     let mut reply = hold.reply;
     let body = (&mut reply).await.ok().flatten();
     guard.0 = None;
-    Ok(json_reply(body))
+    // Nothing more is taken on a connection that has no place.
+    let mut response = json_reply(body);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    Ok(response)
 }
 
 /// Why there is no hook socket.
@@ -821,11 +841,16 @@ async fn start_hook_socket_with(
 }
 
 /// Takes the connections of `listener` and answers what comes on them.
-async fn serve_hooks(listener: impl Accept, server: Server, _limits: Limits) {
+async fn serve_hooks(listener: impl Accept, server: Server, limits: Limits) {
+    let slots = Arc::new(Semaphore::new(limits.connections));
+    let mut listener = Acceptor::new(listener, "hooks");
     loop {
-        if let Ok(stream) = listener.incoming().await {
-            server.take(stream);
-        }
+        // Never closed. Past the limit, what connects waits to be taken.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = listener.next().await;
+        server.take(stream, slot, limits.header_wait);
     }
 }
 
