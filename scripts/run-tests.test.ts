@@ -108,7 +108,8 @@ test("1. on Linux and macOS, every test runs once, and those that the load slows
     return by[0].threads;
   };
   // Those that take the processor: plugins compiled, and a real Chromium.
-  for (const name of ["wasm_plugins::tests::traps_2::a_part_that_panics_is_told_of_in_one_line", "wasm_plugins::files::tests::a", "daemon::wasm_parts::tests::a", "browser::tests::a_chromium_listens_on_no_port"]) assert.ok(threads(name) <= 4, name);
+  for (const name of ["wasm_plugins::tests::traps_2::a_part_that_panics_is_told_of_in_one_line", "wasm_plugins::files::tests::a", "daemon::wasm_parts::tests::a"]) assert.equal(threads(name), 4, name);
+  assert.equal(threads("browser::tests::a_chromium_listens_on_no_port"), 2);
   // Those that wait.
   for (const name of ["hooks::tests::a", "daemon::browser::tools::a", "launch::tests::trust::a", "a_second_gasho_daemon_ends", "limits::a", "src/lib.rs - wasm (line 1)"]) assert.equal(threads(name), 16, name);
 });
