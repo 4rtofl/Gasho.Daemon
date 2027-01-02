@@ -565,7 +565,8 @@ impl Daemon {
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("起動できませんでした。");
-                return Err(if r.get("needsTrust") == Some(&Value::Bool(true)) {
+                let asks = r.get("needsTrust") == Some(&Value::Bool(true));
+                return Err(if asks && said != crate::fork_mark::UNCONFIRMED {
                     "Claude Code がこのフォルダーをまだ信頼していないので、起動しませんでした。".into()
                 } else {
                     said.to_string()

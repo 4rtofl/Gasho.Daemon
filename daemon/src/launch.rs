@@ -386,6 +386,8 @@ pub struct ClaudeStarted {
 pub struct StartFailed {
     pub error: String,
     pub needs_trust: Option<Vec<String>>,
+    /// `needs_trust` is about a fork's worktree (fork_mark.rs), and not Claude Code's own question about the folder.
+    pub fork: bool,
 }
 
 impl From<String> for StartFailed {
@@ -393,6 +395,7 @@ impl From<String> for StartFailed {
         StartFailed {
             error,
             needs_trust: None,
+            fork: false,
         }
     }
 }
@@ -408,13 +411,49 @@ pub enum Trust {
     Ask,
     /// That the folder is trusted, as long as it points out just this, which the person was asked with.
     Shown(Vec<String>),
-    /// That it is trusted.
+    /// That it is trusted, as the person said on the screen or in a plugin.
     Yes,
+    /// The same, without them having been asked about what the folder has now (`--trust`, the daemon on its own): it
+    /// is not their yes to a fork's worktree.
+    Unseen,
 }
 
 impl From<bool> for Trust {
     fn from(trust: bool) -> Trust {
         if trust { Trust::Yes } else { Trust::No }
+    }
+}
+
+/// The fork's worktree whose yes is to be kept once a session has started in `dir` (none: nothing to keep). Err:
+/// nothing is to start there, as the person has not said yes to it (fork_mark.rs).
+pub(crate) async fn fork_asked(
+    dir: &Path,
+    trust: &Trust,
+) -> Result<Option<crate::fork_mark::Unconfirmed>, StartFailed> {
+    let Some(fork) = crate::fork_mark::unconfirmed(dir).await? else {
+        return Ok(None);
+    };
+    let said_yes = match trust {
+        Trust::Yes => true,
+        Trust::Shown(shown) => *shown == fork.warnings,
+        Trust::No | Trust::Ask | Trust::Unseen => false,
+    };
+    if said_yes {
+        return Ok(Some(fork));
+    }
+    Err(StartFailed {
+        error: crate::fork_mark::UNCONFIRMED.into(),
+        needs_trust: Some(fork.warnings),
+        fork: true,
+    })
+}
+
+/// What a launch is answered with when nothing started.
+pub(crate) fn not_launched(f: StartFailed) -> CommandResult {
+    CommandResult {
+        needs_trust: f.needs_trust.is_some().then_some(true),
+        trust_warnings: f.needs_trust,
+        ..error(f.error)
     }
 }
 
@@ -1079,20 +1118,29 @@ impl Daemon {
                     ),
                 })
             } else {
+                let fork = match fork_asked(&crate::util::resolve(Path::new(cwd)), &trust).await {
+                    Ok(fork) => fork,
+                    Err(f) => return not_launched(f),
+                };
                 let defaults = self.agent_default(kind);
-                self.launch_agent(
-                    kind,
-                    cwd,
-                    name,
-                    effort,
-                    model,
-                    defaults,
-                    launched_by,
-                    profile,
-                    account,
-                    options,
-                )
-                .await
+                let launched = self
+                    .launch_agent(
+                        kind,
+                        cwd,
+                        name,
+                        effort,
+                        model,
+                        defaults,
+                        launched_by,
+                        profile,
+                        account,
+                        options,
+                    )
+                    .await;
+                if let Some(fork) = fork.filter(|_| launched.ok) {
+                    fork.confirm().await;
+                }
+                launched
             };
         }
         let _starting = self.l().starting.begin(cwd);
@@ -1159,13 +1207,7 @@ impl Daemon {
             .await;
         let started = match started {
             Ok(s) => s,
-            Err(f) => {
-                return CommandResult {
-                    needs_trust: f.needs_trust.is_some().then_some(true),
-                    trust_warnings: f.needs_trust,
-                    ..error(f.error)
-                };
-            }
+            Err(f) => return not_launched(f),
         };
         let parent = launched_by.and_then(|id| self.parent_at(id));
         let mut m = ManagedSession::new(&started.session_id, &started.terminal, started.pid, &dir_text, &rc_name);
@@ -1295,9 +1337,15 @@ impl Daemon {
         self: &Arc<Self>,
         dir: &str,
         rc_name: &str,
-        o: ClaudeStart,
+        mut o: ClaudeStart,
         terminal: Option<String>,
     ) -> Result<ClaudeStarted, StartFailed> {
+        // Every way Claude Code starts comes through here: a launch, a fork, a conversation opened again, a wake.
+        let fork = fork_asked(Path::new(dir), &o.trust).await?;
+        if fork.is_some() {
+            // Their one yes answers Claude Code too, should it ask.
+            o.trust = Trust::Yes;
+        }
         let terminal = terminal.unwrap_or_else(|| terminal_name(rc_name, None));
         let mut claude_args = o.claude_args.clone();
         if o.chrome {
@@ -1465,6 +1513,9 @@ impl Daemon {
         if let Some(key) = &screen_key {
             self.bind_screen_key(key, &started.session_id);
         }
+        if let Some(fork) = fork {
+            fork.confirm().await;
+        }
         Ok(started)
     }
 
@@ -1518,6 +1569,7 @@ impl Daemon {
                 let untrusted = |warnings| StartFailed {
                     error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
                     needs_trust: Some(warnings),
+                    fork: false,
                 };
                 if o.trust == Trust::No {
                     terminals.kill(terminal).await;
@@ -1533,7 +1585,7 @@ impl Daemon {
                 let said = question.as_ref().and_then(|q| q.said.as_ref());
                 let asked_with = match &o.trust {
                     Trust::Shown(shown) => said == Some(shown),
-                    trust => *trust == Trust::Yes,
+                    trust => matches!(trust, Trust::Yes | Trust::Unseen),
                 };
                 if !asked_with {
                     terminals.kill(terminal).await;
@@ -3923,7 +3975,7 @@ impl Daemon {
                     self.launch_with_profile(
                         &cwd,
                         s("name").as_deref(),
-                        flag("trust").into(),
+                        if flag("trust") { Trust::Unseen } else { Trust::No },
                         agent,
                         flag("chrome"),
                         effort.as_deref(),

@@ -904,8 +904,10 @@ impl Daemon {
         // another folder nothing is known: whether to trust it is the person's to say.
         let trust = if giver.elsewhere {
             untrusted
+        } else if giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree {
+            Trust::Unseen
         } else {
-            (giver.agent == AgentKind::Claude || given.task.isolation == Isolation::Worktree).into()
+            Trust::No
         };
         let can_ask = matches!(trust, Trust::Ask | Trust::Shown(_));
         let started = self

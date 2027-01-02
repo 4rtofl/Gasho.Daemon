@@ -69,6 +69,7 @@ $GD session launch --cwd <Repo>-worktrees/<名前> --name <名前> --trust --pro
 
 - `--name` は必ず付ける。付けると、daemon はまず `/rename` でその名前を Claude Code に付け、ListAgents にその名前が出るまで待ってから指示文を送る。付けないと、最初のメッセージのあとで Gasho がタイトルから名前を付け直すので、返ってきた名前がすぐ古くなる
 - `--trust` は、作ったばかりのワークツリーを Claude Code に信頼させる（「このフォルダーを信頼するか」に Yes と答える）。利用者のリポジトリに自分で作ったワークツリーにだけ使う
+- fork の PR の worktree（印の付いたもの）は、`--trust` を付けても起動しない（`needsTrust` が返る）。利用者に、Gasho の画面の「新しいセッション」でその worktree を選び、確かめて起動するよう頼む
 - 指示文は `--prompt TEXT`、`--prompt-file FILE`、`--prompt -`（標準入力）のどれかで渡す
 - `--effort <level>` を付けると、その Effort でセッションが始まる（付けないと、Gasho の設定の画面でそのエージェントに選んだ既定の Effort。選んでいなければ、そのエージェントの既定）。作業の大きさに合わせて変えたいときや、利用者に指定されたときに付ける
   - Claude Code（既定）は `low`・`medium`・`high`・`xhigh`・`max` のどれか

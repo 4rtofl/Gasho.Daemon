@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::Daemon;
 use crate::accounts::Agent;
-use crate::launch::{launch_model, word};
+use crate::launch::{fork_asked, launch_model, not_launched, word};
 use crate::managed::is_alive;
 use crate::mcp::StartOptions;
 use crate::sessions::{RegistryInfo, read_running};
@@ -177,6 +177,11 @@ impl Daemon {
                     d.model = o.model.clone().or(d.model.take());
                     d.effort = o.effort.clone().or(d.effort.take());
                 }
+                let dir = crate::util::resolve(Path::new(&o.cwd));
+                let fork = match fork_asked(&dir, &o.trust.into()).await {
+                    Ok(fork) => fork,
+                    Err(f) => return not_launched(f),
+                };
                 let mut r = self
                     .launch_agent(
                         kind,
@@ -191,6 +196,9 @@ impl Daemon {
                         options,
                     )
                     .await;
+                if let Some(fork) = fork.filter(|_| r.ok) {
+                    fork.confirm().await;
+                }
                 // The agents say "既定の" of what they were given to start with: these are the plugin's.
                 if let Some(w) = &mut r.warning {
                     if let Some(m) = &o.model {

@@ -30,7 +30,7 @@ use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, CLONEABLE_TIMEOUT, clone_repo, cloneable_repos, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
 use crate::history::{HISTORY_LIMIT, NO_RECORD, conversation_facts, merged, past_conversations};
-use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
+use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, Trust, TypeResult, error, result};
 use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
@@ -902,7 +902,7 @@ impl Daemon {
         let start = |claude_args: Vec<String>, account: Option<String>, trust: bool| ClaudeStart {
             claude_args,
             resuming: true,
-            trust: trust.into(),
+            trust: if trust { Trust::Unseen } else { Trust::No },
             chrome: m.chrome,
             chat: m.is_chat(),
             options: m.start_options(),
@@ -992,7 +992,7 @@ impl Daemon {
         let started = match started {
             Ok(s) => s,
             Err(f) => {
-                let why = if f.needs_trust.is_some() {
+                let why = if f.needs_trust.is_some() && !f.fork {
                     "このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度再開してください。".to_string()
                 } else {
                     f.error
@@ -1213,7 +1213,7 @@ impl Daemon {
                 &checked,
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
-                    trust: trust.into(),
+                    trust: if trust { Trust::Unseen } else { Trust::No },
                     chrome: with_chrome,
                     chat,
                     // The copy gets its own id; never take the session it was forked from for it.
@@ -1228,7 +1228,7 @@ impl Daemon {
         let started = match started {
             Ok(s) => s,
             // Only the launcher asks whether to trust a folder; a fork does not.
-            Err(f) if f.needs_trust.is_some() => {
+            Err(f) if f.needs_trust.is_some() && !f.fork => {
                 return error(
                     "このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度フォークしてください。",
                 );
@@ -1460,7 +1460,7 @@ impl Daemon {
         let started = match started {
             Ok(s) => s,
             // Only the launcher asks whether to trust a folder.
-            Err(f) if f.needs_trust.is_some() => {
+            Err(f) if f.needs_trust.is_some() && !f.fork => {
                 return error(
                     "このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度開いてください。",
                 );
