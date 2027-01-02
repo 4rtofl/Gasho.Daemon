@@ -639,6 +639,44 @@ fn a_screen_connected_directly_starts_a_session_reads_its_reply_and_answers_what
     assert_eq!(refused["ok"], json!(false));
 }
 
+// 4rtofl/Gasho.Daemon#669, 2, 8 and 9
+#[test]
+fn a_screen_connected_directly_lists_folders_from_home_without_a_record() {
+    let home = Home::new("folders");
+    home.enable();
+    let _d = home.run();
+    home.opened();
+    let mut screen = Screen::open(&home);
+    screen.machine_is("the folders", |m| m["canListFolders"] == json!(true));
+    let machine = screen.id();
+
+    let listed = screen.done(json!({ "type": "folder.list", "machine": machine }))["folders"].clone();
+    assert_eq!(
+        (&listed["path"], &listed["home"]),
+        (&json!(home.dir), &json!(home.dir)),
+        "{listed}"
+    );
+    let work = json!({ "name": "work" });
+    assert!(listed["entries"].as_array().unwrap().contains(&work), "{listed}");
+
+    screen.done(json!({ "type": "folder.create", "machine": machine, "parent": home.work(), "name": "new" }));
+    let inside = screen.done(json!({ "type": "folder.list", "machine": machine, "path": home.work() }));
+    assert_eq!(
+        inside["folders"],
+        json!({ "path": home.work(), "home": home.dir, "entries": [{ "name": "new" }] })
+    );
+    let refused = screen.ask(json!({ "type": "folder.list", "machine": machine, "path": "work" }));
+    assert_eq!(refused["error"], json!("フォルダーを絶対パスで指定してください。"));
+    screen.done(json!({ "type": "folder.create", "machine": machine, "parent": home.work(), "name": "last" }));
+    // What is recorded is told in the order it was asked: that of the lists would have come before.
+    let last = format!("{}/last ", home.work());
+    screen.wait("the record of the last folder", |m| {
+        m["event"]["summary"].as_str().is_some_and(|s| s.starts_with(&last))
+    });
+    let recorded = |m: &Value| m["event"]["event"] == "Gasho:folder.list";
+    assert!(!screen.told.iter().any(recorded), "{:?}", screen.told);
+}
+
 // 4rtofl/Gasho.Daemon#639: as the Gasho server does, for the screens that show the hardware monitor.
 #[test]
 fn a_screen_that_shows_the_hardware_monitor_and_no_other_is_told_what_is_read() {

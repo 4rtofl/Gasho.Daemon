@@ -80,6 +80,7 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
         "event": {"kind": "review", "at": 900, "repo": "4rtofl/app", "number": 17}, "sessionId": "s1"});
     let mut machine = snapshot()["machines"][0].clone();
     machine["canCheckWorktrees"] = json!(true);
+    machine["canListFolders"] = json!(true);
     machine["canSetUpTools"] = json!(true);
     machine["canMonitor"] = json!(true);
     let host = json!({"mark": "0123456789abcdef0123456789abcdef", "os": "linux", "osName": "Ubuntu"});
@@ -100,6 +101,9 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": false, "error": "e"}}),
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": ["/w/"]}}),
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": []}}),
+        json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "folders": {
+            "path": "/w", "home": "/h", "truncated": true, "entries": [{"name": "a"},
+            {"name": "b", "git": true, "branch": "main"}, {"name": "c", "denied": true}]}}}),
         json!({"type": "worktree.removed", "machine": "m"}),
         json!({"type": "setup.tool", "machine": "m", "tool": {"id": "claude", "installed": false, "canLogin": true,
             "install": {"state": "failed", "startedAt": 1000, "error": "e"}}}),
@@ -135,6 +139,8 @@ fn the_messages_a_screen_sends_are_read_and_written_as_they_came() {
         json!({"type": "worktree.place", "requestId": "r", "machine": "m", "path": "/w", "heading": null}),
         json!({"type": "worktree.remove", "requestId": "r", "machine": "m", "path": "/w", "force": true}),
         json!({"type": "worktree.check", "requestId": "r", "machine": "m", "paths": ["/w/", "/v"]}),
+        json!({"type": "folder.list", "requestId": "r", "machine": "m"}),
+        json!({"type": "folder.list", "requestId": "r", "machine": "m", "path": "/w"}),
         json!({"type": "setup.get", "requestId": "r", "machine": "m"}),
         json!({"type": "setup.install", "requestId": "r", "machine": "m", "tool": "qwen", "termsAccepted": true}),
         json!({"type": "setup.git", "requestId": "r", "machine": "m", "name": "n", "email": "a@example.invalid"}),

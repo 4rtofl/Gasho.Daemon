@@ -836,4 +836,161 @@ echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://githu
         assert_eq!(none_gone, json!({ "ok": true, "gone": [] }));
         assert_eq!(some_gone, json!({ "ok": true, "gone": gone }));
     }
+
+    /// What folder.list answers of the folder `path`.
+    async fn listed(d: &Arc<super::Daemon>, sent: &mut Sent, path: &str) -> Value {
+        let m = json!({ "type": "folder.list", "requestId": "f", "path": path });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+        loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "f" {
+                break m["result"].clone();
+            }
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#669, 1 and 8: a folder no session is in.
+    #[tokio::test]
+    async fn the_folders_directly_inside_a_folder_are_told_by_name_and_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canListFolders"], json!(true));
+
+        let root = dir.path().join("root");
+        for name in ["b10", "B2/inner", "a", ".hidden", "作業 フォルダー"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("a file"), "").unwrap();
+        // However the path is written, it is told as one plain absolute path.
+        let asked = format!("{}/a/../", root.display());
+        let r = listed(&d, &mut sent, &asked).await;
+        let names = [".hidden", "a", "B2", "b10", "作業 フォルダー"];
+        assert_eq!(
+            r,
+            json!({ "ok": true, "folders": {
+                "path": root,
+                "home": crate::util::home_dir(),
+                "entries": names.map(|name| json!({ "name": name })),
+            } })
+        );
+    }
+
+    // 4rtofl/Gasho.Daemon#669, 3
+    #[tokio::test]
+    async fn a_link_to_a_folder_is_told_as_a_folder_and_no_other_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::write(root.join("file"), "").unwrap();
+        for (target, link) in [
+            ("folder", "a link"),
+            ("..", "up"),
+            ("file", "to a file"),
+            ("gone", "broken"),
+            ("loop", "loop"),
+        ] {
+            symlink(target, root.join(link)).unwrap();
+        }
+        let r = listed(&d, &mut sent, root.to_str().unwrap()).await;
+        assert_eq!(
+            r["folders"]["entries"],
+            json!([{ "name": "a link" }, { "name": "folder" }, { "name": "up" }]),
+            "{r}"
+        );
+    }
+
+    // 4rtofl/Gasho.Daemon#669, 4
+    #[tokio::test]
+    async fn repositories_and_worktrees_are_told_with_the_branch_checked_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let t = crate::worktrees::tests::setup();
+        t.run(&t.repo, &["worktree", "add", "--detach", "../repo-detached"]);
+        t.run(&t.repo, &["init", "-b", "feat/first", "../without-commits"]);
+        std::fs::create_dir_all(t.dir.join("plain/.git")).unwrap();
+        let r = listed(&d, &mut sent, t.dir.to_str().unwrap()).await;
+        assert_eq!(
+            r["folders"]["entries"],
+            json!([
+                { "name": "plain" },
+                { "name": "remote.git", "git": true, "branch": "main" },
+                { "name": "repo", "git": true, "branch": "main" },
+                { "name": "repo-detached", "git": true },
+                { "name": "repo-done", "git": true, "branch": "feat/done" },
+                { "name": "repo-wip", "git": true, "branch": "feat/wip" },
+                { "name": "without-commits", "git": true, "branch": "feat/first" },
+            ]),
+            "{r}"
+        );
+    }
+
+    // 4rtofl/Gasho.Daemon#669, 5 and 6
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_read_is_told_denied_among_the_others_and_why_when_it_is_asked_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let root = dir.path().join("root");
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for name in ["after", "locked", "before"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        std::fs::write(at("file"), "").unwrap();
+        let lock = |mode| std::fs::set_permissions(at("locked"), std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let all = listed(&d, &mut sent, &at("")).await;
+        let locked = listed(&d, &mut sent, &at("locked")).await;
+        lock(0o700);
+        assert_eq!(
+            all["folders"]["entries"],
+            json!([{ "name": "after" }, { "name": "before" }, { "name": "locked", "denied": true }]),
+            "{all}"
+        );
+        let why = |error: String| json!({ "ok": false, "error": error });
+        assert_eq!(
+            locked,
+            why(format!("このフォルダーを読む権限がありません：{}", at("locked")))
+        );
+        let gone = listed(&d, &mut sent, &at("gone")).await;
+        assert_eq!(gone, why(format!("フォルダーがありません：{}", at("gone"))));
+        let file = listed(&d, &mut sent, &at("file")).await;
+        assert_eq!(file, why(format!("フォルダーではありません：{}", at("file"))));
+        for relative in ["", "root", "./root", "~/root"] {
+            let r = listed(&d, &mut sent, relative).await;
+            assert_eq!(
+                r,
+                why("フォルダーを絶対パスで指定してください。".into()),
+                "{relative:?}"
+            );
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#669, 7
+    #[tokio::test]
+    async fn no_more_folders_than_the_most_are_told_and_that_there_are_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let root = dir.path().join("root");
+        let most = crate::files::MAX_ENTRIES;
+        for n in 1..=most {
+            std::fs::create_dir_all(root.join(n.to_string())).unwrap();
+        }
+        let root = root.to_str().unwrap();
+        let names = |r: &Value| -> Vec<String> {
+            let entries = r["folders"]["entries"].as_array().unwrap_or_else(|| panic!("{r}"));
+            entries.iter().map(|e| e["name"].as_str().unwrap().into()).collect()
+        };
+        let all: Vec<String> = (1..=most).map(|n| n.to_string()).collect();
+        let r = listed(&d, &mut sent, root).await;
+        assert_eq!(names(&r), all);
+        assert_eq!(r["folders"].get("truncated"), None);
+
+        std::fs::create_dir(format!("{root}/{}", most + 1)).unwrap();
+        let r = listed(&d, &mut sent, root).await;
+        assert_eq!(names(&r), all);
+        assert_eq!(r["folders"]["truncated"], json!(true));
+    }
 }
