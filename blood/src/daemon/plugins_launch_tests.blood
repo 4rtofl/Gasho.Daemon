@@ -305,6 +305,11 @@ test "a session uses its worktree while it works, waits or was used a short whil
         .Ok(v) => assert (used_by(v, none, 60000u64, 1000000i64) ?? "".clone()).contains("使ったばかり")
         .Err(_) => assert false
     }
+    // The later of the two times: started (or resumed) after it last did anything.
+    match try gasho.json.parse("{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"name\":\"直す\",\"status\":\"idle\",\"lastActivityAt\":1,\"startedAt\":999990}") {
+        .Ok(v) => assert (used_by(v, none, 60000u64, 1000000i64) ?? "".clone()).contains("使ったばかり")
+        .Err(_) => assert false
+    }
     // What is scheduled (one that failed is not given: worktree_in_use takes the waiting ones), by an id the session had
     // before too.
     let scheduled: Vec<str> = ["s0".clone()]

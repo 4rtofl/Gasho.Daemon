@@ -607,9 +607,18 @@ pub fn list_dir(root: str, rel: str) -> Result<gasho.proto.DirListing, Failed> n
         if e.name == "." || e.name == ".." || e.name == HIDDEN { continue }
         found.push(Found { name: e.name.clone(), kind: e.kind.clone() })
     }
+    // Rust names them lossily (and so cannot look into them), but knows their types.
     for raw in invalid {
         let name = std.text.from_utf8_lossy(raw.view_of())
-        found.push(Found { name: name, kind: .Other })
+        if name == HIDDEN { continue }
+        let full = std.bytes.Bytes.new()
+        full.push_bytes(std.bytes.of_str(place.real))
+        full.push_bytes(std.bytes.of_str("/"))
+        full.push_bytes(raw.view_of())
+        let t = gasho.c.C.lstat_kind(full.view_of())
+        if t == 255u8 { continue }
+        let kind: std.sys.FileKind = if t == 0u8 { .File } else if t == 1u8 { .Dir } else if t == 2u8 { .Symlink } else { .Other }
+        found.push(Found { name: name, kind: kind })
     }
     // A huge folder is cut before anything in it is looked at; a link sorts as a file until it is.
     found.sort_by(|a, b| order_of(by_kind_then_name(a.name, a.kind == .Dir, b.name, b.kind == .Dir)))

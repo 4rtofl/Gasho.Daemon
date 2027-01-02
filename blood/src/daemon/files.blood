@@ -54,6 +54,8 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Files). Add variants here.
 pub enum Event {
+    /// A git graph, and what was read of its folders, to keep for a while.
+    Graph { msg: gasho.proto.DaemonToHub, found: Vec<gasho.daemon.sessions.FolderFound> }
     /// An answer for the Gasho server, with what is logged before it.
     Answer { msg: gasho.proto.DaemonToHub, logged: Vec<str> }
     Refs { serial: u64, read: Result<gasho.ghrefs.ReadItems, gasho.ghrefs.RefsFailed> }
@@ -69,7 +71,7 @@ enum Work {
     File { request_id: str, session_id: str, root: str, path: str, encoding: Option<str> }
     Write { request_id: str, root: str, path: str, content: str, base_hash: Option<str>, create: bool }
     Media { request_id: str, file: str, path: str, offset: i64, length: i64 }
-    Graph { request_id: str, session_id: str, repo: Option<str>, cwd: str }
+    Graph { request_id: str, session_id: str, repo: Option<str>, cwd: str, nested: Option<Option<Vec<gasho.proto.SessionRepo>>>, github: Option<Option<gasho.proto.GitHubRepo>> }
     Refs { gh: str, serial: u64, keys: Vec<gasho.ghrefs.RefKey> }
     Folder { request_id: str, parent: str, name: str }
     Clone { request_id: str, gh: str, repo: str, target: gasho.folders.CloneTarget }
@@ -168,13 +170,37 @@ priv fn done(move work: Work) -> Event needs { std.sys.Process, std.sys.Clock, s
             }
             answer(gasho.proto.DaemonToHub.Media(move msg))
         }
-        .Graph { request_id, session_id, repo, cwd } => {
+        .Graph { request_id, session_id, repo, cwd, nested, github: known_github } => {
+            let found_here: Vec<gasho.daemon.sessions.FolderFound> = Vec.new()
             let graph: Option<gasho.proto.GitGraph> = .None
             let error: Option<str> = .None
-            match repo_dir(cwd, repo) {
+            let dir_found: Result<str, str> = match repo {
+                .None => .Ok(cwd.clone())
+                .Some(wanted) => {
+                    let repos: Option<Vec<gasho.proto.SessionRepo>> = match move nested {
+                        .Some(v) => move v
+                        .None => {
+                            let read = gasho.git.nested_repos(cwd)
+                            let kept: Option<Vec<gasho.proto.SessionRepo>> = match read { .Some(v) => .Some(v.clone()), .None => .None }
+                            found_here.push(gasho.daemon.sessions.FolderFound { cwd: cwd.clone(), github: .None, repos: .Some(move kept), worktree: .None })
+                            move read
+                        }
+                    }
+                    repo_dir(cwd, wanted, repos)
+                }
+            }
+            match dir_found {
                 .Err(e) => error = .Some(e.clone())
                 .Ok(dir) => {
-                    let github = gasho.git.github_repo_of(dir)
+                    let github: Option<gasho.proto.GitHubRepo> = match move known_github {
+                        .Some(v) => move v
+                        .None => {
+                            let read = gasho.git.github_repo_of(dir)
+                            let kept: Option<gasho.proto.GitHubRepo> = match read { .Some(v) => .Some(v.clone()), .None => .None }
+                            found_here.push(gasho.daemon.sessions.FolderFound { cwd: dir.clone(), github: .Some(move kept), repos: .None, worktree: .None })
+                            move read
+                        }
+                    }
                     match try gasho.gitgraph.read_git_graph(dir) {
                         .Ok(g) => {
                             let found = g.clone()
@@ -185,7 +211,7 @@ priv fn done(move work: Work) -> Event needs { std.sys.Process, std.sys.Clock, s
                     }
                 }
             }
-            answer(gasho.proto.DaemonToHub.GitGraph(gasho.proto.DaemonToHubGitGraph { error: move error, graph: move graph, repo: repo.clone(), request_id: request_id.clone(), session_id: session_id.clone() }))
+            Event.Graph { msg: gasho.proto.DaemonToHub.GitGraph(gasho.proto.DaemonToHubGitGraph { error: move error, graph: move graph, repo: repo.clone(), request_id: request_id.clone(), session_id: session_id.clone() }), found: move found_here }
         }
         .Refs { gh, serial, keys } => Event.Refs { serial: serial, read: gasho.ghrefs.fetch(gh, keys.clone()) }
         .Folder { request_id, parent, name } => {
@@ -230,10 +256,9 @@ priv fn done(move work: Work) -> Event needs { std.sys.Process, std.sys.Clock, s
     }
 }
 
-/// The folder of a session's repository: its own folder, or `repo` inside it, only one found inside the folder.
-priv fn repo_dir(cwd: str, repo: Option<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
-    let wanted = match repo { .Some(r) => r.clone(), .None => { return .Ok(cwd.clone()) } }
-    if gasho.git.nested_repos(cwd) is .Some(found) {
+/// The folder of a session's repository `wanted` inside it, only one of `repos`, those found inside the folder.
+priv fn repo_dir(cwd: str, wanted: str, repos: Option<Vec<gasho.proto.SessionRepo>>) -> Result<str, str> {
+    if repos is .Some(found) {
         for r in found {
             if r.path == wanted { return .Ok(gasho.util.join(cwd, r.path)) }
         }
@@ -259,7 +284,11 @@ priv fn with_folder(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move m {
         .GitGraphGet(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
-            .Some(cwd) => run(mut d, mut l, .Graph { request_id: q.request_id.clone(), session_id: q.session_id.clone(), repo: q.repo.clone(), cwd: cwd.clone() })
+            .Some(cwd) => {
+                let dir = match q.repo { .Some(r) => gasho.util.join(cwd, r), .None => cwd.clone() }
+                let (nested, github) = gasho.daemon.sessions.cached_of(d, cwd, dir)
+                run(mut d, mut l, .Graph { request_id: q.request_id.clone(), session_id: q.session_id.clone(), repo: q.repo.clone(), cwd: cwd.clone(), nested: move nested, github: move github })
+            }
             .None => d.hub.send(gasho.proto.DaemonToHub.GitGraph(gasho.proto.DaemonToHubGitGraph { error: .Some(NO_SESSION.clone()), graph: .None, repo: q.repo.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone() }))
         }
         .DirGet(q) => match gasho.daemon.sessions.known_folder(d, q.session_id) {
@@ -402,6 +431,10 @@ pub fn refresh_folder_repos(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gas
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
+        .Graph { msg, found } => {
+            gasho.daemon.sessions.keep_folders(mut d, found)
+            d.hub.send(move msg)
+        }
         .Answer { msg, logged } => {
             say_all(mut d, move logged)
             d.hub.send(move msg)

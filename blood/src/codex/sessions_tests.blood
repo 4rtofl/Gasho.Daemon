@@ -414,6 +414,8 @@ test "an input to an idle session starts a turn while it works inputs wait and g
         assert t.input(said("2つ目")).queued == .Some(true)
         assert t.input(said("3つ目")).queued == .Some(true)
         assert t.info().pending_inputs == .Some(2i64)
+        // They would be lost with a restart, so an update waits for them (trial.rs inputs_to_type).
+        assert t.s.waiting_inputs() == 2u64
         assert t.count("turn/start") == 1
         t.fake.notify("thread/status/changed", "{\"status\":{\"type\":\"idle\"}}")
         t.until(.Called("turn/start".clone(), 2))
@@ -4118,6 +4120,36 @@ test "an input with images typed while the session works waits and goes with its
         t.idle()
         t.until(.Called("turn/start".clone(), 3))
         assert gasho.codex.map.get_or_null(t.fake.called("turn/start")[2], "input").same(gasho.codex.fake.parsed("[{\"type\":\"localImage\",\"path\":\"/a/3-y.jpg\"}]"))
+        t.close()
+    }
+}
+
+test "the app-server is started in a scope of its own, which is kept with its socket" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = setup()
+        let dir = "${t.dir.path()}"
+        let (bin, log) = gasho.testhost.fake_systemd_run(dir)
+        let codex = "$bin/codex"
+        gasho.testhost.write_program(codex, "#!/bin/sh\necho '{\"status\":\"started\",\"socketPath\":\"${t.fake.socket}\"}'\n")
+        let env: Vec<str> = ["PATH=$bin:/usr/bin:/bin", "LOG=$log"]
+        let kept = "$dir/codex-app-servers.json"
+        let start: Vec<str> = [codex.clone(), "app-server".clone(), "daemon".clone(), "start".clone()]
+        t.s.host.with_mutex { mut h =>
+            h.kept_file = .Some(kept.clone())
+            h.kept_lock = .Some(gasho.c.C.lock_new())
+            h.scopes = .Some(gasho.terminals.Terminals.in_dir("$dir/terminals", env.clone(), "host", true))
+        }
+        let commands: Vec<AccountCommand> = [AccountCommand { account: HOME.clone(), start: move start, stop: Vec.new(), env: env.clone() }]
+        t.s.set_accounts(move commands, HOME)
+        // A session keeps the app-server in use: it is not stopped at once.
+        t.launch()
+        let ran_read: Option<str> = try std.sys.Fs.read_text(log)
+        let ran = ran_read ?? "".clone()
+        assert ran.contains("--unit=gasho-codex-app-server-")
+        assert ran.contains("-- $codex app-server daemon start")
+        let saved_read: Option<str> = try std.sys.Fs.read_text(kept)
+        let saved = saved_read ?? "".clone()
+        assert saved.contains("\"scope\":\"gasho-codex-app-server-")
         t.close()
     }
 }

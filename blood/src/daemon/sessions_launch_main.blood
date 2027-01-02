@@ -361,9 +361,8 @@ pub fn on_hub_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
                 text: q.text.clone(),
                 switches: Switches {
                     model: q.model.clone(),
-                    // A level this version does not know comes as an empty word: agy and qwen say it is not applied, and
-                    // Claude Code is not switched to it.
-                    effort: match q.effort { .Some(e) => .Some(effort_word(e)), .None => .None },
+                    // A level this version does not know is not one to switch to (`word` writes none).
+                    effort: match q.effort { .Some(e) => if e is .Unrecognized { .None } else { .Some(effort_word(e)) }, .None => .None },
                     ultracode: q.ultracode,
                     fast: q.fast,
                     agent_model: q.agent_model.clone(),

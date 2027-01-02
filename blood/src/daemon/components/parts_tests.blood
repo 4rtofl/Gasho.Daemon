@@ -380,23 +380,65 @@ test "what is asked of a screen after the handler answered is told once" {
             }
             r.sleep(300)
             // Each ask is a round trip to the host: on a loaded machine they may take longer than one gathering (30 ms),
-            // and come in more than one message. In one, no more than an answer may hold; in order either way.
+            // and come in more than one message. Each holds no more than an answer may, so that those past it are
+            // dropped from their message only: the numbers rise, and start at 0. Rust's host asks in its own process and
+            // tells them in one.
             let told = screens(mut r)
             assert told.len() >= 1
-            let n: u64 = 0
-            for t in told {
-                let (instance, actions) = t.clone()
+            let next: u64 = 0
+            for k in 0..told.len() {
+                let (instance, actions) = told[k].clone()
                 assert instance == "v1"
                 for i in 0..100u64 {
                     let message = at(actions, "$i/message")
                     if message != "" {
-                        assert message == "\"$n\""
-                        n += 1
+                        let read: Option<u64> = try std.num.parse_u64(message[1..message.len() - 1].clone())
+                        let n = read ?? 0u64
+                        assert read.is_some()
+                        assert n >= next
+                        if k == 0 { assert n == next }
+                        next = n + 1
                     }
                 }
                 assert at(actions, "100") == ""
             }
-            if told.len() == 1 { assert n == 100 } else { assert n >= 100 }
+            if told.len() == 1 { assert next == 100 } else { assert next >= 100 }
         }
     }
+}
+
+// wasm_plugins.rs whole: what the screens' parts are told of a session lacks what only the list says.
+test "what the list says of a session completes what is said of it" {
+    provide { std.sys.SystemFs, std.mem.Arena, gasho.c.C } {
+        let h = Host.new(Config { cache_dir: "/nowhere/cache", data_dir: "/nowhere/data", machine_id: "m1".clone(), machine_name: "test".clone() })
+        let listed = a_session("s1")
+        listed.status = "busy".clone()
+        listed.title = Option.Some("題".clone())
+        listed.name = Option.Some("別の名前".clone())
+        listed.profile = Option.Some("p".clone())
+        h.world.sessions = [listed]
+        let asked = a_session("s1")
+        asked.status = "unknown".clone()
+        let whole = h.whole(move asked)
+        assert whole.status == "busy" && whole.title == Option.Some("題".clone())
+        assert whole.name == Option.None && whole.profile == Option.None
+        let other = a_session("s2")
+        other.status = "unknown".clone()
+        assert h.whole(move other).status == "unknown"
+    }
+}
+
+// serde_json with preserve_order: the keys of the settings that changed are told in the order of the message.
+test "the keys that changed are told in the order of the message, then those removed" {
+    provide { std.mem.Arena } {
+        let keys = changed_keys(json_of("{\"gone\":1,\"same\":[1,2],\"b\":1,\"a\":1}"), json_of("{\"z\":1,\"same\":[1,2],\"b\":2,\"a\":1}"))
+        assert keys.len() == 3 && keys[0] == "z" && keys[1] == "b" && keys[2] == "gone"
+    }
+}
+
+// String::from_utf16_lossy of a cut text: half of a surrogate pair is U+FFFD.
+test "a notification is cut by UTF-16 units, as JavaScript counts them" {
+    assert utf16_slice("ab😀c", 3u64) == "ab\u{FFFD}"
+    assert utf16_slice("ab😀c", 4u64) == "ab😀"
+    assert utf16_slice("abc", 2u64) == "ab"
 }

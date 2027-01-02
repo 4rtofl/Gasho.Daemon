@@ -398,7 +398,7 @@ priv fn remove(path: str) needs { std.sys.Fs } {
 }
 
 /// The file of the program `name` as a command of `env` runs it: from its PATH.
-priv fn found_in(name: str, env: Vec<str>) -> str needs { std.sys.Fs } {
+pub fn found_in(name: str, env: Vec<str>) -> str needs { std.sys.Fs } {
     for p in gasho.tn.candidates(name, env) {
         if std.sys.Fs.exists(p) catch { _ => { false } } { return p.clone() }
     }

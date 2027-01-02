@@ -189,16 +189,19 @@ pub fn request(r: Request) -> Response needs { std.sys.Net, std.sys.Dns, std.sys
     let url = r.url.clone()
     let method = r.method.clone()
     let body = r.body.clone()
+    let headers = r.headers.clone()
     let hops: u64 = 0
     while true {
         let u = parse_url(url)?
-        let res = once(u, method, r.headers, body, r.max_body, deadline)?
+        let res = once(u, method, headers, body, r.max_body, deadline)?
         let moved = res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308
         if moved && r.max_redirects > 0 {
             if res.header("location") is .Some(to) {
                 if hops >= r.max_redirects { fail gasho.net.Bad { message: "too many redirects" } }
                 hops += 1
                 url = next_url(u, to)
+                // As ureq: credentials are not carried to where a redirect leads.
+                headers = without_authorization(headers)
                 // As ureq (and browsers): after 301, 302 or 303 the request is a GET with no body.
                 if res.status != 307 && res.status != 308 && method != "HEAD" {
                     method = "GET".clone()
@@ -210,6 +213,14 @@ pub fn request(r: Request) -> Response needs { std.sys.Net, std.sys.Dns, std.sys
         return res
     }
     fail gasho.net.Bad { message: "too many redirects" }
+}
+
+priv fn without_authorization(headers: Vec<Header>) -> Vec<Header> {
+    let out: Vec<Header> = Vec.new()
+    for h in headers {
+        if gasho.config.lower(h.name) != "authorization" { out.push(h.clone()) }
+    }
+    out
 }
 
 priv fn next_url(u: Url, to: str) -> str {

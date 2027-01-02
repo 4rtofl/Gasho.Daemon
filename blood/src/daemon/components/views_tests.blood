@@ -26,6 +26,8 @@ test "gh reads a text the part wrote to its data-dir" {
 }
 
 // Rust: process_keeps_no_more_than_64_mb_of_a_stream
+// The dev build takes about 20 s alone (the 64 MB of NUL bytes go to the component as JSON).
+@timeout(ms: 180000)
 test "process keeps no more than 64 MB of a stream" {
     provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
         if component_of("GASHO_WASM_PROBE") is .Some(bytes) {

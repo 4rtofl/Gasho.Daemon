@@ -44,7 +44,7 @@ pub fn Sessions.load(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.N
             }
         }
         .Err(e) => {
-            gasho.util.log("cannot read $file; starting without the Codex sessions it kept")
+            gasho.util.log("cannot read $file; starting without the Codex sessions it kept ${e.message}")
             return
         }
     }

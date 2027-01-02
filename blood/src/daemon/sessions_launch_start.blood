@@ -240,13 +240,19 @@ priv fn merge_hooks(mut into: gasho.json.Value, move from: gasho.json.Value) {
 
 /// Answers what a Claude Code asks while it starts, until its file (or `claude agents`) has its session id.
 pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o: ClaudeStart) -> Started needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let list_ticket = num(Ask.ListTicket).to_u64()
+    let started = claude_listed_wait(c, terminal, pid, dir, rc_name, o, list_ticket)
+    let _ = Main.ask(Ask.ListEnd(list_ticket))
+    started
+}
+
+priv fn claude_listed_wait(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o: ClaudeStart, list_ticket: u64) -> Started needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let begun = Tty.now()
     let deadline = begun + LAUNCH_TIMEOUT_MS
     let mcp_declined = false
     let resume_asked = false
     // Claude Code's file has the session id as soon as its list does (the list reads the file). The list is read on the
     // side.
-    let list_ticket = num(Ask.ListTicket).to_u64()
     let list_started: Option<u64> = .None
     // Claude Code's file can have the session id before its state, while a dialog may still be drawn.
     let id_without_status = false

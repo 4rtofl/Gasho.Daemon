@@ -82,6 +82,21 @@ pub fn find_folders(wants: Vec<FolderWant>) -> Vec<FolderFound> needs { std.sys.
     out
 }
 
+/// What is still fresh of a git graph request: the repositories inside `cwd` (nested_repos) and the GitHub repository
+/// of `dir` (reads.rs repos_of and github_of; they share these caches with the sessions).
+pub fn cached_of(d: gasho.daemon.Daemon, cwd: str, dir: str) -> (Option<Option<Vec<gasho.proto.SessionRepo>>>, Option<Option<gasho.proto.GitHubRepo>>) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let repos: Option<Option<Vec<gasho.proto.SessionRepo>>> = .None
+    if d.sessions.repos.get_view(cwd) is .Some(c) {
+        if now - c.at < REPOS_CACHE_NS { repos = .Some(match c.value { .Some(v) => Option.Some(v.clone()), .None => .None }) }
+    }
+    let github: Option<Option<gasho.proto.GitHubRepo>> = .None
+    if d.sessions.github.get_view(dir) is .Some(c) {
+        if now - c.at < GITHUB_CACHE_NS { github = .Some(match c.value { .Some(v) => Option.Some(v.clone()), .None => .None }) }
+    }
+    (move repos, move github)
+}
+
 pub fn keep_folders(mut d: gasho.daemon.Daemon, found: Vec<FolderFound>) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     for f in found {

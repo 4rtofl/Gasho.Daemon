@@ -32,7 +32,9 @@ priv fn sdk_with(from: str, to: str) -> str needs { std.sys.Fs, gasho.c.C, std.m
 }
 
 priv fn have_node() -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    find_node().is_some()
+    let found = find_node().is_some()
+    assert found
+    found
 }
 
 priv fn plugins_config(dir: str, enabled: bool) -> gasho.config.DaemonConfig {
@@ -531,25 +533,25 @@ test "a view's context is what the screen says" {
         let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
         defer tmp.close() catch { _ => {} }
         let p = probe(tmp.path(), true)
-        let v = context_of(p, "{\"kind\":\"web\",\"revision\":2,\"narrow\":false,\"settings\":{},\"utcOffset\":540,\"visible\":false,\"kept\":{\"sort\":\"new\"}}")
+        let v = context_of(mut p, "{\"kind\":\"web\",\"revision\":2,\"narrow\":false,\"settings\":{},\"utcOffset\":540,\"visible\":false,\"kept\":{\"sort\":\"new\"}}")
         assert v.drafts.len() == 1 && v.drafts[0] == "k"
         assert v.app.utc_offset == 540i64 && v.app.hidden
         let (name, value) = v.app.kept[0].clone()
         assert v.app.kept.len() == 1 && name == "sort" && value == "new"
         // An app that says nothing of them is seen.
-        let v = context_of(p, "{\"kind\":\"web\",\"revision\":1,\"narrow\":false,\"settings\":{}}")
+        let v = context_of(mut p, "{\"kind\":\"web\",\"revision\":1,\"narrow\":false,\"settings\":{}}")
         assert v.app.utc_offset == 0i64 && !v.app.hidden && v.app.kept.len() == 0
     }
 }
 
-priv fn context_of(p: Probe, app: str) -> gasho.wasm.ViewContext {
+priv fn context_of(mut p: Probe, app: str) -> gasho.wasm.ViewContext needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let text = "{\"slot\":\"page\",\"id\":\"x\",\"drafts\":[\"k\"],\"app\":$app}"
     let v = match try gasho.json.parse(text) {
         .Ok(v) => v.clone()
         .Err(_) => gasho.json.Value.Null
     }
     match try gasho.proto.PluginViewContext.read(move v) {
-        .Ok(c) => view_context(p.d, c)
+        .Ok(c) => view_context(mut p.d, c)
         .Err(_) => {
             assert text == "a context"
             gasho.wasm.ViewContext { slot: "".clone(), id: "".clone(), params: Vec.new(), session: Option.None, worktree: Option.None, selected_text: Option.None, reply_text: Option.None, text_before: Option.None, text_after: Option.None, file_path: Option.None, attachment: Option.None, drafts: Vec.new(), app: gasho.wasm.AppInfo { kind: "".clone(), revision: 0u64, narrow: false, settings: "".clone(), utc_offset: 0i64, hidden: false, kept: Vec.new() } }

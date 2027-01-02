@@ -36,25 +36,26 @@ pub fn codex_server_of(output: str) -> Option<CodexServer> {
 }
 
 /// Runs `command` with `env` ("NAME=value") alone.
-priv fn run_command(command: Vec<str>, env: Vec<str>, timeout_ms: u64, what: str) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+priv fn run_command(command: Vec<str>, env: Vec<str>, timeout_ms: u64, what: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
     if command.is_empty() { fail gasho.codex.rpc.other("no command to $what Codex's app-server") }
     let args: Vec<str> = Vec.new()
     for i in 1..command.len() { args.push(command[i].clone()) }
     let options = gasho.proc.Run { timeout_ms: timeout_ms, env: .Some(env.clone()) }
-    match try gasho.proc.run(command[0], args, options) {
+    // The program is looked for on the PATH of `env`, as the Rust Command does (gasho.proc.run takes this process's).
+    match try gasho.proc.run(gasho.terminals.found_in(command[0], env), args, options) {
         .Ok(ran) => ran.stdout.clone()
         .Err(e) => { fail gasho.codex.rpc.other(e.message) }
     }
 }
 
 /// Runs `command` (`codex app-server daemon stop`) with `env` alone.
-pub fn stop_codex_server(command: Vec<str>, env: Vec<str>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+pub fn stop_codex_server(command: Vec<str>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
     let _ = run_command(command, env, SERVER_STOP_TIMEOUT_MS, "stop")?
 }
 
 /// Runs `command` (`codex app-server daemon start`, as the caller wraps it) with `env` alone, and gives the
 /// app-server's socket.
-pub fn start_codex_server(command: Vec<str>, env: Vec<str>) -> CodexServer needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+pub fn start_codex_server(command: Vec<str>, env: Vec<str>) -> CodexServer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
     let stdout = run_command(command, env, SERVER_START_TIMEOUT_MS, "start")?
     match codex_server_of(stdout) {
         .Some(s) => s.clone()

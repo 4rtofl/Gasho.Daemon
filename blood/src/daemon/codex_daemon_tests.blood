@@ -719,6 +719,39 @@ test "a launch of codex starts on the model it names and not at all on one codex
     }
 }
 
+test "codex is looked for again after a session of it could not start" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("thread/start", .Error("no threads".clone()))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_found(mut d, mut l, c)
+        // Logged out since it was found.
+        lt_program("${f.dir}/no-codex", "#!/bin/sh\ncase \"$$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Not logged in' >&2; exit 1;;\napp-server) echo '{\"status\":\"started\",\"socketPath\":\"${f.dir}/s.sock\"}';;\nesac\n")
+        let r = cd_launch(mut d, mut l, c, f, "")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("Codex のセッションを起動できませんでした")
+        let logged_out = false
+        for _ in 0..2000u64 {
+            if d.codex.info is .Some(i) {
+                if i.status is .LoginRequired {
+                    logged_out = true
+                    break
+                }
+            }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert logged_out
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
 // Rust: daemon::codex::tests::the_sessions_kept_are_loaded_again_when_gasho_daemon_starts
 test "the sessions of codex kept are loaded again when gasho daemon starts" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {

@@ -503,8 +503,7 @@ test "the copy launchd starts becomes the version current links to through an up
 
 test "the copy launchd starts runs the TypeScript gasho-daemon that current went back to on Node" {
     provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-        // Skipped without node.
-        let node = match which("node") { .Some(n) => n, .None => { return } }
+        let node = match which("node") { .Some(n) => n, .None => { assert "no node" == ""; return } }
         let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
         defer t.close() catch { _ => {} }
         let e = setup_in(t.path())
@@ -809,8 +808,7 @@ test "a release is installed from the TypeScript one only once the services file
 
 test "going back to the TypeScript version install sh switched from runs its lib cli js on node" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-        // Skipped without node.
-        let node = match which("node") { .Some(n) => n, .None => { return } }
+        let node = match which("node") { .Some(n) => n, .None => { assert "no node" == ""; return } }
         let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
         defer t.close() catch { _ => {} }
         let dir = t.path().clone()

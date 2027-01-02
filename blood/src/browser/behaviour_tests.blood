@@ -601,7 +601,7 @@ test "whose a folder is stays told when the new id cannot be written" {
         }
         assert gasho.fsx.exists("$f/session")
         // The folder takes no new file: nothing of the new ID can be written.
-        let path = std.ffi.CStr.from_str(f) catch { _ => { return } }
+        let path = std.ffi.CStr.from_str(f) catch { _ => { assert false; return } }
         let _ = gasho.c.C.chmod(path, 0o500u32)
         let r = rig(dir.path(), .None, .None, false)
         r.b.rekey("before", "after")

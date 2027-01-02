@@ -406,3 +406,20 @@ test "a call through the control socket with another sessions answer does not an
         assert d.screen.access.grants_of(SC_SID).is_none()
     }
 }
+
+test "a call waiting for a session that ends is answered at the end of the event" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        assert sc_call(mut d, mut l, 7u64, "screen_screenshot", "{}").is_none()
+        let none: Vec<gasho.proto.SessionInfo> = Vec.new()
+        with_screen(mut d, mut none)
+        assert sc_reply(d, 7u64).get("ok").is_none()
+        flush(mut d, mut l)
+        assert sc_is_error(sc_reply(d, 7u64)) == "true"
+    }
+}

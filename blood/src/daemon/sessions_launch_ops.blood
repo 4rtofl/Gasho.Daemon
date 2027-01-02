@@ -329,7 +329,7 @@ priv fn send_input(c: Ctx, r: SentInput) -> gasho.proto.CommandResult needs { Ma
         id: .Some(r.request_id.clone()),
         text: message,
         model: r.switches.model.clone(),
-        effort: match r.switches.effort { .Some(e) => if e.is_empty() { .None } else { .Some(e.clone()) }, .None => .None },
+        effort: r.switches.effort.clone(),
         ultracode: r.switches.ultracode,
         fast: r.switches.fast,
         simplify: r.switches.simplify,

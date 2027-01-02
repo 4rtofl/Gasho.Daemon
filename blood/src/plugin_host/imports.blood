@@ -166,6 +166,7 @@ priv fn plugin_error(e: gasho.json.Value) -> (bool, str) {
 fn Host.visible(mut h: Host, e: gasho.json.Value) -> str {
     let (user, message) = plugin_error(e)
     if user { return message }
+    h.internal = .Some(message.clone())
     h.log("plugin: $message")
     FAILED.clone()
 }

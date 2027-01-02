@@ -11,6 +11,7 @@ pub shareable extern service C {
     fn watch_folder(path: [u8]) -> i64 = "gn_watch"
     fn memsize() -> i64 = "gn_memsize"
     fn environ_len() -> u64 = "gn_environ"
+    fn lstat_kind(path: [u8]) -> u8 = "gn_lstat_kind"
     fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
