@@ -1489,6 +1489,154 @@ mod tests {
         assert!(!remove_hooks(&file, 7741).unwrap());
     }
 
+    fn set_mode(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn put(p: &Path, text: &str, mode: u32) {
+        std::fs::write(p, text).unwrap();
+        set_mode(p, mode);
+    }
+
+    /// The names of the files in `dir`, in their order.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn install(settings: &Path) -> String {
+        install_hooks(settings, Path::new("/h/d/current/gasho-daemon"), 7741).unwrap()
+    }
+
+    #[test]
+    fn the_backup_is_for_the_user_alone_and_the_settings_keep_their_mode() {
+        for was in [0o600, 0o644] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            put(&file, r#"{"env":{"KEY":"k"}}"#, was);
+            let backup = install(&file);
+            assert_eq!(mode(Path::new(&backup)), 0o600, "{was:o}");
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), r#"{"env":{"KEY":"k"}}"#);
+            assert_eq!(mode(&file), was);
+        }
+    }
+
+    #[test]
+    fn settings_made_anew_are_for_the_user_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude").join("settings.json");
+        assert_eq!(install(&file), "");
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(names(file.parent().unwrap()), ["settings.json"]);
+    }
+
+    #[test]
+    fn settings_are_not_written_through_what_is_at_the_name_of_the_file_written_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let other = dir.path().join("other");
+        put(&other, "theirs", 0o644);
+        let aside = dir.path().join(format!("settings.json.gasho-{}", std::process::id()));
+        std::os::unix::fs::symlink(&other, aside).unwrap();
+        install(&file);
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_file());
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "theirs");
+        assert_eq!(mode(&other), 0o644);
+    }
+
+    #[test]
+    fn the_backups_that_are_left_are_for_the_user_alone() {
+        for settings in [Some("{}"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            if let Some(text) = settings {
+                put(&file, text, 0o644);
+            }
+            let old = dir.path().join("settings.json.gasho-backup-100");
+            put(&old, "old", 0o644);
+            install(&file);
+            assert_eq!(mode(&old), 0o600, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_two_newest_backups_are_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        put(&file, "{}", 0o644);
+        // Their order as numbers is not that as texts.
+        for at in [9, 100, 1000] {
+            put(&dir.path().join(format!("settings.json.gasho-backup-{at}")), "old", 0o644);
+        }
+        // No backups of these settings.
+        let others = [
+            "other.json.gasho-backup-1",
+            "settings.json.bak",
+            "settings.json.gasho-backup-",
+            "settings.json.gasho-backup-5.keep",
+        ];
+        for name in others {
+            put(&dir.path().join(name), "theirs", 0o644);
+        }
+        let backup = install(&file);
+        let backup = Path::new(&backup).file_name().unwrap().to_str().unwrap();
+        let mut left = vec!["settings.json", "settings.json.gasho-backup-1000", backup];
+        left.extend(others);
+        left.sort();
+        assert_eq!(names(dir.path()), left);
+        for name in others {
+            assert_eq!(mode(&dir.path().join(name)), 0o644, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_backup_just_made_is_left_when_older_ones_have_later_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        put(&file, "{}", 0o600);
+        for at in ["99999999999998", "99999999999999"] {
+            put(&dir.path().join(format!("settings.json.gasho-backup-{at}")), "old", 0o600);
+        }
+        let backup = install(&file);
+        let backup = Path::new(&backup).file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            names(dir.path()),
+            ["settings.json", backup, "settings.json.gasho-backup-99999999999999"]
+        );
+    }
+
+    #[test]
+    fn a_backup_there_already_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let there = dir.path().join("settings.json.gasho-backup-1000");
+        put(&there, "first", 0o600);
+        let backup = keep_backup(&file, "second", 1000).unwrap();
+        assert!(backup.ends_with("settings.json.gasho-backup-1001"), "{backup}");
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "second");
+        assert_eq!(mode(Path::new(&backup)), 0o600);
+    }
+
+    #[test]
+    fn settings_kept_as_a_link_are_written_where_it_leads_and_stay_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        let file = dir.path().join("settings.json");
+        put(&real, "{}", 0o600);
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        let backup = install(&file);
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("hooks"));
+        assert_eq!(mode(&real), 0o600);
+        assert_eq!(mode(Path::new(&backup)), 0o600);
+    }
+
     #[test]
     fn relay_programs_gives_the_program_of_each_relays_hook_unquoted() {
         let one = Path::new("/h/it's/gasho-daemon");
