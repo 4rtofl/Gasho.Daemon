@@ -255,6 +255,10 @@ pub struct SavedAgent {
     /// The rows made one with another, by the id they had (Claude Code's only; merge.rs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub merged: BTreeMap<String, merge::Merged>,
+    /// The folders and API keys that were there, by id, as accounts.json could not be read: whose they are is not known,
+    /// so they stay (Accounts::load).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub spared: BTreeSet<String>,
 }
 
 impl Default for SavedAgent {
@@ -267,6 +271,7 @@ impl Default for SavedAgent {
             identities: BTreeMap::new(),
             names: BTreeMap::new(),
             merged: BTreeMap::new(),
+            spared: BTreeSet::new(),
         }
     }
 }
@@ -330,6 +335,15 @@ impl Saved {
 /// An id of an account added from Gasho: a UUID, which names its folder.
 pub fn is_account_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// The names in the folder `dir` that are ids of accounts.
+fn ids_in(dir: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_account_id(name))
+        .collect()
 }
 
 /// What the CLI said of an account.
@@ -685,23 +699,22 @@ struct Catalog {
 
 impl Accounts {
     /// The accounts kept in accounts.json, without the folders of accounts it does not list (a login gasho-daemon
-    /// stopped during).
+    /// stopped during). Those there while it cannot be read stay, also once another list is saved over it
+    /// (SavedAgent::spared).
     pub fn load(o: AccountsOptions) -> Arc<Accounts> {
         guard::narrow(&o.state_dir);
         let file = o.state_dir.join("accounts.json");
-        let saved = match std::fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<Saved>(&text) {
-                Ok(s) => s.cleaned(),
-                Err(e) => {
-                    log!(
-                        "cannot read {}; only the accounts of home are used {}",
-                        file.display(),
-                        json_error(&e)
-                    );
-                    Saved::default()
-                }
-            },
-            Err(_) => Saved::default(),
+        let read = match std::fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str::<Saved>(&text).map_err(|e| json_error(&e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+            Err(e) => Err(e.to_string()),
+        };
+        let (saved, unread) = match read {
+            Ok(s) => (s.cleaned(), false),
+            Err(e) => {
+                log!("cannot read {}; only the accounts of home are used {e}", file.display());
+                (Saved::default(), true)
+            }
         };
         let conversations = std::fs::read_to_string(o.state_dir.join(API_CONVERSATIONS))
             .ok()
@@ -724,11 +737,19 @@ impl Accounts {
             waiting: Mutex::default(),
             arranging: tokio::sync::Mutex::new(()),
         });
+        if unread {
+            let mut saved = me.saved.lock().unwrap();
+            for agent in Agent::ALL {
+                saved.of_mut(agent).spared = ids_in(&me.root(agent));
+            }
+            saved.claude.spared.extend(ids_in(&me.keys_dir()));
+        }
         for agent in Agent::ALL {
             let listed: Vec<String> = {
                 let saved = me.saved.lock().unwrap();
                 let a = saved.of(agent);
-                a.accounts.iter().chain(a.names.values().flatten()).cloned().collect()
+                let names = a.names.values().flatten();
+                a.accounts.iter().chain(names).chain(&a.spared).cloned().collect()
             };
             let Ok(entries) = std::fs::read_dir(me.root(agent)) else {
                 continue;
@@ -743,10 +764,13 @@ impl Accounts {
         }
         me.link_names();
         // The keys of API connections no longer saved.
-        let api: Vec<String> = me.saved.lock().unwrap().claude.api.keys().cloned().collect();
+        let keys: Vec<String> = {
+            let saved = me.saved.lock().unwrap();
+            saved.claude.api.keys().chain(&saved.claude.spared).cloned().collect()
+        };
         if let Ok(entries) = std::fs::read_dir(me.keys_dir()) {
             for entry in entries.flatten() {
-                if !api.iter().any(|id| entry.file_name() == id.as_str()) {
+                if !keys.iter().any(|id| entry.file_name() == id.as_str()) {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -1343,6 +1367,7 @@ impl Accounts {
                 .open(&tmp)
                 .await?;
             f.write_all(format!("{text}\n").as_bytes()).await?;
+            f.flush().await?;
             // One left by an older gasho-daemon keeps its mode when opened.
             gasho_os::fs::make_private(&tmp)
         };

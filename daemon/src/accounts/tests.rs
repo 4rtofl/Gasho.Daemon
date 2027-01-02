@@ -15,6 +15,8 @@ use super::*;
 mod again;
 /// The rows of one account made one (4rtofl/Gasho.Epic#2156).
 mod merge;
+/// An accounts.json that cannot be read or written (4rtofl/Gasho.Epic#2265).
+mod unread;
 
 /// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
 const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
