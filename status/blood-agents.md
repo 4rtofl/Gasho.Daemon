@@ -48,3 +48,11 @@ SPDX-License-Identifier: MPL-2.0
 ## unported
 
 `grep -rn "unported:" blood/src` は 0 件。`status/tests-*.tsv` の `unported` の行も無い。
+
+## 追加：TCP の接続の設定を手本にそろえる（ba010c3a の後）
+
+- 手本は WebSocket（tokio-tungstenite）と受け口（tokio）で TCP_NODELAY を付けず、HTTP（ureq）では付ける。Blood の std は接続と受け付けの両方で付けるので、`gasho.c.keep_nagle` で WebSocket と受け口だけ外した。Hub の接続と hooks の受け口の値が手本と同じ 0 になったのは、実行中のソケットを読んで確かめた
+- 試験 `gasho.net.`（747）・`gasho.hub.`（653）・`gasho.hooks.`（723）は全部通った
+- 場面（hub-client・hub-commands・hub-terminals・hooks・hook-relay・agents・launch、`--jobs 4`）は 79 件中 78 件が通った
+- 落ちたままのもの：`agents/codex-interrupt`（5 回とも。代役の最初の出力より先に interrupt が届く。この直しの前の版でも落ちた）
+- `launch/409` は 5 回流して 1 度も落ちなかった。`launch/829` はときどき落ちる（2 回目のセッション一覧に model・tokens・lastActivityAt が無い）。この直しの前の版でも同じ

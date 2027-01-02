@@ -16,6 +16,8 @@ pub shareable extern service C {
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
     fn getpid() -> i32 = "getpid"
+    // `value`'s length goes as the socklen_t that follows it.
+    fn setsockopt(fd: i32, level: i32, name: i32, value: [u8]) -> i32 = "setsockopt"
     fn nfc(data: [u8]) -> u64 = "gn_nfc"
     fn getuid() -> u32 = "getuid"
     fn getppid() -> i32 = "getppid"
@@ -146,4 +148,12 @@ pub fn mark_of_file(path: str) -> Option<str> needs { gasho.c.C } {
     let out = Vec.filled<u8>(n, 0)
     let _ = C.result_copy(mut out)
     .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Leaves Nagle's algorithm on (TCP_NODELAY 0), as tokio and tokio-tungstenite leave a socket of the Rust version; Blood's
+/// std turns it off on what it connects and accepts. Does nothing to a socket that is not TCP's.
+pub fn keep_nagle(fd: i32) needs { gasho.c.C } {
+    // The int 0, as four bytes.
+    // IPPROTO_TCP, TCP_NODELAY: 6 and 1 on Linux and on macOS.
+    let _ = gasho.c.C.setsockopt(fd, 6i32, 1i32, std.bytes.of_str("\0\0\0\0"))
 }

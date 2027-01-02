@@ -40,10 +40,12 @@ pub fn serve<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move fd: std.o
 }
 
 /// What Ready(token) means for this listener: None when the token is not one of its own, or nothing is to be done.
-pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, token: u64) -> Option<News> needs { std.sys.Net, std.sys.Poll } {
+pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, token: u64) -> Option<News> needs { std.sys.Net, std.sys.Poll, gasho.c.C } {
     if token == s.token {
         match try std.sys.Net.accept(s.fd) {
             .Ok(fd) => {
+                // The hooks of an older gasho-daemon come over TCP, where the Rust version leaves Nagle's algorithm on.
+                gasho.c.keep_nagle(fd.borrow().raw_fd())
                 let id = gasho.rt.token(mut l)
                 let _ = gasho.rt.watch(mut l, id, fd.borrow())
                 s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), ended: false, held: false })
