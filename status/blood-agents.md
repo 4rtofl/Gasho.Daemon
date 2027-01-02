@@ -56,3 +56,10 @@ SPDX-License-Identifier: MPL-2.0
 - 場面（hub-client・hub-commands・hub-terminals・hooks・hook-relay・agents・launch、`--jobs 4`）は 79 件中 78 件が通った
 - 落ちたままのもの：`agents/codex-interrupt`（5 回とも。代役の最初の出力より先に interrupt が届く。この直しの前の版でも落ちた）
 - `launch/409` は 5 回流して 1 度も落ちなかった。`launch/829` はときどき落ちる（2 回目のセッション一覧に model・tokens・lastActivityAt が無い）。この直しの前の版でも同じ
+
+## 追加：`agents/codex-interrupt`（191bf8db の後）
+
+- 原因：Blood の Codex は、`sessions` の変わりをチャネルと中継スレッドで主ループに伝え、コマンドの返答は作業スレッドから直接送っていた。返答が通知を追い越し、手本と順が逆になる（手本は `sessions` の後に `command.result`）。手本は直前の書き込みが ACK されていないので Nagle が返答を約 40 ms 止め、中断が代役の最初の段より後に届く。Blood は止まらず、中断が先に届いていた
+- 直し：返答も `Happened.Answer` として同じチャネルに通す。待ち時間は足していない。直したあとの時系列は手本とほぼ同じ（`command.result:r3` は手本 51.8 ms、Blood 51.9 ms）
+- 確かめ：`agents/codex-interrupt` は `--jobs 1` で 5 回とも通った。3 つの interrupt を `--jobs 4` で 5 回ずつ流すと、`antigravity-interrupt` が 1 回だけ 2 試行続けて落ち（3 試行目は通った）、その後の 10 回は全部通った。agents 32/32、launch・codex・codex-sessions 48/49（`launch/829` は前から不安定）
+- 残り：Antigravity・Qwen の側（`daemon/antigravity.blood` の `result_of`）も、返答が直接届く同じ形。順が入れ替わりうるが、ここでは直していない

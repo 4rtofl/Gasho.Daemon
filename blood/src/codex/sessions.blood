@@ -147,6 +147,9 @@ pub enum Happened {
     /// not removed as unused meanwhile (worktrees.remove-unused).
     Starting { key: str, cwd: str }
     Started { key: str }
+    /// What a request is answered with. It goes this way so that what was told before it is handled first: the Rust
+    /// version sends the sessions changed by a command before its result.
+    Answer { request_id: str, result: gasho.proto.CommandResult }
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it.
