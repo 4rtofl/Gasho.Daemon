@@ -1311,7 +1311,9 @@ impl Accounts {
         }
         let mut states = self.states.lock().unwrap();
         let before = states.clone();
-        states.retain(|(a, _), _| *a != agent);
+        // One logged in meanwhile was not read here: what its login read of it stays.
+        let listed = self.ids(agent);
+        states.retain(|(a, id), _| *a != agent || listed.contains(id));
         for (id, st) in read {
             states.insert((agent, id), st);
         }
