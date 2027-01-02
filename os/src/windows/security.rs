@@ -386,4 +386,21 @@ mod tests {
             assert!(!lets_only(other, me), "{other}");
         }
     }
+    #[test]
+    fn a_service_that_a_list_names_by_a_name_of_its_own_is_let_in_only_as_itself() {
+        let (local, network) = ("S-1-5-19", "S-1-5-20");
+        let others = ["S-1-5-18", "S-1-5-21-1-2-3-500", "S-1-5-80-1-2-3-4-5"];
+        for (me, name) in [(local, "LS"), (network, "NS")] {
+            let made = format!("D:P(A;OICI;FA;;;{me})(A;OICI;FA;;;SY)");
+            let private = Private::of(&made).unwrap();
+            // SAFETY: a descriptor the system made, which lives as long as `private`.
+            let list = unsafe { sddl_in(private.attributes.lpSecurityDescriptor, DACL_SECURITY_INFORMATION) }.unwrap();
+            assert!(list.contains(&format!(";;;{name})")), "{list}");
+            for user in [local, network].into_iter().chain(others) {
+                for list in [&list, &made] {
+                    assert_eq!(lets_only(list, user), user == me, "{list} for {user}");
+                }
+            }
+        }
+    }
 }

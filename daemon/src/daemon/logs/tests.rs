@@ -148,8 +148,12 @@ impl Trial {
         let until = Instant::now() + WAIT;
         loop {
             let swept = self.log.sweep_now();
+            let busy = swept
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+            assert!(swept.is_ok() || busy, "{swept:?}");
             let files = self.files();
-            if swept.is_ok() && files.iter().filter(|f| f.ends_with(".jsonl")).count() == 1 {
+            if !busy && files.iter().filter(|f| f.ends_with(".jsonl")).count() == 1 {
                 return;
             }
             assert!(Instant::now() < until, "{swept:?} {files:?}");

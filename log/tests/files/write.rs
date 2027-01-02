@@ -551,6 +551,72 @@ mod on_windows {
         assert_eq!(assert_all_alone(&dir), 2);
     }
 
+    /// Writes to a folder, one that was there and one that the log makes; has it removed by `remove`, as a person or an
+    /// uninstaller does; and writes on.
+    fn goes_on_once_removed(remove: fn(&Path)) {
+        for was_there in [false, true] {
+            let tmp = open_to_all();
+            let dir = tmp.path().join("logs");
+            if was_there {
+                fs::create_dir(&dir).unwrap();
+            }
+            let clock = At::new(NOW);
+            let log = Log::open(options(&dir, &clock));
+            log.write(Level::Info, "x", "one");
+            clock.add(DAY);
+            log.write(Level::Info, "x", "two");
+            assert_eq!(log.sweep_now().unwrap().sealed, 1);
+            for file in fs::read_dir(&dir).unwrap() {
+                fs::remove_file(file.unwrap().path()).unwrap();
+            }
+            remove(&dir);
+            // Its name is free before the log looks again. What gets it is not the one that was there.
+            fs::create_dir(&dir).unwrap_or_else(|e| panic!("was there: {was_there}: {e}"));
+            clock.add(30_000);
+            log.write(Level::Info, "x", "lost");
+            assert_eq!((fs::read_dir(&dir).unwrap().count(), log.dropped()), (0, 1));
+            remove(&dir);
+            clock.add(30_000);
+            log.write(Level::Info, "x", "three");
+            let held = texts(&dir, "20270103-000.jsonl");
+            assert_eq!(
+                (held.len(), held[1].as_str(), log.dropped()),
+                (2, "three", 1),
+                "{held:?}"
+            );
+            assert_eq!(assert_all_alone(&dir), 2);
+            // And once more, now that the log has made it.
+            for file in fs::read_dir(&dir).unwrap() {
+                fs::remove_file(file.unwrap().path()).unwrap();
+            }
+            remove(&dir);
+            clock.add(30_000);
+            log.write(Level::Info, "x", "four");
+            assert_eq!(texts(&dir, "20270103-000.jsonl"), ["four"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_removed_leaves_its_name_at_once_and_is_made_again() {
+        goes_on_once_removed(|dir| fs::remove_dir(dir).unwrap());
+    }
+
+    // As RemoveDirectoryW did it everywhere, and does where a file system knows no other way.
+    #[test]
+    fn a_folder_whose_name_is_free_only_once_all_have_closed_it_is_made_again_too() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x1_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x200_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x400_0000;
+        goes_on_once_removed(|dir| {
+            let opened = fs::File::options()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE)
+                .open(dir);
+            drop(opened.unwrap());
+        });
+    }
+
     #[test]
     fn a_folder_that_was_put_there_meanwhile_is_not_swept() {
         for linked in [false, true] {
