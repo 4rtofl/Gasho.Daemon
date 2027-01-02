@@ -37,7 +37,7 @@ enum Kind {
 pub(super) const NONE: &str = "そのファイルもフォルダーもありません";
 pub(super) const LINK: &str =
     "シンボリックリンクは出せません。中身のファイルを、セッションのフォルダーの中に置いてください";
-const NOT_HTML: &str = "HTML のファイル（.html）か、HTML の入ったフォルダーを渡します";
+pub(super) const NOT_HTML: &str = "HTML のファイル（.html）か、HTML の入ったフォルダーを渡します";
 
 pub(super) fn read(folder: &Path, asked: &str) -> Result<Found, String> {
     let shown = one_line(asked, NAME);

@@ -251,7 +251,7 @@ impl ReplyHtmls {
             .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::Assistant)
         {
             for b in &mut e.blocks {
-                if let TranscriptBlock::Text { html, text } = b {
+                if let TranscriptBlock::Text { html, text, .. } = b {
                     *html = self.store.told(session, text);
                 }
             }
