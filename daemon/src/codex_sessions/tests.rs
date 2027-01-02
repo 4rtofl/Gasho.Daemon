@@ -5810,3 +5810,27 @@ async fn what_codex_tells_of_a_thread_as_it_is_loaded_again_is_not_taken_for_wha
     until("has them", 5000, || current(&again).as_deref() == Some("full-access")).await;
     assert_eq!(again.access(THREAD), Access::Auto);
 }
+
+// 2
+#[tokio::test]
+async fn full_access_that_another_client_has_ask_goes_on_asking_once_loaded_again_and_in_a_fork() {
+    for approval in [
+        json!("on-failure"),
+        json!({ "granular": { "rules": true, "sandbox_approval": false } }),
+    ] {
+        let t = with_a_turn().await;
+        permit(&t.sessions, THREAD, "full-access").await;
+        let settings = json!({ "sandboxPolicy": { "type": "dangerFullAccess" }, "approvalPolicy": approval,
+            "approvalsReviewer": "auto_review" });
+        changed_elsewhere(&t, &settings);
+        until("the settings", 5000, || current(&t.sessions).is_none()).await;
+        t.sessions.hibernate_idle(0).await;
+        assert!(t.info().hibernation.is_some());
+        t.sessions.wake(THREAD);
+        until("loaded again", 5000, || t.info().hibernation.is_none()).await;
+        assert_eq!(t.server.called("thread/resume").len(), 1);
+        assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+        // Only what was chosen at first.
+        assert_eq!(t.server.called(SETTINGS), [given(THREAD, "full-access")], "{approval}");
+    }
+}

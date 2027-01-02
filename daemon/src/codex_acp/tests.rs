@@ -2568,3 +2568,56 @@ async fn what_was_chosen_in_plan_is_asked_for_once_when_codex_leaves_plan_by_its
     assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
     assert_eq!(s.current(&id).as_deref(), Some("read-only"));
 }
+
+// 2, 3
+#[tokio::test]
+async fn what_was_chosen_in_plan_is_still_to_be_set_when_the_mode_it_was_left_for_is_told_of_again() {
+    for (then, asked, mode) in [
+        ("agent", &["agent-full-access", "prompt"][..], "agent-full-access"),
+        // Another mode than that is one it was put in elsewhere.
+        ("read-only", &["prompt"], "read-only"),
+    ] {
+        let s = Setup::offering(Modes::WithPlan);
+        let id = s.launch().await;
+        s.plan(&id, true, "計画して").await;
+        s.permit(&id, "agent-full-access").await;
+        s.put_elsewhere(&id, "agent", "current_mode_update");
+        s.put_elsewhere(&id, then, "config_option_update");
+        s.put_elsewhere(&id, then, "current_mode_update");
+        assert_eq!(s.current(&id).as_deref(), Some(then));
+        s.answered(&id, "進めて").await;
+        assert_eq!(s.asked()[2..], *asked, "{then}");
+        assert_eq!(s.mode(&id).as_deref(), Some(mode));
+        assert_eq!(s.current(&id).as_deref(), Some(mode));
+    }
+}
+
+// 2, 3
+#[tokio::test]
+async fn a_session_first_seen_in_plan_is_not_widened_when_it_leaves_it_for_a_narrower_mode() {
+    for (chosen, left_for, asked) in [
+        ("agent-full-access", "read-only", &["prompt"][..]),
+        // For one that goes further than what was chosen, it is narrowed.
+        ("read-only", "agent", &["read-only", "prompt"]),
+    ] {
+        let s = Setup::offering(Modes::WithPlan);
+        s.acp.add_thread(
+            OLD,
+            &s.cwd,
+            None,
+            "2026-12-19T10:00:00Z",
+            &[("user", "前の会話"), ("agent", "はい")],
+        );
+        // What it was in before Plan, Gasho does not know.
+        s.acp.put_elsewhere(OLD, "plan");
+        s.sessions.history_as(&s.cwd, false, None).await;
+        let id = s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+        s.permit(&id, chosen).await;
+        assert!(s.asked().is_empty());
+        s.put_elsewhere(&id, left_for, "current_mode_update");
+        s.answered(&id, "進めて").await;
+        assert_eq!(s.asked(), asked, "{chosen}");
+        assert_eq!(s.mode(&id).as_deref(), Some("read-only"), "{chosen}");
+        assert_eq!(s.current(&id).as_deref(), Some("read-only"), "{chosen}");
+    }
+}

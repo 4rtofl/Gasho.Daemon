@@ -385,6 +385,38 @@ fn a_thread_narrowed_elsewhere_is_not_widened_again_to_what_was_chosen_in_gasho(
 }
 
 #[test]
+fn full_access_that_another_client_has_ask_or_refuse_is_not_made_to_do_neither_again() {
+    let full = |approval: &Value| {
+        Settings::of(
+            &json!({ "sandboxPolicy": { "type": "dangerFullAccess" }, "approvalPolicy": approval,
+            "approvalsReviewer": "user" }),
+        )
+    };
+    let granular = json!({ "granular": { "rules": true, "sandbox_approval": false } });
+    for (approval, then) in [
+        (json!("on-failure"), None),
+        (granular, None),
+        (json!("untrusted"), None),
+        (json!("on-request"), Some(Preset::FullAccessAsk)),
+        (json!("never"), Some(Preset::FullAccess)),
+    ] {
+        let mut p = told(&own());
+        p.chose(Preset::FullAccess);
+        p.told_since(full(&approval));
+        assert_eq!(p.chosen(), then, "{approval}");
+        assert_eq!(p.copied().chosen(), then, "{approval}");
+        assert_eq!(p.due_now(), None, "{approval}");
+    }
+    // It goes further than any other that was chosen here: that stays.
+    for chosen in [Preset::ReadOnly, Preset::Ask, Preset::WorkspaceWrite] {
+        let mut p = told(&own());
+        p.chose(chosen);
+        p.told_since(full(&json!("on-failure")));
+        assert_eq!(p.due_now(), Some(chosen), "{chosen:?}");
+    }
+}
+
+#[test]
 fn the_permissions_are_kept_and_a_fork_takes_what_was_chosen_but_not_what_the_thread_has() {
     let mut p = told(&own());
     p.chose(Preset::Ask);
