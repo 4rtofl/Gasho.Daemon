@@ -1093,16 +1093,19 @@ export interface OrchestrationSettings {
 }
 
 /**
- * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
- * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
- * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ * What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the
+ * person chooses one (absent from an older gasho-daemon). The effort level of each role is "recommended", but for a
+ * candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and
+ * `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said
+ * none starts at its model's own.
  */
 export interface OrchestrationDefaults {
+  commander?: { agent: AgentKind; account?: string; model?: string };
   models: OrchestrationProfile[];
   roles: {
     name: string;
     recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
-    candidates: OrchestrationModel[];
+    candidates: OrchestrationCandidate[];
   }[];
   /** Absent from a gasho-daemon that goes by no usage limit. */
   limits?: { worker: Int; commander: Int };

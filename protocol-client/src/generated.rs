@@ -16009,19 +16009,37 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
         value.clone()
     }
 }
-///What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+///What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the person chooses one (absent from an older gasho-daemon). The effort level of each role is "recommended", but for a candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+///  "description": "What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the person chooses one (absent from an older gasho-daemon). The effort level of each role is \"recommended\", but for a candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
 ///  "type": "object",
 ///  "required": [
 ///    "models",
 ///    "roles"
 ///  ],
 ///  "properties": {
+///    "commander": {
+///      "type": "object",
+///      "required": [
+///        "agent"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "model": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "limits": {
 ///      "description": "Absent from a gasho-daemon that goes by no usage limit.",
 ///      "type": "object",
@@ -16057,7 +16075,7 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
 ///          "candidates": {
 ///            "type": "array",
 ///            "items": {
-///              "$ref": "#/definitions/OrchestrationModel"
+///              "$ref": "#/definitions/OrchestrationCandidate"
 ///            }
 ///          },
 ///          "name": {
@@ -16090,12 +16108,52 @@ impl ::std::convert::From<&OrchestrationCandidate> for OrchestrationCandidate {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct OrchestrationDefaults {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commander: ::std::option::Option<OrchestrationDefaultsCommander>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub limits: ::std::option::Option<OrchestrationDefaultsLimits>,
     pub models: ::std::vec::Vec<OrchestrationProfile>,
     pub roles: ::std::vec::Vec<OrchestrationDefaultsRolesItem>,
 }
 impl ::std::convert::From<&OrchestrationDefaults> for OrchestrationDefaults {
     fn from(value: &OrchestrationDefaults) -> Self {
+        value.clone()
+    }
+}
+///`OrchestrationDefaultsCommander`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "agent"
+///  ],
+///  "properties": {
+///    "account": {
+///      "type": "string"
+///    },
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct OrchestrationDefaultsCommander {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&OrchestrationDefaultsCommander> for OrchestrationDefaultsCommander {
+    fn from(value: &OrchestrationDefaultsCommander) -> Self {
         value.clone()
     }
 }
@@ -16148,7 +16206,7 @@ impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefault
 ///    "candidates": {
 ///      "type": "array",
 ///      "items": {
-///        "$ref": "#/definitions/OrchestrationModel"
+///        "$ref": "#/definitions/OrchestrationCandidate"
 ///      }
 ///    },
 ///    "name": {
@@ -16176,7 +16234,7 @@ impl ::std::convert::From<&OrchestrationDefaultsLimits> for OrchestrationDefault
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct OrchestrationDefaultsRolesItem {
-    pub candidates: ::std::vec::Vec<OrchestrationModel>,
+    pub candidates: ::std::vec::Vec<OrchestrationCandidate>,
     pub name: ::std::string::String,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub recommended: ::std::option::Option<OrchestrationDefaultsRolesItemRecommended>,

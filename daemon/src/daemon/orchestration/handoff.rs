@@ -285,10 +285,10 @@ impl Daemon {
     }
 
     /// The model that the person starts the sessions with the orchestration tools with, among those `offered`. None when
-    /// they chose an account that is not on this machine: the settings are the same for every working server, and the
-    /// usual account is not the one they chose.
+    /// it is not there, or they chose an account that is not on this machine: the settings are the same for every
+    /// working server, and the usual account is not the one they chose.
     fn started_with<'a>(&self, guide: &Guide, offered: &'a [Offer]) -> Option<&'a Offer> {
-        let c = guide.commander.as_ref()?;
+        let c = &guide.commander;
         if let (Some(account), Some(agent)) = (&c.account, Agent::of(c.agent))
             && !self.accounts.has(agent, account)
             && !(agent == Agent::Claude && self.accounts.has(agent, &self.accounts.kept(account)))
