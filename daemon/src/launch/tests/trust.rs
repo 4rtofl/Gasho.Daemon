@@ -27,6 +27,8 @@ struct Run {
     shown: Shown,
     on_yes: bool,
     pasted: String,
+    /// What was pasted is in its prompt box, until Enter.
+    in_box: bool,
 }
 
 impl Run {
@@ -130,6 +132,7 @@ impl SessionTerminal for Claudes {
                 shown: Shown::Trust,
                 on_yes: false,
                 pasted: String::new(),
+                in_box: false,
             });
         }
         if trusted {
@@ -149,6 +152,9 @@ impl SessionTerminal for Claudes {
                 Some(yes) => trust_screen_2_1_358(on_yes, yes),
                 None => trust_screen_in(on_yes, &self.says.lock().unwrap(), &[]),
             },
+            Some((Shown::Repl, _)) if self.run(name, |r| r.in_box) == Some(true) => {
+                repl_screen(&[]).replace("❯ ", "❯ [Pasted text #1 +2 lines]")
+            }
             Some((Shown::Repl, _)) => repl_screen(&[]),
             Some(_) => String::new(),
         };
@@ -158,6 +164,9 @@ impl SessionTerminal for Claudes {
     fn keys<'a>(&'a self, name: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
         for k in keys {
             let Some((Shown::Trust, on_yes)) = self.run(name, |r| (r.shown, r.on_yes)) else {
+                if *k == "Enter" {
+                    self.run(name, |r| r.in_box = false);
+                }
                 continue;
             };
             self.keys.lock().unwrap().push(k.to_string());
@@ -179,7 +188,10 @@ impl SessionTerminal for Claudes {
     }
 
     fn paste<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        self.run(name, |r| r.pasted.push_str(text));
+        self.run(name, |r| {
+            r.pasted.push_str(text);
+            r.in_box = true;
+        });
         Box::pin(async { Ok(()) })
     }
 
