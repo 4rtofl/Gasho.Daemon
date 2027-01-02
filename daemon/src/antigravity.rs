@@ -42,9 +42,9 @@ use serde_json::{Map, Value, json};
 
 use crate::acp_relay::{AgentCommand, AttachError, Attached, Relays};
 use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
-use crate::codex_acp::{ModeOption, may_narrow, permissions_of};
+use crate::codex_acp::{ModeOption, narrows, permissions_of, widens};
 use crate::codex_map::{TURN_ERROR, stringify_pretty};
-use crate::codex_permissions::{NOT_CODEX, NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
+use crate::codex_permissions::{NOT_CODEX, NOT_GIVEN, NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
 use crate::g2::cards::{Cards, Order, is_check};
@@ -546,11 +546,13 @@ struct Saved {
     plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before_plan: Option<String>,
-    /// A session of Codex: the mode the person chose for its permissions (set_permissions), set again when it is opened
-    /// again and in its forks, whether it is in Plan or not. It goes before `before_plan`.
+    /// A session of Codex: the mode the person chose for its permissions (set_permissions), or put it in elsewhere since
+    /// (note_choice), set again when it is opened again and in its forks, whether it is in Plan or not. It goes before
+    /// `before_plan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chosen_mode: Option<String>,
-    /// `chosen_mode` may narrow it, and codex-acp did not take it: nothing is sent before it has.
+    /// `chosen_mode` is to be set before anything is sent: it narrows it and codex-acp did not take it, or it was chosen
+    /// in Plan, which the session left by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mode_unsettled: bool,
     /// A session of Codex: the mode it was last in, and those it was offered, which are told while it is hibernated.
@@ -709,9 +711,10 @@ struct Session {
     sending: bool,
     /// Inputs switching the thinking level first: what waits is not sent until they have.
     holding: usize,
-    /// Held while its permissions are changed, while it is opened again, and while an input is sent: nothing is sent
-    /// with permissions that are being changed, nor with those that the person narrowed in vain. Never taken before the
-    /// session is waited for to open (ensure), which takes it.
+    /// Held while its permissions are changed, while it is opened again, while it is copied, and while an input is sent:
+    /// nothing is sent with permissions that are being changed, nor with those that the person narrowed in vain, and no
+    /// copy is made with any but those it has. Never taken before the session is waited for to open (ensure), which
+    /// takes it.
     permitting: Arc<tokio::sync::Mutex<()>>,
     /// The subagents it started (as_codex), by their sessions' ids, in the order they started.
     children: indexmap::IndexMap<String, Child>,
@@ -984,8 +987,7 @@ impl Session {
         let Some(list) = options.as_array() else { return };
         let mode = self.mode();
         self.config = list.clone();
-        self.note_mode(mode);
-        self.note_permission();
+        self.note_modes(mode);
         self.info.model = self.select("model").map(|(current, _)| current);
         if remember {
             self.saved.model.clone_from(&self.info.model);
@@ -1003,6 +1005,16 @@ impl Session {
         self.select("mode").map(|(current, _)| current)
     }
 
+    /// Takes the mode that its configOptions say it is in now, after `before`.
+    fn note_modes(&mut self, before: Option<String>) {
+        let planned = before.as_deref() == Some(PLAN);
+        // Forgotten as it leaves Plan.
+        let before_plan = self.saved.before_plan.clone();
+        self.note_mode(before);
+        self.note_permission();
+        self.note_choice(planned, before_plan.as_deref());
+    }
+
     /// Takes whether it is in Plan now, and what it was in `before`, to go back to. Not while the conversation is
     /// opened again: agy opens it in its default mode, and it is put in Plan again then.
     fn note_mode(&mut self, before: Option<String>) {
@@ -1015,10 +1027,6 @@ impl Session {
             return;
         };
         let plan = mode == PLAN;
-        // It left Plan by itself, for another mode than the person chose: it is put in that before the next input.
-        if !plan && !apart && self.saved.plan && self.saved.chosen_mode.as_ref().is_some_and(|c| *c != mode) {
-            self.saved.mode_unsettled = true;
-        }
         if !plan || apart {
             self.saved.before_plan = None;
         } else if !self.saved.plan {
@@ -1042,6 +1050,21 @@ impl Session {
         }
     }
 
+    /// Has its configOptions say that it is in `mode`.
+    fn set_mode_told(&mut self, mode: &str) {
+        if let Some(o) = self.config.iter_mut().find(|o| str_at(o, "category") == Some("mode")) {
+            o["currentValue"] = json!(mode);
+        }
+    }
+
+    /// It was put in `mode`, which the person chose for its permissions.
+    fn permitted(&mut self, mode: &str) {
+        self.saved.chosen_mode = Some(mode.into());
+        self.saved.mode_unsettled = false;
+        // It may have been put in another since.
+        self.note_choice(false, None);
+    }
+
     /// Takes what a session of Codex may do without asking (its mode, but for Plan), and what it is offered.
     fn note_permission(&mut self) {
         if self.info.agent != Some(AgentKind::Codex) {
@@ -1055,6 +1078,37 @@ impl Session {
         if mode != PLAN {
             self.saved.last_mode = Some(mode);
         }
+    }
+
+    /// Compares the mode it is in with the one chosen for its permissions, where there is one. Put in another elsewhere
+    /// (by another client of Codex's), it is not put back in the one chosen here, which may go further: the other is the
+    /// one chosen then. One that is known to go further is not taken: it is put back from that as it is opened again. Of
+    /// a change made here it is told too, which is the same. `planned`: it was in Plan, and in `before_plan` before that.
+    fn note_choice(&mut self, planned: bool, before_plan: Option<&str>) {
+        // What it is in as it is opened again, no one chose: it is put in the one chosen then (open).
+        if self.opening.is_some() || !self.runs() {
+            return;
+        }
+        let (Some(mode), Some(chosen)) = (self.mode(), self.saved.chosen_mode.as_deref()) else {
+            return;
+        };
+        if mode == PLAN {
+            return;
+        }
+        let wider = widens(chosen, &mode);
+        // It left Plan by itself, for the mode it had before: what the person chose since is still to be set.
+        let back = planned && before_plan.is_none_or(|b| b == mode);
+        if mode != chosen && (back || (planned && wider)) {
+            self.saved.mode_unsettled = true;
+        } else if !wider {
+            self.saved.chosen_mode = Some(mode);
+            self.saved.mode_unsettled = false;
+        }
+    }
+
+    /// The mode chosen for its permissions, and whether it is to be set before anything is sent.
+    fn choice(&self) -> (Option<String>, bool) {
+        (self.saved.chosen_mode.clone(), self.saved.mode_unsettled)
     }
 
     /// Whether the agent has the session: it is open, though what opened it may not have said so yet (`opening`).
@@ -3173,8 +3227,7 @@ impl AgySessions {
     async fn permit(&self, id: &str, serial: u64, mode: &str) -> Result<(), String> {
         self.go_to("mode", id, serial, mode, true).await?;
         if let Some(s) = self.lock().session(id, serial) {
-            s.saved.chosen_mode = Some(mode.into());
-            s.saved.mode_unsettled = false;
+            s.permitted(mode);
         }
         Ok(())
     }
@@ -3185,9 +3238,9 @@ impl AgySessions {
     pub async fn set_permissions(self: &Arc<Self>, id: &str, permission: &str) -> CommandResult {
         let permitting = self.permitting(id);
         let _held = permitting.lock().await;
-        let (serial, now, before) = {
-            let mut inner = self.lock();
-            let Some(s) = inner.sessions.get_mut(id) else {
+        let (serial, now, waits) = {
+            let inner = self.lock();
+            let Some(s) = inner.sessions.get(id) else {
                 return error(NO_SESSION);
             };
             if let Some(why) = s.unchangeable() {
@@ -3196,26 +3249,13 @@ impl AgySessions {
             if !s.saved.mode_options.iter().any(|o| o.id == permission) {
                 return error(NOT_OFFERED);
             }
-            let now = s.permission_mode();
             let waits = !s.runs() || s.mode().as_deref() == Some(PLAN);
-            let before = waits.then(|| (s.saved.chosen_mode.clone(), s.saved.mode_unsettled));
-            if waits {
-                s.saved.chosen_mode = Some(permission.into());
-                s.saved.mode_unsettled = false;
-            }
-            (s.serial, now, before)
+            (s.serial, s.permission_mode(), waits)
         };
         let name = self.o.flavor.name;
-        if let Some((chosen, unsettled)) = before {
-            if let Err(e) = self.try_save().await {
+        if waits {
+            if let Err(e) = self.save_with(Some((id, serial, permission))).await {
                 log!("could not keep the permissions of {name}'s session {id} {e}");
-                if let Some(s) = self.lock().session(id, serial) {
-                    s.saved.chosen_mode = chosen;
-                    s.saved.mode_unsettled = unsettled;
-                }
-                // Another save may have written them meanwhile.
-                self.save().await;
-                self.changed();
                 return error(format!("権限を保存できなかったため、変えていません：{e}"));
             }
             log!("{name}'s session {id} is {} once it goes on", aside(permission));
@@ -3227,7 +3267,8 @@ impl AgySessions {
             Ok(()) => log!("{name}'s session {id} is {} from its next turn on", aside(permission)),
             Err(e) => {
                 log!("could not make {name}'s session {id} {} {e}", aside(permission));
-                if may_narrow(now.as_deref(), permission)
+                // Any other is not asked for again.
+                if narrows(now.as_deref(), permission)
                     && let Some(s) = self.lock().session(id, serial)
                 {
                     s.saved.chosen_mode = Some(permission.into());
@@ -3372,6 +3413,8 @@ impl AgySessions {
             && s.opening.as_ref().is_some_and(|o| o.ptr_eq(&opening))
         {
             s.opening = None;
+            // It may have been put in another mode since it was put in the one chosen (open).
+            s.note_choice(false, None);
         }
         self.changed();
         r
@@ -3907,7 +3950,7 @@ impl AgySessions {
             let permitting = self.permitting(id);
             let _held = permitting.lock().await;
             if let Err((serial, why)) = self.settle(id).await {
-                self.not_sent(id, serial, &format!("{NOT_NARROWED}：{why}"));
+                self.not_sent(id, serial, &why);
                 self.save().await;
                 continue;
             }
@@ -3947,8 +3990,9 @@ impl AgySessions {
         }
     }
 
-    /// Puts the session, when an input is to be sent to it, in the mode the person chose to narrow it when codex-acp did
-    /// not take that. When it does not now either, the input is taken off the queue: the session's serial, and why.
+    /// Puts the session, when an input is to be sent to it, in the mode the person chose that is still to be set
+    /// (Saved::mode_unsettled). When codex-acp does not take it, the input is taken off the queue: the session's serial,
+    /// and why. The next input asks for it again only when it narrows the session.
     async fn settle(&self, id: &str) -> Result<(), (u64, String)> {
         let unsettled = {
             let inner = self.lock();
@@ -3971,7 +4015,13 @@ impl AgySessions {
         match inner.session(id, serial).filter(|s| s.connected()) {
             Some(s) => {
                 s.saved.queue.pop_front();
-                Err((serial, e))
+                let now = s.permission_mode();
+                if narrows(now.as_deref(), &mode) {
+                    return Err((serial, format!("{NOT_NARROWED}：{e}")));
+                }
+                s.saved.chosen_mode = now;
+                s.saved.mode_unsettled = false;
+                Err((serial, format!("{NOT_GIVEN}：{e}")))
             }
             None => Ok(()),
         }
@@ -4309,6 +4359,7 @@ impl AgySessions {
         let mut learnt = false;
         let codex = self.o.flavor.as_codex;
         let quiet;
+        let chose;
         {
             let mut inner = self.lock();
             let Inner {
@@ -4326,6 +4377,7 @@ impl AgySessions {
                 return;
             };
             quiet = s.reading;
+            let choice = s.choice();
             let text = || update.get("content").and_then(|c| str_at(c, "text")).map(String::from);
             match str_at(update, "sessionUpdate").unwrap_or("") {
                 kind @ ("agent_message_chunk" | "user_message_chunk") => {
@@ -4560,19 +4612,21 @@ impl AgySessions {
                         return;
                     };
                     let before = s.mode();
-                    if let Some(o) = s.config.iter_mut().find(|o| str_at(o, "category") == Some("mode")) {
-                        o["currentValue"] = json!(mode);
-                    }
-                    s.note_mode(before);
-                    s.note_permission();
+                    s.set_mode_told(mode);
+                    s.note_modes(before);
                     changed = true;
                 }
                 _ => {}
             }
+            chose = s.choice() != choice;
         }
         // A conversation being read is told to no one.
         if quiet {
             return;
+        }
+        // At once: what it is opened again in is read from the file after an exit.
+        if chose && let Some(me) = self.me.upgrade() {
+            tokio::spawn(async move { me.save().await });
         }
         if !appended.is_empty() {
             self.appended(id, appended);
@@ -4642,6 +4696,18 @@ impl AgySessions {
     pub fn on_test_update(&self, id: &str, update: Value) {
         let serial = self.lock().sessions.get(id).map(|s| s.serial).expect("a session");
         self.on_update(id, serial, &update);
+    }
+
+    /// Nothing is written to the file while this is held.
+    #[cfg(test)]
+    pub async fn no_test_saves(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.saving.lock().await
+    }
+
+    /// Whether the permissions of the session `id` are held (Session::permitting).
+    #[cfg(test)]
+    pub fn test_permitting(&self, id: &str) -> bool {
+        self.permitting(id).try_lock().is_err()
     }
 
     fn on_request(
@@ -5428,6 +5494,9 @@ impl AgySessions {
     /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
     /// folder, with its rule, its tools and its model; the session itself goes on as it was.
     pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
+        // Until the copy has the permissions of the session: they are not changed meanwhile.
+        let permitting = self.permitting(id);
+        let unchanged = permitting.lock().await;
         let (
             cwd,
             chat,
@@ -5519,6 +5588,7 @@ impl AgySessions {
                 }
             }
         }
+        drop(unchanged);
         if let (Some(key), Some(keys)) = (mcp.as_ref().and_then(GashoMcp::key), &self.o.screen_keys) {
             keys.bind(key, &fork);
         }
@@ -5541,7 +5611,7 @@ impl AgySessions {
             account,
             dropped,
             dropped_said,
-            chosen_mode,
+            chosen_mode: chosen_mode.clone(),
             ..Saved::default()
         };
         let (serial, heard, learnt, ran) = {
@@ -5568,6 +5638,14 @@ impl AgySessions {
         }
         for m in heard {
             self.on_incoming(&rpc, m);
+        }
+        // It may have told first of the mode it was made in, which it has left for this one.
+        if let Some(mode) = &chosen_mode
+            && let Some(s) = self.lock().session(&fork, serial)
+        {
+            s.set_mode_told(mode);
+            s.note_permission();
+            s.permitted(mode);
         }
         // On the model and at the level of the session, as it is opened again.
         let (model, level) = ran;
@@ -5630,14 +5708,35 @@ impl AgySessions {
         }
     }
 
-    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one; why it could not
-    /// be written.
+    /// save; why it could not be written.
     async fn try_save(&self) -> Result<(), String> {
+        self.save_with(None).await
+    }
+
+    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one. With `chosen`, the
+    /// session of that id (and serial) has that mode chosen in the file, and then here: until it is written nothing sees
+    /// it, and when it cannot be, the session has what it had.
+    async fn save_with(&self, chosen: Option<(&str, u64, &str)>) -> Result<(), String> {
         let _one = self.saving.lock().await;
         let exiting = self.exiting.load(std::sync::atomic::Ordering::SeqCst);
-        let list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved_now(exiting)).collect();
+        let mut list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved_now(exiting)).collect();
+        if let Some((id, _, mode)) = chosen
+            && let Some(saved) = list.iter_mut().find(|s| s.session_id == id)
+        {
+            saved.chosen_mode = Some(mode.into());
+            saved.mode_unsettled = false;
+        }
         let text = serde_json::to_string(&list).map_err(|e| json_error(&e))?;
-        write_over(&self.o.file, text).await.map_err(|e| e.to_string())
+        write_over(&self.o.file, text).await.map_err(|e| e.to_string())?;
+        // Before the next write, which has what the session has here.
+        if let Some((id, serial, mode)) = chosen
+            && let Some(s) = self.lock().session(id, serial)
+        {
+            s.saved.chosen_mode = Some(mode.into());
+            // It may have left Plan while this was written.
+            s.saved.mode_unsettled = s.runs() && s.mode().is_some_and(|m| m != PLAN && m != mode);
+        }
+        Ok(())
     }
 
     /// Keeps what is known of agy's models (antigravity-models.json).

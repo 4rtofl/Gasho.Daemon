@@ -5,6 +5,8 @@
 // The permissions of a thread of Codex's app-server (4rtofl/Gasho.Epic#1842): what the person can change them to
 // (session.setPermissions), as its `thread/settings/update` takes it, and which of them a thread has, as Codex tells it.
 // Those of a session over codex-acp are that agent's own modes (codex_acp.rs).
+use std::path::{Component, Path};
+
 use gasho_protocol::{Int, PermissionOption, SessionPermissions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,11 +23,17 @@ pub const NOT_OFFERED: &str = "このセッションでは選べない権限で�
 /// not.
 pub const NOT_NARROWED: &str =
     "権限を狭める変更を Codex が受け付けないため、発言を送りませんでした。権限を選び直してください";
+/// What is said of an input that is not sent because permissions chosen before it, which do not narrow the session, were
+/// not taken, before why they were not. They are not asked for again.
+pub const NOT_GIVEN: &str = "選ばれていた権限を Codex が受け付けないため、発言を送りませんでした。今の権限のまま続けるときは、もう一度送ってください";
 /// What is said of a change that holds now but could not be written to the file.
 pub const NOT_KEPT: &str =
     "権限は変わりましたが、保存できませんでした。Gasho が再起動したあとは、前の権限に戻ることがあります";
 
 const WORKSPACE_WRITE: &str = "workspaceWrite";
+const FULL_ACCESS: &str = "dangerFullAccess";
+/// The reviewer that is the person.
+const PERSON: &str = "user";
 
 /// The permissions a thread can be changed to, the narrowest first.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -80,7 +88,7 @@ impl Preset {
         match self {
             Preset::ReadOnly => "readOnly",
             Preset::Ask | Preset::WorkspaceWrite => WORKSPACE_WRITE,
-            Preset::FullAccessAsk | Preset::FullAccess => "dangerFullAccess",
+            Preset::FullAccessAsk | Preset::FullAccess => FULL_ACCESS,
         }
     }
 
@@ -141,6 +149,24 @@ impl Settings {
         self.sandbox.as_ref()?.get("type")?.as_str()
     }
 
+    /// Its sandbox policy, when that is a workspaceWrite one.
+    fn workspace_write(&self) -> Option<&Value> {
+        self.sandbox
+            .as_ref()
+            .filter(|_| self.sandbox_type() == Some(WORKSPACE_WRITE))
+    }
+
+    /// Whether it goes less far than `chosen`, or is a permission profile of which that cannot be told: what the person
+    /// set elsewhere, which `chosen` is not to undo.
+    fn is_narrower(&self, chosen: Preset) -> bool {
+        match self.preset() {
+            Some(preset) => preset < chosen,
+            // Nothing goes less far than reading.
+            None if self.profile && chosen > Preset::ReadOnly => self.access() <= chosen.access(),
+            None => self.access() < chosen.access(),
+        }
+    }
+
     /// Codex's word for its approval policy; "granular" for the one that says it of each kind of request.
     fn approval_word(&self) -> Option<&str> {
         match self.approval.as_ref()? {
@@ -159,7 +185,7 @@ impl Settings {
         }
         let of_it = |p: &Preset| p.sandbox() == sandbox && p.approval() == approval;
         // What `ask` asks, the person answers: not Codex's own reviewer.
-        let asks_them = self.reviewer.as_deref().is_none_or(|r| r == "user");
+        let asks_them = self.reviewer.as_deref().is_none_or(|r| r == PERSON);
         let found = Preset::ALL.into_iter().find(of_it)?;
         (found != Preset::Ask || asks_them).then_some(found)
     }
@@ -191,6 +217,36 @@ fn with_defaults(policy: &Value) -> Value {
     policy
 }
 
+/// What both of two workspaceWrite policies let a thread do; what else they say, as `told` does.
+fn common(own: &Value, told: &Value) -> Value {
+    let on = |policy: &Value, key: &str| policy.get(key) == Some(&Value::Bool(true));
+    let roots = |policy: &Value| -> Vec<String> {
+        let all = policy.get("writableRoots").and_then(Value::as_array);
+        all.into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str().map(String::from))
+            .collect()
+    };
+    let (ours, theirs) = (roots(own), roots(told));
+    let within = |root: &String, of: &[String]| of.iter().any(|o| is_within(root, o));
+    let mut both: Vec<&String> = ours.iter().filter(|r| within(r, &theirs)).collect();
+    both.extend(theirs.iter().filter(|r| !ours.contains(r) && within(r, &ours)));
+    let mut policy = told.clone();
+    policy["writableRoots"] = json!(both);
+    policy["networkAccess"] = json!(on(own, "networkAccess") && on(told, "networkAccess"));
+    for key in ["excludeTmpdirEnvVar", "excludeSlashTmp"] {
+        policy[key] = json!(on(own, key) || on(told, key));
+    }
+    policy
+}
+
+/// Whether the folder `path` is `of` or one in it, as they are written.
+fn is_within(path: &str, of: &str) -> bool {
+    let (path, of) = (Path::new(path), Path::new(of));
+    let plain = |p: &Path| !p.components().any(|c| c == Component::ParentDir);
+    path == of || (plain(path) && plain(of) && path.starts_with(of))
+}
+
 /// The permissions of a thread, as codex-threads.json keeps them.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -200,7 +256,7 @@ pub struct Permission {
     #[serde(skip_serializing_if = "Option::is_none")]
     chosen: Option<Preset>,
     /// The thread's own workspaceWrite policy (its `writableRoots` and `networkAccess`), which the presets that write in
-    /// its folder keep. None of a thread that never had one.
+    /// its folder keep, less what another client took from it since. None of a thread that never had one.
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_write_policy: Option<Value>,
     /// Who answers what the thread asks by itself ("user", "auto_review"), which every preset but `ask` keeps.
@@ -229,9 +285,15 @@ impl Permission {
         self.chosen
     }
 
-    /// What is to be given to the thread before anything else is sent to it.
+    /// What is to be given to the thread before anything else is sent to it: only what narrows what it has now, which
+    /// another client may have changed since.
     pub fn unsettled(&self) -> Option<Preset> {
-        self.chosen.filter(|_| self.unsettled)
+        self.chosen.filter(|p| self.unsettled && self.is_narrowed_by(*p))
+    }
+
+    /// Whether `preset` is known to go less far than what the thread has.
+    fn is_narrowed_by(&self, preset: Preset) -> bool {
+        self.now.preset().is_some_and(|now| preset < now)
     }
 
     pub fn access(&self) -> Access {
@@ -241,8 +303,10 @@ impl Permission {
     /// What Codex says the thread has. Until the person has chosen, what the presets keep is taken from it.
     pub fn told(&mut self, now: Settings) {
         let own = self.chosen.is_none();
-        if (own || self.workspace_write_policy.is_none()) && now.sandbox_type() == Some(WORKSPACE_WRITE) {
-            self.workspace_write_policy.clone_from(&now.sandbox);
+        if (own || self.workspace_write_policy.is_none())
+            && let Some(policy) = now.workspace_write()
+        {
+            self.workspace_write_policy = Some(policy.clone());
         }
         // `ask` may be told before its answer comes: who answers is then the preset's, not the thread's.
         let asks = now.preset() == Some(Preset::Ask);
@@ -253,20 +317,32 @@ impl Permission {
     }
 
     /// `told`, of a thread that goes on. Narrowed elsewhere (in another client of its app-server), the thread is not
-    /// widened again to what was chosen here when it is loaded again.
+    /// widened again when it is loaded again, nor is a fork of it: neither to what was chosen here, nor to the folders,
+    /// the network or the reviewer that it had then. What was widened elsewhere is not taken. What Codex tells of a
+    /// change made here is what the thread was given, which takes nothing from it.
     pub fn told_since(&mut self, now: Settings) {
-        self.told(now);
-        let (Some(chosen), false) = (self.chosen, self.unsettled) else {
-            return;
-        };
-        let preset = self.now.preset();
-        let narrower = match preset {
-            Some(p) => p < chosen,
-            None => self.now.access() < chosen.access(),
-        };
-        if narrower {
-            self.chosen = preset;
+        let before = self.chosen;
+        if before.is_some_and(|chosen| now.is_narrower(chosen)) {
+            self.chosen = now.preset();
+            self.unsettled = false;
         }
+        // Without a choice, all of it is taken (told).
+        if let (Some(before), Some(chosen)) = (before, self.chosen) {
+            if let Some(told) = now.workspace_write() {
+                let kept = match &self.workspace_write_policy {
+                    // It could write anywhere: what it writes to now is less, whatever it is.
+                    Some(own) if before.sandbox() != FULL_ACCESS => common(own, told),
+                    _ => told.clone(),
+                };
+                self.workspace_write_policy = Some(kept);
+            }
+            // In `ask` the person answers because of that.
+            let asks = chosen == Preset::Ask || now.preset() == Some(Preset::Ask);
+            if !asks && now.reviewer.as_deref() == Some(PERSON) {
+                self.base_approvals_reviewer.clone_from(&now.reviewer);
+            }
+        }
+        self.told(now);
     }
 
     /// The sandbox policy of `preset`, for this thread.
@@ -279,7 +355,7 @@ impl Permission {
 
     fn reviewer(&self, preset: Preset) -> Option<&str> {
         match preset {
-            Preset::Ask => Some("user"),
+            Preset::Ask => Some(PERSON),
             _ => self.base_approvals_reviewer.as_deref(),
         }
     }
@@ -325,10 +401,10 @@ impl Permission {
         self.unsettled = false;
     }
 
-    /// The person chose `preset`, and Codex did not take it. Unless it goes as far as what the thread has, the thread is
-    /// to have it before it goes on.
+    /// The person chose `preset`, and Codex did not take it. When it is known to go less far than what the thread has,
+    /// the thread is to have it before it goes on; any other is not asked for again.
     pub fn refused(&mut self, preset: Preset) {
-        if self.now.preset().is_none_or(|now| preset < now) {
+        if self.is_narrowed_by(preset) {
             self.chosen = Some(preset);
             self.unsettled = true;
         }

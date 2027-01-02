@@ -273,10 +273,13 @@ struct Thread {
     access: Access,
     /// Its permissions: what it has, and what the person chose (set_permissions).
     permission: Permission,
-    /// Held while its permissions are changed, while it is loaded again, and from before an input is sent until its
-    /// turn has started: no turn starts with permissions that are being changed, and none with those that the person
-    /// narrowed in vain. Taken before `gassho_telling`, and never while a connection is waited for, which loads the
-    /// threads again.
+    /// It is loaded, with what the person chose: what Codex tells of its settings since is what they were changed to.
+    /// Not while it is hibernated or being loaded again: what it is loaded with, no one chose (permit_again).
+    permitted: bool,
+    /// Held while its permissions are changed, while it is loaded again, while it is copied, and from before an input is
+    /// sent until its turn has started: no turn starts with permissions that are being changed, none with those that the
+    /// person narrowed in vain, and no copy is made with any but those the thread has. Taken before `gassho_telling`,
+    /// and never while a connection is waited for, which loads the threads again.
     permitting: Arc<tokio::sync::Mutex<()>>,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
@@ -429,7 +432,7 @@ impl Thread {
     }
 
     /// The person chose `preset`, and it has it.
-    fn permitted(&mut self, preset: Preset) {
+    fn permit(&mut self, preset: Preset) {
         self.permission.chose(preset);
         self.access = self.permission.access();
     }
@@ -835,6 +838,7 @@ impl CodexSessions {
                             .get("permission")
                             .and_then(|p| serde_json::from_value(p.clone()).ok())
                             .unwrap_or_default();
+                        t.access = t.permission.access();
                         t.hibernated = s
                             .get("hibernated")
                             .and_then(|h| h.get("at"))
@@ -1134,6 +1138,9 @@ impl CodexSessions {
         let account = account.unwrap_or(own);
         let _hold = self.hold();
         let rpc = self.ensure(&account).await?;
+        // Until the copy has the permissions of the thread: they are not changed meanwhile.
+        let permitting = self.permitting(source);
+        let unchanged = permitting.lock().await;
         // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
         let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
             Some(base) => ThreadUsage::from_base(base),
@@ -1171,6 +1178,7 @@ impl CodexSessions {
         // What the person chose for the session goes for its copy, which is no session here before it has it.
         let permission = self.permission_of(source).copied();
         self.permit_fork(&rpc, &r, &permission).await?;
+        drop(unchanged);
         let id = self
             .adopt_keyed(
                 mcp.as_ref(),
@@ -1635,8 +1643,9 @@ impl CodexSessions {
                 t.permission = permission;
                 t.apply_thread(&thread, answer);
                 if let Some(preset) = t.permission.chosen() {
-                    t.permitted(preset);
+                    t.permit(preset);
                 }
+                t.permitted = true;
                 t.info.launched_by = launched_by;
                 t.info.profile = chat.then_some(SessionProfile::Chat);
                 t.tools = tools;
@@ -2218,6 +2227,7 @@ impl CodexSessions {
                 .filter_map(|t| {
                     let rpc = open.get(&t.account)?.clone();
                     t.hibernated = Some(now);
+                    t.permitted = false;
                     t.leaving = true;
                     Some((t.info.session_id.clone(), t.serial, rpc))
                 })
@@ -2563,6 +2573,9 @@ impl CodexSessions {
 
     /// resume's loading; its caller holds the thread's `permitting`.
     async fn try_resume(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+        if let Some(t) = self.lock().thread(id, serial) {
+            t.permitted = false;
+        }
         // A chat goes on with its settings: thread/resume would give it the person's. Gasho's MCP server is given
         // again to a thread started with it.
         let mut params = json!({ "threadId": id, "excludeTurns": true });
@@ -2789,9 +2802,9 @@ impl CodexSessions {
                 "thread/settings/updated" => {
                     let settings = params.get("threadSettings").unwrap_or(&Value::Null);
                     let before = (t.info.fast, t.info.plan, t.permission.clone());
-                    // Of a hibernated thread, what the person chose since goes: it is given that when it is loaded
-                    // again (permit_again).
-                    if t.hibernated.is_none() && settings.get("sandboxPolicy").is_some() {
+                    // Of one that is not, what the person chose goes: it is given that as it is loaded again
+                    // (permit_again).
+                    if t.permitted && settings.get("sandboxPolicy").is_some() {
                         t.access = Access::of_codex(settings);
                         t.permission.told_since(Settings::of(settings));
                     }
@@ -3107,28 +3120,22 @@ impl CodexSessions {
         }
         let permitting = self.permitting(session_id);
         let _held = permitting.lock().await;
-        let (rpc, before) = {
+        let (rpc, asleep) = {
             let mut inner = self.lock();
             let rpc = inner.rpc_of(&account);
             let Some(t) = inner.thread(session_id, serial) else {
                 return error(NO_SESSION);
             };
-            let before = t.hibernated.is_some().then(|| (t.permission.clone(), t.access));
-            if before.is_some() {
-                t.permitted(preset);
-            }
-            (rpc, before)
+            let asleep = t.hibernated.is_some().then(|| {
+                let mut permission = t.permission.clone();
+                permission.chose(preset);
+                permission
+            });
+            (rpc, asleep)
         };
-        if let Some((permission, access)) = before {
-            if let Err(e) = self.try_save().await {
+        if let Some(permission) = asleep {
+            if let Err(e) = self.save_with(Some((session_id, serial, permission))).await {
                 log!("could not keep the permissions of Codex's thread {session_id} {e}");
-                if let Some(t) = self.lock().thread(session_id, serial) {
-                    t.permission = permission;
-                    t.access = access;
-                }
-                // Another save may have written them meanwhile.
-                self.save().await;
-                self.changed();
                 return error(format!("権限を保存できなかったため、変えていません：{e}"));
             }
             log!("Codex's thread {session_id} is {} once it is loaded again", preset.id());
@@ -3189,7 +3196,7 @@ impl CodexSessions {
         // what it was given once it answers without an error.
         rpc.request(SETTINGS_UPDATE, params).await?;
         if let Some(t) = self.lock().thread(id, serial) {
-            t.permitted(preset);
+            t.permit(preset);
         }
         Ok(())
     }
@@ -3211,10 +3218,14 @@ impl CodexSessions {
         let Some(preset) = due else {
             if let Some(t) = self.lock().thread(id, serial) {
                 t.permission.settled();
+                t.permitted = true;
             }
             return Ok(());
         };
         let Err(e) = self.permit(rpc, id, serial, preset).await else {
+            if let Some(t) = self.lock().thread(id, serial) {
+                t.permitted = true;
+            }
             return Ok(());
         };
         // Loaded again with the next connection, which gives it them: nothing is sent to it before.
@@ -3227,7 +3238,7 @@ impl CodexSessions {
             t.turn_id = None;
             t.pending.clear();
             // What it is loaded with the next time.
-            t.permitted(preset);
+            t.permit(preset);
         }
         if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
             log!("could not leave the thread {id} {e}", e = e.logged());
@@ -3918,9 +3929,15 @@ impl CodexSessions {
         }
     }
 
-    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one; why it could not
-    /// be written.
+    /// save; why it could not be written.
     async fn try_save(&self) -> Result<(), String> {
+        self.save_with(None).await
+    }
+
+    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one. With `given`, the
+    /// thread of that id (and serial) has those permissions in the file, and then here: until they are written nothing
+    /// sees them, and when they cannot be, the thread has what it had.
+    async fn save_with(&self, given: Option<(&str, u64, Permission)>) -> Result<(), String> {
         let _one = self.saving.lock().await;
         let list: Vec<Value> = self
             .lock()
@@ -3980,8 +3997,12 @@ impl CodexSessions {
                 if let Some(s) = &t.subtask {
                     o.insert("subtask".into(), json!(s));
                 }
-                if !t.permission.is_unknown() {
-                    o.insert("permission".into(), json!(t.permission));
+                let permission = match &given {
+                    Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
+                    _ => &t.permission,
+                };
+                if !permission.is_unknown() {
+                    o.insert("permission".into(), json!(permission));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
@@ -4022,7 +4043,15 @@ impl CodexSessions {
             drop(f);
             tokio::fs::rename(&tmp, file).await
         };
-        written.await.map_err(|e| e.to_string())
+        written.await.map_err(|e| e.to_string())?;
+        // Before the next write, which has what the thread has here.
+        if let Some((id, serial, permission)) = given
+            && let Some(t) = self.lock().thread(id, serial)
+        {
+            t.access = permission.access();
+            t.permission = permission;
+        }
+        Ok(())
     }
 }
 
@@ -4384,6 +4413,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         subtask: None,
         access: Access::Read,
         permission: Permission::default(),
+        permitted: false,
         permitting: Arc::default(),
         materialized: false,
         hibernated: None,

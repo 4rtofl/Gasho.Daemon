@@ -213,13 +213,18 @@ pub fn mode_rank(mode: &str) -> Option<i64> {
     }
 }
 
-/// Whether a session in the mode `now` may be narrowed by `mode`: also when it cannot be told.
-pub fn may_narrow(now: Option<&str>, mode: &str) -> bool {
-    match (now.and_then(mode_rank), mode_rank(mode)) {
-        // There is nothing narrower.
-        (Some(0), _) => false,
-        (Some(now), Some(then)) => then < now,
-        _ => true,
+/// Whether the mode `then` is known to narrow a session in the mode `now`: only when the places of both are.
+pub fn narrows(now: Option<&str>, then: &str) -> bool {
+    matches!((now.and_then(mode_rank), mode_rank(then)), (Some(now), Some(then)) if then < now)
+}
+
+/// Whether the mode `then` is known to go further than the mode `now`.
+pub fn widens(now: &str, then: &str) -> bool {
+    match (mode_rank(now), mode_rank(then)) {
+        (Some(now), Some(then)) => then > now,
+        // Nothing goes less far than the narrowest.
+        (Some(0), None) => true,
+        _ => false,
     }
 }
 
