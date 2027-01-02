@@ -42,6 +42,7 @@ SPDX-License-Identifier: MPL-2.0
 - 計算量の直しを入れた後の全試験（`--all-reaching`、`gasho.daemon.` とそれ以外の 2 組を並列、キャッシュは別、`HOME` などは一時フォルダー）：**2,322 件（772 + 1,550）がすべて通過**。本物のネットワークが要る 1 件は飛ばします。件数は `--list` の全体と一致しました
 - 1 回目は 7 件が**落ちました**（`gitgraph` 2 件、`token_days` 3 件、`tokens` 1 件、`sessions` の fork 1 件）。`Map.update_or_insert_str` は、キーが無いとき `make` の値を入れるだけで `update` を呼ばず、今回の直しで最初の 1 件が消えていました。`contains_str` と `modify` に直しました
 - 突き合わせ（`agents`・`codex`・`codex-sessions`・`launch`・`managed`・`tokens` の 87 場面、`--jobs 4`）：86 が一度で通り、`agents/codex-interrupt` が 3 回とも**落ちました**（`exp-blood-agents` が調べています）
+- 4,000 項目の会話を開き直す試験（codex-acp: an older page shows the turns before …）は、単独で 372 ms でした（直す前は 23.5 秒と聞いています。`--engine native`。ASan では測っていません）
 - 計算量の直しの後は、`--asan` と macOS 向けの型の検査を流していません
 
 ## 対応表
