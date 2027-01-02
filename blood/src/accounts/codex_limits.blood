@@ -11,12 +11,6 @@ namespace gasho.accounts
 /// The limit Codex's own use counts against. The app-server may tell others (`limitId`), which Gasho leaves out.
 const CODEX_LIMIT: str = "codex"
 
-priv fn times_1000(x: f64) -> Option<i64> {
-    let ms = x * 1000.0
-    if ms != ms || ms > 9.0e18 || ms < -9.0e18 { return .None }
-    .Some(ms.to_i64())
-}
-
 /// A window of a snapshot (RateLimitWindow): None without its share. Codex gives times in seconds.
 priv fn window_of(w: Option<gasho.json.Value>) -> Option<gasho.proto.CodexLimitWindow> {
     let w = match w { .Some(w) => w, .None => { return .None } }
@@ -25,11 +19,11 @@ priv fn window_of(w: Option<gasho.json.Value>) -> Option<gasho.proto.CodexLimitW
         .None => { return .None }
     }
     let minutes: Option<i64> = match w.get("windowDurationMins") {
-        .Some(v) => match v.as_i64() { .Some(m) if m > 0 => .Some(m), _ => .None }
+        .Some(v) => match gasho.proto.int_from_json(v) { .Some(m) if m > 0 => .Some(m), _ => .None }
         .None => .None
     }
     let resets_at: Option<i64> = match w.get("resetsAt") {
-        .Some(v) => match v.as_f64() { .Some(s) => times_1000(s), .None => .None }
+        .Some(v) => match v.as_f64() { .Some(s) => gasho.proto.int_from_f64(s * 1000.0), .None => .None }
         .None => .None
     }
     .Some(gasho.proto.CodexLimitWindow { minutes: minutes, percent: percent, resets_at: resets_at })

@@ -34,6 +34,8 @@ pub struct State {
     pub refresh_pending: bool
     pub states_pending: bool
     pub refresh_running: bool
+    /// The screens read that a running refresh waits for (`launch.screens_started` once it has started).
+    pub refresh_screens_target: Option<u64>
     /// What the next read of the states is for; None: none asked for.
     pub states_due: Option<Only>
     pub screens_due: Option<Only>
@@ -173,6 +175,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         refresh_pending: false,
         states_pending: false,
         refresh_running: false,
+        refresh_screens_target: .None,
         states_due: .None,
         screens_due: .None,
         moved: Map.new(),

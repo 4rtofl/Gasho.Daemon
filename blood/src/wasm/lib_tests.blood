@@ -91,3 +91,11 @@ test "a cause of several lines is told by its first" {
     assert w.said == "プラグインの中でエラーが起きたので、止まりました（the cause）。"
     assert w.logged == "around it: the cause\nmore of it"
 }
+
+// Rust: a_part_with_too_many_memories_does_not_start (wasm-shim/tests/host.c checks the shim; this, what it is given)
+test "a part is given eight memories at most" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let text = gasho.json.write(instance_config("/tmp", .None))
+        assert text.contains("\"memories\":8,")
+    }
+}

@@ -92,10 +92,19 @@ pub fn load(move o: Options) -> Book needs { std.sys.Fs, std.sys.Stdio, std.sys.
         match try gasho.json.parse(text) {
             .Ok(v) => match v {
                 .Obj(m) => {
+                    let wrong = false
                     for k in m.keys() {
                         if m.get_cloned_str(k) is .Some(x) {
-                            if x.as_str() is .Some(a) { let _ = conversations.put(k.clone(), a.clone()) }
+                            match x.as_str() {
+                                .Some(a) => { let _ = conversations.put(k.clone(), a.clone()) }
+                                .None => wrong = true
+                            }
                         }
+                    }
+                    // As serde reads a map of strings: none of it when one is not a string.
+                    if wrong {
+                        for k in conversations.keys() { let _ = conversations.remove(k.clone()) }
+                        gasho.util.log("cannot read $API_CONVERSATIONS invalid type: expected a string")
                     }
                 }
                 _ => gasho.util.log("cannot read $API_CONVERSATIONS invalid type: expected a map")
@@ -125,8 +134,11 @@ pub fn load(move o: Options) -> Book needs { std.sys.Fs, std.sys.Stdio, std.sys.
         if (try std.sys.Fs.list(b.root(agent))) is .Ok(entries) {
             for e in entries {
                 if is_account_id(e.name) && !has_id(listed, e.name) {
+                    // A link (another name of an account's folder that is no longer saved) goes too.
                     if e.kind == .Dir {
                         let _ = try std.sys.Fs.remove_tree(gasho.util.join(b.root(agent), e.name))
+                    } else if e.kind == .Symlink {
+                        let _ = try std.sys.Fs.remove(gasho.util.join(b.root(agent), e.name))
                     }
                 }
             }
@@ -308,8 +320,10 @@ pub fn Book.env(b: Book, agent: Agent, id: str) -> Vec<str> needs { std.sys.Fs, 
                         "".clone()
                     }
                 }
+                // Those with an empty value are left out (a value itself may end with "=").
                 for e in conn.env(key) {
-                    if !e.ends_with("=") { env.push(e.clone()) }
+                    let keep = match try e.find("=") { .Ok(at) => at + 1 < e.len(), .Err(_) => false }
+                    if keep { env.push(e.clone()) }
                 }
             }
         }

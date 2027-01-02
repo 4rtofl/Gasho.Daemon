@@ -385,7 +385,7 @@ priv fn run_connections(job: SenjuJob) needs { std.sys.Net, std.sys.Dns, std.sys
     }
 }
 
-priv fn send_senju(mut ws: gasho.ws.Socket, m: gasho.proto.SenjuToHub) -> bool needs { std.sys.Net, std.sys.Random, gasho.native.Native } {
+priv fn send_senju(mut ws: gasho.ws.Socket, m: gasho.proto.SenjuToHub) -> bool needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, gasho.native.Native } {
     try { ws.send_text(gasho.json.write(gasho.proto.SenjuToHub.write(m)))? } is .Ok(_)
 }
 

@@ -221,6 +221,8 @@ pub struct DriveTask {
     pub decision: gasho.proto.PermissionDecision
     /// The calls without a result, to tell which one a dialog is about.
     pub open_calls: Option<Vec<gasho.sessions.transcript.OpenCall>> = .None
+    /// The id the answers are queued under: the hub's request, or "control-<uuid>".
+    pub request_id: str = ""
     pub claude_dir: str = ""
     pub claude_bin: str = ""
     pub state_dir: str = ""
@@ -533,6 +535,7 @@ priv fn answer_question(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
         who: move who,
         message: move message,
         decision: given.decision,
+        request_id: given.request_id.clone(),
     })
 }
 
@@ -564,6 +567,7 @@ priv fn answer_expired(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
         who: move who,
         message: move message,
         decision: given.decision,
+        request_id: given.request_id.clone(),
     })
 }
 
@@ -631,6 +635,7 @@ priv fn answer_dialog(mut d: gasho.daemon.Daemon, move who: Answerer, move given
         message: move message,
         decision: given.decision,
         open_calls: move calls,
+        request_id: given.request_id.clone(),
     })
 }
 
@@ -651,18 +656,10 @@ priv fn answered_log(mut d: gasho.daemon.Daemon, name: str, with_message: bool) 
     d.hub.notes.push("$name: closed Claude's question$rest")
 }
 
-priv fn request_id_of(who: Answerer) -> str {
-    match who {
-        .Hub(r) => r.clone()
-        .Control { id: _, question: _ } => "control".clone()
-    }
-}
-
 /// The keys of a task were pressed, or not.
 pub fn driven(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move task: DriveTask, move outcome: Drove) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     let at = gasho.time.now_ms()
-    let request_id = request_id_of(task.who)
-    let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, claude_dir: _, claude_bin: _, state_dir: _ } = move task
+    let DriveTask { kind, session_id, permission_id, terminal: _, pid: _, name, who, message, decision, open_calls: _, request_id, claude_dir: _, claude_bin: _, state_dir: _ } = move task
     if outcome.log is .Some(line) { d.hub.notes.push(line.clone()) }
     if outcome.error is .Some(e) {
         let error = e.clone()

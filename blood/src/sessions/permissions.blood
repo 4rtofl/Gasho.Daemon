@@ -342,7 +342,7 @@ priv fn shows_text(lines: Vec<str>, text: str, tail: bool) -> bool needs { gasho
     if shown.is_empty() { return false }
     let start = if tail { "" } else { "^\\s*" }
     let pattern = "$start${std.text.join(shown, "\\s*")}\\s*$$"
-    gasho.re.is_match(pattern, text)
+    gasho.re.try_is_match(pattern, text)
 }
 
 priv fn file_name(path: str) -> str {

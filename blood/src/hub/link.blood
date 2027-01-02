@@ -13,6 +13,13 @@ const OPEN_WITHIN_MS: u64 = 30000
 const SILENT_FOR_MS: u64 = 90000
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001
 
+/// How long a connection may take to open, and may be silent.
+@derive(Copy)
+pub struct Limits {
+    pub open_within_ms: u64
+    pub silent_for_ms: u64
+}
+
 /// The main thread's end of the connection.
 pub linear struct Link {
     cmd: std.sync.Sink<str>
@@ -28,21 +35,27 @@ pub struct Port {
     cmd: std.sync.Channel<str>
     wake: std.os.Fd
     post: gasho.rt.Post<gasho.daemon.Event>
+    limits: Limits
 }
 
 /// Starts the connection to `url` (the WebSocket's), saying `hello` first. `server`: where to ask when the Gasho server
 /// moved, "" when the URL was named by GASHO_HUB_URL.
 pub fn connect(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str, hello: str, server: str) -> Link needs { std.sys.Unix, std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } fails { std.sys.IoError } {
+    connect_within(mut l, url, hello, server, Limits { open_within_ms: OPEN_WITHIN_MS, silent_for_ms: SILENT_FOR_MS })?
+}
+
+/// `connect` with other waits (the tests').
+pub fn connect_within(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str, hello: str, server: str, limits: Limits) -> Link needs { std.sys.Unix, std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } fails { std.sys.IoError } {
     let (rx, tx) = std.sys.Unix.pair_nonblocking()?
     let ch = std.sync.Channel.unbounded<str>()
     let sink = ch.sink()
-    let port = Port { url: url.clone(), hello: hello.clone(), server: server.clone(), cmd: ch, wake: rx, post: gasho.rt.post(l) }
+    let port = Port { url: url.clone(), hello: hello.clone(), server: server.clone(), cmd: ch, wake: rx, post: gasho.rt.post(l), limits: limits }
     let _ = gasho.rt.spawn(mut l, move port, run, lost_port)
     Link { cmd: sink, wake: tx }
 }
 
 priv fn lost_port(move p: Port) needs { std.sys.Net } {
-    let Port { url: _, hello: _, server: _, cmd, wake, post } = move p
+    let Port { url: _, hello: _, server: _, cmd, wake, post, limits: _ } = move p
     cmd.close_drain({ move t => let _ = t })
     std.sys.Net.close_quiet(move wake)
     gasho.rt.done(move post)
@@ -167,8 +180,10 @@ priv fn pause(cmd: std.sync.Channel<str>, wake: std.os.Fd, ms: u64) -> bool need
 
 /// What comes and goes on one connection until it ends.
 priv fn talk(mut ws: gasho.ws.Socket, p: Port, target: str, mut ready: bool, moved: str) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
-    let gone_at = gasho.net.after_ms(SILENT_FOR_MS)
+    let silent_for = p.limits.silent_for_ms
+    let gone_at = gasho.net.after_ms(silent_for)
     ws.watch(p.wake.borrow())?
+    ws.send_by(gone_at)
     ws.send_text(p.hello)?
     loop {
         loop {
@@ -198,11 +213,12 @@ priv fn talk(mut ws: gasho.ws.Socket, p: Port, target: str, mut ready: bool, mov
         }
         match ws.wait(gone_at)? {
             .Timeout => {
-                say("hub: nothing came from $target for ${SILENT_FOR_MS / 1000} seconds")
+                say("hub: nothing came from $target for ${silent_for / 1000} seconds")
                 return Ended { opened: true, was_ready: ready, code: 1006u16, reason: "", stop: false }
             }
             .Socket => {
-                gone_at = gasho.net.after_ms(SILENT_FOR_MS)
+                gone_at = gasho.net.after_ms(silent_for)
+                ws.send_by(gone_at)
                 if !ws.fill()? { return Ended { opened: true, was_ready: ready, code: 1006u16, reason: "", stop: false } }
             }
             .Wake => {
@@ -213,7 +229,15 @@ priv fn talk(mut ws: gasho.ws.Socket, p: Port, target: str, mut ready: bool, mov
                         .Ok(t) => {
                             if t == "" { return Ended { opened: true, was_ready: ready, code: 1000u16, reason: "", stop: true } }
                             if ready {
-                                ws.send_text(t)?
+                                // Nothing is read while it is sent, so the limit is on this too.
+                                match try ws.send_text(t) {
+                                    .Ok(_) => {}
+                                    .Err(e) => {
+                                        tell(p.post, .Sent(t.len()))
+                                        if std.sys.Clock.now() >= gone_at { say("hub: nothing came from $target for ${silent_for / 1000} seconds") }
+                                        fail e
+                                    }
+                                }
                                 tell(p.post, .Sent(t.len()))
                             }
                         }
@@ -238,7 +262,7 @@ priv fn run(move port: Port) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std
         let target = if trying == "" { url.clone() } else { trying_ws.clone() }
         let ended = Ended { opened: false, was_ready: false, code: 1006u16, reason: "", stop: false }
         let ready = false
-        match try gasho.ws.open(target, gasho.net.after_ms(OPEN_WITHIN_MS)) {
+        match try gasho.ws.open(target, gasho.net.after_ms(p.limits.open_within_ms)) {
             .Ok(socket) => {
                 let ws = move socket
                 ended.opened = true
@@ -302,7 +326,7 @@ priv fn run(move port: Port) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std
         if pause(p.cmd, p.wake, backoff) { break }
         backoff = if backoff * 2 > 30000 { 30000u64 } else { backoff * 2 }
     }
-    let Port { url: _, hello: _, server: _, cmd, wake, post } = move p
+    let Port { url: _, hello: _, server: _, cmd, wake, post, limits: _ } = move p
     cmd.close_drain({ move t => let _ = t })
     std.sys.Net.close_quiet(move wake)
     gasho.rt.done(move post)

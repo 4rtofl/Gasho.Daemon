@@ -342,7 +342,8 @@ pub fn codex_conversation(thread: gasho.json.Value) -> Option<gasho.proto.PastCo
     }
     let cwd = match thread.str_at("cwd") { .Some(c) => c, .None => { return .None } }
     let id = match thread.str_at("id") { .Some(c) => c, .None => { return .None } }
-    let updated = thread.i64_at("updatedAt") ?? 0
+    // Clamped so that a broken number does not overflow the product (which would stop the daemon).
+    let updated = std.num.clamp(thread.i64_at("updatedAt") ?? 0, -1000000000000000, 1000000000000000)
     .Some(gasho.proto.PastConversation { agent: .Some(gasho.proto.AgentKind.Codex), cwd: cwd, last_activity_at: updated * 1000, session_id: id, title: title })
 }
 

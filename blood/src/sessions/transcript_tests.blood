@@ -1310,3 +1310,20 @@ test "a transcript is found in any project folder and a link to it only without 
         assert find_transcript(dir.path(), "s1").is_none()
     }
 }
+
+// The Hub's page may ask with any numbers: none of them may overflow and stop the process.
+test "a page of any size and place does not trap" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-transcript-")?
+        defer dir.close() catch { _ => {} }
+        let file = dir.join("s.jsonl")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(line(0)))?
+        let followed = follow_transcript(file)
+        let Followed { tail, meta } = move followed
+        let least: i64 = -9223372036854775807i64 - 1
+        let page = tail.page(.None, least)?
+        assert page.total == 1
+        let page = tail.page(.Some(least), 9223372036854775807i64)?
+        assert page.entries.is_empty()
+    }
+}

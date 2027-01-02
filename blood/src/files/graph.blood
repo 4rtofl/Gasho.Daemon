@@ -26,7 +26,7 @@ priv fn count_after(track: str, word: str) -> Option<i64> {
     if end == start { return .None }
     // Number("…") of digits: big ones lose precision, as there.
     let n: Option<f64> = try std.num.parse_f64(track[start..end].clone())
-    match n { .Some(x) => .Some(x.to_i64()), .None => .None }
+    match n { .Some(x) => gasho.proto.int_from_f64(x), .None => .None }
 }
 
 /// `%(upstream:track,nobracket)`: "ahead 2, behind 1", "ahead 2", "gone" or "".
@@ -103,7 +103,8 @@ pub fn parse_log(out: str, tips: Map<str, Vec<gasho.proto.GitRef>>) -> Vec<gasho
         let subject = field(f, 4u64, "")
         // Number(at) * 1000: an empty field is 0.
         let secs: Option<f64> = if at.is_empty() { .Some(0.0) } else { try std.num.parse_f64(at) }
-        let ms: i64 = match secs { .Some(s) => (s * 1000.0).to_i64(), .None => 0i64 }
+        // A far-off date of a commit must not make the conversion trap.
+        let ms: i64 = match secs { .Some(s) => gasho.proto.int_from_f64(s * 1000.0) ?? 0, .None => 0i64 }
         let ps: Vec<str> = if parents.is_empty() { Vec.new() } else { parents.split(" ") }
         let refs: Vec<gasho.proto.GitRef> = match tips.get_cloned_str(hash) { .Some(r) => r, .None => Vec.new() }
         commits.push(gasho.proto.GitCommit { at: ms, author: author, hash: hash, parents: move ps, refs: move refs, subject: subject })

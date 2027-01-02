@@ -148,13 +148,16 @@ priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Pr
     fail Refused { message: "Codex がログインの URL を出しませんでした。" }
 }
 
+/// How many times `what` is in `text` (str::matches). Bytes: the CLI's output may hold any characters.
 priv fn count_of(text: str, what: str) -> u64 {
+    let hay = std.bytes.of_str(text)
+    let needle = std.bytes.of_str(what)
     let n: u64 = 0
     let at: u64 = 0
-    while at + what.len() <= text.len() {
-        if text[at..at + what.len()] == what {
+    while at + needle.len() <= hay.len() {
+        if hay[at..at + needle.len()] == needle {
             n += 1
-            at += what.len()
+            at += needle.len()
         } else {
             at += 1
         }

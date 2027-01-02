@@ -46,18 +46,26 @@ pub fn parse_bytes(src: [u8]) -> Value fails { Bad } {
     v
 }
 
-priv fn error(p: Parser, what: str) -> Bad {
+/// serde_json's positions: `position` after the bytes taken (`taken`), `peek_position` after the next one too (`error`).
+priv fn position(p: Parser, what: str, at: u64) -> Bad {
     let line: u64 = 1
     let start: u64 = 0
-    let stop = if p.at < p.src.len() { p.at } else { p.src.len() }
+    let stop = if at < p.src.len() { at } else { p.src.len() }
     for i in 0..stop {
         if p.src[i] == '\n' {
             line += 1
             start = i + 1
         }
     }
-    let column = if p.at < p.src.len() { p.at - start + 1 } else { p.src.len() - start }
-    Bad { message: "$what at line $line column $column" }
+    Bad { message: "$what at line $line column ${stop - start}" }
+}
+
+priv fn error(p: Parser, what: str) -> Bad {
+    position(p, what, p.at + 1)
+}
+
+priv fn taken(p: Parser, what: str) -> Bad {
+    position(p, what, p.at)
 }
 
 priv fn blanks(mut p: Parser) {
@@ -172,8 +180,11 @@ priv fn array(mut p: Parser, depth: u64) -> Value fails { Bad } {
 
 priv fn hex4(mut p: Parser) -> u32 fails { Bad } {
     let n: u32 = 0
-    for _ in 0..4 {
-        if p.at >= p.src.len() { fail error(p, "EOF while parsing a string") }
+    if p.src.len() - p.at < 4 {
+        p.at = p.src.len()
+        fail taken(p, "EOF while parsing a string")
+    }
+    for i in 0..4 {
         let c = p.src[p.at]
         let d = if c >= '0' && c <= '9' {
             c - '0'
@@ -182,7 +193,8 @@ priv fn hex4(mut p: Parser) -> u32 fails { Bad } {
         } else if c >= 'A' && c <= 'F' {
             c - 'A' + 10
         } else {
-            fail error(p, "invalid escape")
+            p.at += 4 - i
+            fail taken(p, "invalid escape")
         }
         n = n * 16 + d.to_u32()
         p.at += 1
@@ -227,14 +239,17 @@ priv fn string(mut p: Parser) -> str fails { Bad } {
         } else if e == 'u' {
             let u = hex4(mut p)?
             let scalar = if u >= 0xDC00u32 && u <= 0xDFFFu32 {
-                fail error(p, "lone leading surrogate in hex escape")
+                fail taken(p, "lone leading surrogate in hex escape")
             } else if u >= 0xD800u32 && u <= 0xDBFFu32 {
-                if p.at + 1 >= p.src.len() || p.src[p.at] != '\\' || p.src[p.at + 1] != 'u' {
-                    fail error(p, "unexpected end of hex escape")
+                let pair: Vec<u8> = ['\\', 'u']
+                for want in pair {
+                    if p.at >= p.src.len() { fail taken(p, "EOF while parsing a string") }
+                    let got = p.src[p.at]
+                    p.at += 1
+                    if got != want { fail taken(p, "unexpected end of hex escape") }
                 }
-                p.at += 2
                 let low = hex4(mut p)?
-                if low < 0xDC00u32 || low > 0xDFFFu32 { fail error(p, "lone leading surrogate in hex escape") }
+                if low < 0xDC00u32 || low > 0xDFFFu32 { fail taken(p, "lone leading surrogate in hex escape") }
                 0x10000u32 + (u - 0xD800u32) * 1024u32 + (low - 0xDC00u32)
             } else {
                 u
@@ -242,7 +257,7 @@ priv fn string(mut p: Parser) -> str fails { Bad } {
             let s = std.text.from_scalar(scalar)
             out.push_str(s)
         } else {
-            fail error(p, "invalid escape")
+            fail taken(p, "invalid escape")
         }
     }
     out.to_str() catch { _ => { fail error(p, "invalid unicode code point") } }
@@ -256,6 +271,7 @@ priv fn number(mut p: Parser) -> Value fails { Bad } {
     let start = p.at
     let negative = p.src[p.at] == '-'
     if negative { p.at += 1 }
+    if p.at >= p.src.len() { fail taken(p, "EOF while parsing a value") }
     if !digit(p) { fail error(p, "invalid number") }
     if p.src[p.at] == '0' {
         p.at += 1
@@ -267,6 +283,7 @@ priv fn number(mut p: Parser) -> Value fails { Bad } {
     if p.at < p.src.len() && p.src[p.at] == '.' {
         float = true
         p.at += 1
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing a value") }
         if !digit(p) { fail error(p, "invalid number") }
         while digit(p) { p.at += 1 }
     }
@@ -274,6 +291,7 @@ priv fn number(mut p: Parser) -> Value fails { Bad } {
         float = true
         p.at += 1
         if p.at < p.src.len() && (p.src[p.at] == '+' || p.src[p.at] == '-') { p.at += 1 }
+        if p.at >= p.src.len() { fail taken(p, "EOF while parsing a value") }
         if !digit(p) { fail error(p, "invalid number") }
         while digit(p) { p.at += 1 }
     }
@@ -289,8 +307,8 @@ priv fn number(mut p: Parser) -> Value fails { Bad } {
             }
         }
     }
-    let f = std.num.parse_f64(text) catch { _ => { fail error(p, "number out of range") } }
-    if !f.is_finite() { fail error(p, "number out of range") }
+    let f = std.num.parse_f64(text) catch { _ => { fail taken(p, "number out of range") } }
+    if !f.is_finite() { fail taken(p, "number out of range") }
     Value.Float(f)
 }
 

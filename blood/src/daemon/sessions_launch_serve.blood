@@ -57,8 +57,9 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
             if flush_flow(c, id) is .Error(e) { say("could not send the waiting input to $id $e") }
         }
         .Remove { id, to } => {
-            let result = remove_flow(c, id)
+            let (result, ended) = remove_session_flow(c, id)
             done(Ask.Reply { to: to, result: move result })
+            if ended is .Some(pid) { remove_claude_tmp(c, id, pid) }
         }
         .End { ids, to } => {
             let result = end_flow(c, ids)
@@ -169,6 +170,7 @@ pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
         if wanted is .Some(only) {
             if screens_to_read(d, only) {
                 d.sessions.launch.screens_running = true
+                d.sessions.launch.screens_started += 1u64
                 spawn_flow(mut d, mut l, Flow.Screens { all: only.all, ids: only.ids.clone() })
             }
         }
@@ -636,6 +638,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         }
         .ScreensDone => {
             d.sessions.launch.screens_running = false
+            refresh_screens_read(mut d, mut l)
             .Unit
         }
         .LatePicker { id, terminal, screen } => .Yes(late_picker_to_close(mut d, id, terminal, screen))

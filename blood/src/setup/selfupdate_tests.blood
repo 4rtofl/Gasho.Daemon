@@ -573,7 +573,6 @@ test "once not on trial the agent of the form before is rewritten to start the c
         assert text_of(file) == before
         // Confirmed: rewritten, the file before kept beside it. launchd reads it when it loads the agent again.
         assert r.confirm(gasho.time.now_ms())
-        r.settle_service()
         assert text_of(file) == after
         assert text_of(bak) == before
 

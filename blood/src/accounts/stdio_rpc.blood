@@ -116,6 +116,7 @@ priv fn Rpc.send(mut r: Rpc, move message: gasho.json.Value) -> Option<str> need
             .Err(e) => { if !would_block(e) { return .Some("${r.peer()}: ${gasho.fsx.rust_error(e.kind)}") } }
         }
     }
+    if sent < bytes.len() { return .Some("${r.peer()}: timed out") }
     .None
 }
 

@@ -161,7 +161,7 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
     }
     if !lower { return refused_say(gasho.ask_copy.BAD_EFFORT) }
     let cwd = match tracked_index(d, session_id) { .Some(t) => d.sessions.tracked[t].cwd.clone(), .None => "".clone() }
-    let asked = (options.timeout_ms + 500u64) / 1000u64
+    let asked = options.timeout_ms / 1000u64 + (options.timeout_ms % 1000u64 + 500u64) / 1000u64
     let seconds = if asked < gasho.ask_copy.MIN_SECONDS { gasho.ask_copy.MIN_SECONDS } else if asked > gasho.ask_copy.MAX_SECONDS { gasho.ask_copy.MAX_SECONDS } else { asked }
     gasho.fsx.make_dirs(d.sessions.run.copies.root, 448u32) catch { _ => {} }
     d.sessions.run.copies.note_root()

@@ -1557,7 +1557,8 @@ pub fn TranscriptTail.page(
 ) -> Page needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let total = t.starts.len().to_i64()
     let end = std.num.max(std.num.min(before ?? total, total), 0)
-    let start = std.num.max(end - limit, 0)
+    // A limit far below 0 (which only a broken message would give) must not overflow the subtraction.
+    let start = std.num.max(end - std.num.max(limit, -1000000000000), 0)
     if start >= end { return Page { entries: [], start: start, total: total } }
     let from = t.starts[start.to_u64()]
     let to = if end < total { t.starts[end.to_u64()] } else { t.offset - t.rest.len() }

@@ -203,7 +203,7 @@ pub fn haiku(claude: str, cwd: str, env: Vec<str>, prompt: str, reply: str, run_
     if asked.answer is .Some(line) { title = title_of(line) }
     let log: Option<str> = .None
     if title.is_none() {
-        let why = std.text.split(gasho.js.trim(asked.stderr), "\n")[0].clone()
+        let why = std.text.split(gasho.js.trim(asked.stderr), "\n").get_cloned(0) ?? "".clone()
         let code = match asked.code {
             .Some(c) => "Some($c)"
             .None => "None".clone()

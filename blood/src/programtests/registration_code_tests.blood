@@ -1,0 +1,253 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/tests/registration_code.rs: the registration code in GASHO_CODE or --code, with scripts/install.sh (filled in
+// as a release fills it in) and this build's gasho-daemon, in a home of its own. A small server stands in for the Gasho
+// server, and scripts first on PATH for what gasho-daemon starts: they write down what they were started with, so this
+// machine's launchd and systemd are not touched.
+
+namespace gasho.programtests
+
+/// What gasho-daemon starts, in `install` (its `doctor` too) and `register`.
+const STARTED: [str; 7] = ["systemctl", "launchctl", "loginctl", "node", "git", "gh", "claude"]
+
+/// A working server without gasho-daemon; the Gasho server for it is the fake beside it.
+priv struct Server {
+    dir: str
+    server: str
+    /// In place of the hook server of the gasho-daemon that the service would run: `install` waits for it to answer.
+    hooks: i32
+    hook_port: u16
+}
+
+priv fn code_machine(name: str, f: Fake) -> Server needs { std.sys.Fs, std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let dir = new_dir("code-$name")
+    for d in ["home", "tmp", "bin"] { std.sys.Fs.make_dir_all("$dir/$d") catch { _ => {} } }
+    let log = "$dir/started"
+    for n in STARTED {
+        // `launchctl print` finds no agent, so that the wait for the one before ends at once.
+        let text = "#!/bin/sh\nprintf '%s GASHO_CODE=%s %s\\n' $n \"$${GASHO_CODE-unset}\" \"$$*\" >>'$log'\n[ '$n' != launchctl ] || [ \"$$1\" != print ]\n"
+        gasho.testhost.write_program("$dir/bin/$n", text)
+    }
+    let port = free_port()
+    let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) {
+        .Ok(l) => std.os.into_raw(move l)
+        .Err(_) => -1i32
+    }
+    assert listener >= 0
+    Server { dir: dir, server: url_of(f), hooks: listener, hook_port: port }
+}
+
+priv fn Server.close(s: Server) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    gasho.c.C.fd_close(s.hooks)
+    remove_dir(s.dir)
+}
+
+priv fn Server.at(s: Server, path: str) -> str { "${s.dir}/$path" }
+
+/// The environment of this machine's home, with GASHO_CODE at `code`.
+priv fn Server.env(s: Server, code: Option<str>) -> Vec<str> {
+    let out: Vec<str> = [
+        "HOME=${s.at("home")}",
+        "PATH=${s.at("bin")}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "SHELL=/bin/sh",
+        "TMPDIR=${s.at("tmp")}",
+        "GASHO_HOOK_PORT=${s.hook_port}",
+    ]
+    if code is .Some(c) { out.push("GASHO_CODE=$c") }
+    out
+}
+
+/// A run's end: whether it went well, and what it printed (stdout then stderr).
+priv struct Done {
+    ok: bool
+    out: str
+    said: str
+}
+
+priv fn Server.command(s: Server, argv: Vec<str>, env: Vec<str>, input: str, mut fakes: Vec<Fake>) -> Done needs { std.sys.Net, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let p = spawn(argv, env, input, s.at("out"), s.at("err"), -1i32)
+    let code = wait(p, mut fakes)
+    let out = read(p.out)
+    Done { ok: code == 0, out: out.clone(), said: "$out${read(p.err)}" }
+}
+
+priv fn Server.daemon(s: Server, args: [str], code: Option<str>, mut fakes: Vec<Fake>) -> Done needs { std.sys.Net, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let argv: Vec<str> = [program()]
+    for a in args { argv.push(a.clone()) }
+    s.command(argv, s.env(code), "", mut fakes)
+}
+
+priv fn run_ok(cmd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match try gasho.proc.run(cmd, args, gasho.proc.Run { timeout_ms: 60000u64 }) {
+        .Ok(r) => r.stdout.clone()
+        .Err(_) => {
+            assert false
+            "".clone()
+        }
+    }
+}
+
+/// `curl … | sh -s -- args…`, with a release of this build's gasho-daemon to download. The gasho-daemon in its tarball
+/// writes its arguments to `args` and goes on as this build's, which has what a release has beside it.
+priv fn Server.install_sh(s: Server, args: [str], code: Option<str>, mut fakes: Vec<Fake>) -> Done needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let release = s.at("release")
+    std.sys.Fs.make_dir_all("$release/claude-plugin") catch { _ => {} }
+    std.sys.Fs.make_dir_all(s.at("packed")) catch { _ => {} }
+    gasho.testhost.write_program("$release/gasho-terminal-host", "#!/bin/sh\n")
+    let daemon = "$release/gasho-daemon"
+    let _ = run_ok("/bin/sh", ["-c".clone(), "ln \"$$0\" \"$$1\" || cp \"$$0\" \"$$1\"".clone(), program(), daemon.clone()])
+    gasho.testhost.write_program(s.at("packed/gasho-daemon"), "#!/bin/sh\nprintf '%s\\n' \"$$@\" >'${s.at("args")}'\nexec '$daemon' \"$$@\"\n")
+    let tarball = s.at("gasho-daemon.tar.gz")
+    let _ = run_ok("/bin/tar", ["-czf".clone(), tarball.clone(), "-C".clone(), s.at("packed"), "gasho-daemon".clone()])
+    let sum = run_ok("/usr/bin/sha256sum", [tarball.clone()])
+    let sha = sum[0..64].clone()
+    std.sys.Fs.make_dir_all(s.at("releases/1.0.0")) catch { _ => {} }
+    let script = read("../scripts/install.sh").replace("@VERSION@", "1.0.0")
+    for pair in [("darwin-arm64".clone(), "@SHA256_DARWIN_ARM64@".clone()), ("linux-x64".clone(), "@SHA256_LINUX_X64@".clone())] {
+        let _ = run_ok("/bin/cp", [tarball.clone(), s.at("releases/1.0.0/gasho-daemon-${pair.0}.tar.gz")])
+        script = script.replace(pair.1, sha)
+    }
+    write_file(s.at("install.sh"), script)
+    let argv: Vec<str> = ["/bin/sh".clone(), "-s".clone(), "--".clone()]
+    for a in args { argv.push(a.clone()) }
+    let env = s.env(code)
+    env.push("GASHO_DAEMON_RELEASES=file://${s.at("releases")}")
+    s.command(argv, env, script, mut fakes)
+}
+
+/// The service's file and `current`, as `gasho-daemon install` without a registration leaves them.
+priv fn Server.installed_without_registration(s: Server) needs { std.sys.Fs, gasho.c.C } {
+    let root = s.at("home/.local/share/gasho/daemon")
+    std.sys.Fs.make_dir_all("$root/versions/1.0.0") catch { _ => {} }
+    std.sys.Fs.symlink("versions/1.0.0", "$root/current") catch { _ => {} }
+    std.sys.Fs.make_dir_all(s.at("home/.config/systemd/user")) catch { _ => {} }
+    write_file(s.at("home/.config/systemd/user/gasho-daemon.service"), "")
+}
+
+/// The command went well: the Gasho server was asked once, with `code`, and the registration is kept.
+priv fn Server.registered_with(s: Server, done: Done, code: str, mut fakes: Vec<Fake>) needs { std.sys.Fs } {
+    assert done.ok
+    let asked: Vec<str> = Vec.new()
+    for a in fakes[0].asked {
+        if a.starts_with("POST /api/pair ") { asked.push(a.clone()) }
+    }
+    fakes[0].asked.clear()
+    assert asked.len() == 1
+    assert asked[0].contains("\"code\":\"$code\"")
+    assert asked[0].contains("\"kind\":\"machine\"")
+    let kept = read(s.at("home/.config/gasho/daemon.json"))
+    match try gasho.json.parse(kept) {
+        .Ok(v) => {
+            assert (v.str_at("machineId") ?? "".clone()) == "m-1"
+            assert (v.str_at("token") ?? "".clone()) == "token-1"
+        }
+        .Err(_) => assert false
+    }
+}
+
+/// gasho-daemon started the service manager, and nothing it started had `code`, in its environment or arguments.
+priv fn Server.nothing_started_had(s: Server, code: str) needs { std.sys.Fs } {
+    let started = read(s.at("started"))
+    let found = false
+    for line in started.split("\n") {
+        if line.starts_with("systemctl GASHO_CODE=unset --user restart ") { found = true }
+        if line != "" { assert line.contains(" GASHO_CODE=unset ") && !line.contains(code) }
+    }
+    assert found
+}
+
+// Rust: install_sh_registers_with_the_code_in_gasho_code_which_is_in_no_argument
+test "install.sh registers with the code in GASHO_CODE, which is in no argument" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let m = code_machine("install", fakes[0])
+        let out = m.install_sh(["--server".clone(), m.server.clone()], .Some("K7QX-2M9D".clone()), mut fakes)
+        m.registered_with(out, "K7QX-2M9D", mut fakes)
+        assert read(m.at("args")) == "install\n--server\n${m.server}\n"
+        m.nothing_started_had("K7QX-2M9D")
+        stop(mut fakes)
+        m.close()
+    }
+}
+
+// Rust: register_takes_the_code_in_gasho_code_and_starts_nothing_with_it
+test "register takes the code in GASHO_CODE and starts nothing with it" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let m = code_machine("register", fakes[0])
+        m.installed_without_registration()
+        let out = m.daemon(["register".clone(), "--server".clone(), m.server.clone()], .Some("K7QX-2M9D".clone()), mut fakes)
+        m.registered_with(out, "K7QX-2M9D", mut fakes)
+        m.nothing_started_had("K7QX-2M9D")
+        stop(mut fakes)
+        m.close()
+    }
+}
+
+// Rust: a_code_in_an_argument_registers_as_before_also_with_another_in_gasho_code
+test "a code in an argument registers as before, also with another in GASHO_CODE" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let m = code_machine("argument", fakes[0])
+        let args: Vec<str> = ["--server".clone(), m.server.clone(), "--code".clone(), "K7QX-2M9D".clone(), "--name".clone(), "box".clone()]
+        let out = m.install_sh(args, .None, mut fakes)
+        m.registered_with(out, "K7QX-2M9D", mut fakes)
+        assert read(m.at("args")) == "install\n${std.text.join(args, "\n")}\n"
+        m.close()
+
+        let m = code_machine("argument2", fakes[0])
+        m.installed_without_registration()
+        let register = ["register".clone(), "--server".clone(), m.server.clone(), "--code".clone(), "K7QX-2M9D".clone()]
+        let out = m.daemon(register, .None, mut fakes)
+        m.registered_with(out, "K7QX-2M9D", mut fakes)
+        // The argument is the one used, and the other is not handed on.
+        let out = m.daemon(register, .Some("AAAA-BBBB".clone()), mut fakes)
+        m.registered_with(out, "K7QX-2M9D", mut fakes)
+        m.nothing_started_had("AAAA-BBBB")
+        stop(mut fakes)
+        m.close()
+    }
+}
+
+// Rust: a_code_without_a_server_and_an_empty_one_register_nothing
+test "a code without a server and an empty one register nothing" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let m = code_machine("empty", fakes[0])
+        let server = m.server.clone()
+        let cases: Vec<(Vec<str>, Option<str>)> = [
+            (["install".clone()], .Some("K7QX-2M9D".clone())),
+            (["install".clone(), "--server".clone(), server.clone()], .Some("".clone())),
+            (["register".clone()], .Some("K7QX-2M9D".clone())),
+            (["register".clone(), "--server".clone(), server.clone()], .Some("".clone())),
+            (["register".clone(), "--server".clone(), server.clone()], .None),
+        ]
+        for c in cases {
+            let out = m.daemon(c.0, c.1, mut fakes)
+            assert !out.ok
+        }
+        assert fakes[0].asked.len() == 0
+        assert !exists(m.at("home/.config")) && !exists(m.at("home/.local"))
+        stop(mut fakes)
+        m.close()
+    }
+}
+
+// Rust: install_without_a_code_and_doctor_tell_to_register_with_gasho_hub
+test "install without a code, and doctor, tell to register with gasho-hub" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let m = code_machine("nocode", fakes[0])
+        let out = m.install_sh([], .None, mut fakes)
+        assert out.ok
+        assert out.out.contains("gasho-daemon register --server http://<Gasho server>:7742 --code <code>\n")
+
+        let installed = m.at("home/.local/bin/gasho-daemon")
+        let doctor = m.command([installed.clone(), "doctor".clone()], m.env(.None), "", mut fakes)
+        assert doctor.out.contains("gasho-daemon register --server http://<Gasho サーバー>:7742 --code <コード>\n")
+        stop(mut fakes)
+        m.close()
+    }
+}

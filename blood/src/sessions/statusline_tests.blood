@@ -43,6 +43,7 @@ test "reads the context window once the session replied" {
     assert of(before).is_some()
     assert context_of_text(before).is_none()
     let null = r#"{"session_id":"s","context_window":{"total_input_tokens":0,"context_window_size":200000,"used_percentage":0,"current_usage":null}}"#
+    assert of(null).is_some()
     assert context_of_text(null).is_none()
 }
 

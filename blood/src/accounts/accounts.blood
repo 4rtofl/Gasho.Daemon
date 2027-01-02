@@ -304,7 +304,9 @@ pub fn agy_state_of(stdout: str, code: Option<i64>) -> AccountState {
                 if email.is_none() && t.starts_with("Signed in as ") {
                     let rest = t["Signed in as ".len()..t.len()].clone()
                     let rest = gasho.js.trim(rest)
-                    let end = rest.find(" ") ?? rest.len()
+                    // The first word, as split_whitespace takes it.
+                    let end: u64 = 0
+                    while end < rest.len() && white_len(rest, end) == 0 { end += 1 }
                     let word = rest[0..end].clone()
                     let n = word.len()
                     while n > 0 && word.byte(n - 1) == '.' { n -= 1 }
@@ -500,7 +502,7 @@ pub fn json_object(file: str) -> Option<gasho.json.Value> needs { std.sys.Fs } f
     let text = try { std.sys.Fs.read_text(file)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind == .NotFound { return .None }
-            fail Refused { message: "cannot read $file" }
+            fail Refused { message: "cannot read $file ${gasho.fsx.rust_error(kind)}" }
         }
         std.Malformed { .. } => { fail Refused { message: "cannot read $file stream did not contain valid UTF-8" } }
     }
@@ -517,16 +519,16 @@ pub fn write_claude_json(own: str, all: gasho.json.Value) needs { std.sys.Fs, st
     let text = "${gasho.json.write(all)}\n"
     match try { gasho.fsx.write_new(tmp, std.bytes.of_str(text), 0o600u32)? } {
         .Ok(_) => {}
-        .Err(_) => {
+        .Err(e) => {
             let _ = try std.sys.Fs.remove(tmp)
-            fail Refused { message: "cannot write $own" }
+            fail Refused { message: "cannot write $own ${gasho.fsx.rust_error(e.kind)}" }
         }
     }
     match try { std.sys.Fs.rename(tmp, own)? } {
         .Ok(_) => {}
-        .Err(_) => {
+        .Err(e) => {
             let _ = try std.sys.Fs.remove(tmp)
-            fail Refused { message: "cannot write $own" }
+            fail Refused { message: "cannot write $own ${gasho.fsx.rust_error(e.kind)}" }
         }
     }
 }
