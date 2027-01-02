@@ -75,7 +75,31 @@ node bench/build.ts --runs 3                               # bench/build.json �
 - `dev.first` の最大メモリーは rust-s 7.6 GB・zig-safe 7.3 GB で、8 GB の上限に近い
 - 道具の側で直した誤り：fuzz の持ち時間が daemon の起動で尽きる、端末の fuzz がソケットのできる前につないで「hung」と数える、`diskFull` が固定のポートを使う
 
-### 見積もり
+## 1 晩に収める作り直し（2027-01-02）
 
-合計は約 48 時間で、24 時間を超えます。段ごとの内訳と減らす案は `bench/README.md` の「掛かる時間の見積もり」です（何も減らしていません）。
+利用者が「見込み時間が長すぎる」と言ったので、量と測り方を変えました。上の節の量（20 回、8 時間、5 回のビルドなど）と見積もり 48 時間は、古いものです。
+
+- 量：`run` は `load`・`idlecpu` が 3 回・ほかが 5 回、`afterSecs` 60、`idleSecs` 120。`build` は 3 回。突き合わせは 5 つ同時で 5 周。fuzz は 30 分。soak は 2 時間で 20 秒ごと
+- `build`：1 行の変更は順に重ねて測り、最後に戻す。release の 1 行は中心だけ。接着層は release を 1 周に 1 度、開発用を 1 度作り、ほかは写す。`wasm-shim` だけの項目は外した
+- 表：soak の傾きは最初の 20 分を除き、95 % の幅を付ける。測った量を「測った量」の節に出す。`run` と `build` のあとにも表を作り直す
+- 見積もり：約 11.5 時間（段ごとは `bench/README.md`）。目標の 10 時間を少し超える
+
+### 確かめたこと
+
+- `build.ts` の新しい流れ（接着層の写し、写しが作り直されないことの検査、変更の重ねがけと戻し、接着層の表）：作り物の命令の表で 2 回流して意図どおり
+- 古い小さい量の結果から、新しい表（傾きの幅、測った量、接着層）が出る
+- 本番用の results（`~/repos/Gasho.Daemon-worktrees/bench-results/`）に rust-s・rust-3（b67e8f3f）を作った
+
+### まだしていないこと
+
+- **zig-safe・zig-fast（1c70c11f）の `prepare`**：利用者の Minecraft のためにメモリーを空けるので、zig-safe の途中で止めた。親のセッションの「再開してよい」のあとに、heavy.sh を通して流す
+- **5 つ同時の突き合わせの確かめ**（Rust の 1 回目の不一致が 2 つ同時より増えないか）。増えるなら `--conf-parallel 3` に下げて見積もりを書き直す
+- 小さい量の通し（`run`・`faults`・`fuzz`・`soak`・`report`）と、本物のコンパイラでの `build`（cargo の接着層の写しが作り直されないこと）
+
+再開の手順：
+
+```sh
+H=$HOME/repos/Gasho.Daemon-worktrees/heavy.sh
+$H sh bench/all.sh --results $HOME/repos/Gasho.Daemon-worktrees/bench-results --only prepare --impls rust-s,rust-3,zig-safe,zig-fast --zig 1c70c11f --wait-max 0
+```
 
