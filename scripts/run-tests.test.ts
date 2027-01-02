@@ -64,3 +64,66 @@ test("a process that a test left behind, with the output open, does not hold the
 test("without a build's end in it, the time is the whole", () => {
   assert.equal(summary("x", { passed: 1, failed: 0, ignored: 0 }, 0, 61_400), "- x: 1 tests, 1 passed, 0 failed, 0 left out, in 61 s\n");
 });
+
+// ---- ci.yml and .config/nextest.toml ----
+
+const CI = fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8");
+
+/** The lines of a job of ci.yml that run tests of the workspace, without what run-tests.ts is given for itself. */
+const commands = (name: string) =>
+  job(CI, name)
+    .filter((l) => /\bcargo (test|nextest run) --workspace /.test(l))
+    .map((l) => {
+      const m = /^\s*(?:run: )?node scripts\/run-tests\.ts "[^"]+" (cargo .*)$/.exec(l);
+      assert.ok(m, `not through run-tests.ts: ${l}`);
+      return m[1];
+    });
+
+/** What a line of cargo test runs: with libtest, a test whose name has one of the filters, and none of the skipped. */
+function selection(command: string): { threads: number; runs: (test: string) => boolean } {
+  const m = /^cargo test --workspace --locked(?: (\S+))? -- (.*)$/.exec(command);
+  assert.ok(m, command);
+  const filters = m[1] ? [m[1]] : [];
+  const skipped: string[] = [];
+  let threads = 0;
+  const args = m[2].split(" ");
+  while (args.length > 0) {
+    const arg = args.shift()!;
+    if (arg === "--skip") skipped.push(args.shift()!);
+    else if (arg.startsWith("--test-threads=")) threads = Number(arg.slice("--test-threads=".length));
+    else {
+      assert.ok(!arg.startsWith("-"), `not an argument this reads: ${arg}`);
+      filters.push(arg);
+    }
+  }
+  return { threads, runs: (test) => (filters.length === 0 || filters.some((f) => test.includes(f))) && !skipped.some((s) => test.includes(s)) };
+}
+
+test("1. on Linux and macOS, every test runs once, and those that the load slows run few at once", () => {
+  assert.deepEqual(commands("check"), commands("darwin"));
+  const all = commands("check").map(selection);
+  const threads = (name: string) => {
+    const by = all.filter((s) => s.runs(name));
+    assert.equal(by.length, 1, `${name} runs ${by.length} times`);
+    return by[0].threads;
+  };
+  // Those that take the processor: plugins compiled, and a real Chromium.
+  for (const name of ["wasm_plugins::tests::traps_2::a_part_that_panics_is_told_of_in_one_line", "wasm_plugins::files::tests::a", "daemon::wasm_parts::tests::a", "browser::tests::a_chromium_listens_on_no_port"]) assert.ok(threads(name) <= 4, name);
+  // Those that wait.
+  for (const name of ["hooks::tests::a", "daemon::browser::tools::a", "launch::tests::trust::a", "a_second_gasho_daemon_ends", "limits::a", "src/lib.rs - wasm (line 1)"]) assert.equal(threads(name), 16, name);
+});
+
+test("1. on Windows, every test runs, four at once", () => {
+  assert.deepEqual(commands("windows"), ["cargo nextest run --workspace --locked --no-fail-fast"]);
+  assert.match(fs.readFileSync(path.join(ROOT, ".config/nextest.toml"), "utf8"), /^test-threads = 4$/m);
+});
+
+test("run-tests.ts has Node.js 24 before it, in each job that runs it", () => {
+  for (const name of ["check", "darwin", "windows"]) {
+    const all = steps(job(CI, name));
+    const node = all.findIndex((s) => value(s, "uses", 8)?.startsWith("actions/setup-node"));
+    const tests = all.findIndex((s) => /run-tests\.ts|matrix\.run/.test(value(s, "run", 8) ?? ""));
+    assert.ok(node >= 0 && tests > node, name);
+    assert.equal(value(all[node], "node-version", 10), "24");
+  }
+});
