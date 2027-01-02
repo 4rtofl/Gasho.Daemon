@@ -870,7 +870,7 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
     );
     assert!(answer["error"].as_str().unwrap().contains(SERVER_SAID), "{answer}");
     // Its log has why: the status, and neither the token it was given while it ran nor the words of the Gasho server's
-    // own, which are on stdout (4rtofl/Gasho.Daemon#637).
+    // own (4rtofl/Gasho.Daemon#637). Nor has its stdout, a file here.
     let kept = home.kept();
     let why = kept
         .iter()
@@ -878,15 +878,15 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
         .unwrap();
     assert_eq!(why.level, gasho_log::Level::Warn, "{why:?}");
     assert!(why.text.contains("（500）"), "{why:?}");
-    // And which Gasho server, on stdout too: the ":" after its port is the line's.
+    // And which Gasho server: the ":" after its port is the line's.
     let to = format!("direct: not handed over to {}: ", hub.url);
     assert!(why.text.starts_with(&to), "{why:?}");
-    assert!(d.log().contains(&to), "{}", d.log());
+    assert!(d.log().contains(&why.text), "{}", d.log());
     for l in &kept {
         assert!(!l.text.contains("(secret") && !l.text.contains("Contoso"), "{l:?}");
     }
     assert!(!why.text.contains("secret"), "{why:?}");
-    assert!(d.log().contains("as of the merger with Contoso"), "{}", d.log());
+    assert!(!d.log().contains("Contoso"), "{}", d.log());
 
     // The screen goes on, with what it had.
     screen.done(json!({ "type": "heading.add", "title": "あとで" }));

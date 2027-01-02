@@ -201,6 +201,38 @@ fn a_session_s_name_is_on_stdout_and_not_in_the_files_which_have_its_id() {
     }
 }
 
+// Why a value does not fit quotes it, which may be anything that is in the file.
+#[test]
+fn a_stdout_that_is_a_file_has_a_failure_in_the_words_of_the_files_of_the_log_also_with_them_turned_off() {
+    let home = Home::new("words");
+    let accounts = format!(r#"{{"claude":{{"default":"home","accounts":"{NAME}"}}}}"#);
+    std::fs::write(home.0.join("gasho/accounts.json"), &accounts).unwrap();
+    let what = "; only the accounts of home are used ";
+    let mut daemon = home.run(|_| {});
+    let kept = line(&home.logs(), what).text;
+    assert!(
+        kept.contains(&format!("{what}… (a value that does not fit, at line 1 column ")),
+        "{kept}"
+    );
+    daemon.stop();
+    let stdout = home.stdout();
+    assert!(stdout.contains(&kept), "{stdout}");
+    assert!(!stdout.contains(NAME), "{stdout}");
+
+    std::fs::write(home.0.join("gasho/accounts.json"), &accounts).unwrap();
+    let mut daemon = home.run(|c| {
+        c.env("GASHO_DAEMON_RUNLOG", "off");
+    });
+    // Also the lines that tell of no failure.
+    let stdout = until("the lines on stdout", || {
+        let stdout = home.stdout();
+        (stdout.contains(what) && stdout.contains("machine m1, Gasho server ")).then_some(stdout)
+    });
+    daemon.stop();
+    assert!(stdout.contains(&kept), "{stdout}");
+    assert!(!home.stdout().contains(NAME), "{}", home.stdout());
+}
+
 #[test]
 fn the_folder_can_be_given_or_turned_off_and_then_stdout_has_every_line() {
     let home = Home::new("folder");

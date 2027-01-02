@@ -93,7 +93,11 @@ pub fn hide(secret: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::process::{Command, Stdio};
+
     use super::*;
+    use crate::util::{aside, filed};
 
     #[test]
     fn the_folder_is_the_one_given_or_beside_a_registration_put_elsewhere_or_the_system_s() {
@@ -104,5 +108,52 @@ mod tests {
         assert_eq!(of("/given", "/t/daemon.json"), Some("/given".into()));
         assert_eq!(of("off", "/t/daemon.json"), None);
         assert_eq!(folder(None, None, None), None);
+    }
+
+    // What is kept is not what was said in a conversation, in launchd's gasho-daemon.log as in the files of the log.
+    #[test]
+    fn a_stdout_that_is_a_file_has_its_lines_as_the_files_of_the_log_keep_them_and_a_pipe_as_before() {
+        const HERE: &str = "GASHO_TEST_RUNLOG_STDOUT";
+        if std::env::var_os(HERE).is_some() {
+            open();
+            hide("told-secret");
+            log!("cannot read {}{} of told-secret", aside("Contoso"), filed(" (code 7)"));
+            crate::log_local!("plugin x: failed to reach Contoso");
+            return;
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!(
+            "{module}::a_stdout_that_is_a_file_has_its_lines_as_the_files_of_the_log_keep_them_and_a_pipe_as_before"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        for given in [logs.as_os_str(), "off".as_ref()] {
+            let run = |stdout: Stdio| {
+                let o = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(HERE, "1")
+                    .env(ENV, given)
+                    .stdout(stdout)
+                    .output()
+                    .unwrap();
+                assert!(o.status.success(), "{o:?}");
+                String::from_utf8(o.stdout).unwrap()
+            };
+            let file = dir.path().join("stdout");
+            run(File::create(&file).unwrap().into());
+            let said = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                said.contains("[gasho-daemon] cannot read … (code 7) of …\n"),
+                "{given:?}: {said}"
+            );
+            assert!(!said.contains("Contoso"), "{given:?}: {said}");
+
+            let said = run(Stdio::piped());
+            for line in ["cannot read Contoso of ", "plugin x: failed to reach Contoso"] {
+                let line = format!("[gasho-daemon] {line}");
+                assert!(said.contains(&line), "{given:?}: {said}");
+            }
+            assert!(!said.contains("(code 7)"), "{given:?}: {said}");
+        }
     }
 }
