@@ -126,6 +126,8 @@ priv fn xd_pump(mut x: XdFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys
         }
         gasho.daemon.orchestration.run_jobs(mut x.d, mut x.l)
     }
+    // The timer's own turn leaves the loop above it: what waits to be started is started here.
+    gasho.daemon.orchestration.run_jobs(mut x.d, mut x.l)
     gasho.daemon.codex.flush(mut x.d, mut x.l, x.c)
     gasho.daemon.antigravity.flush(mut x.d, mut x.l, x.a)
 }
@@ -766,12 +768,14 @@ priv fn xd_tool(mut x: XdFix, tool: str, args: str) -> gasho.json.Value needs { 
     lt_value(text)
 }
 
-/// The session claude-1, of Claude Code, with the orchestration tools.
-priv fn xd_giver(mut x: XdFix) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+/// The session claude-1, of Claude Code, with the orchestration tools. It goes on without asking: one that is kept to
+/// what it may do gives Codex nothing while codex-acp is set.
+priv fn xd_giver(mut x: XdFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let folder = x.f.folder.clone()
     lt_add(mut x.d, "claude-1", "t-1", lt_own_pid(), folder, "作業")
     x.d.sessions.managed.list[0].orchestration = true
     gasho.daemon.screen.bind_screen_key(mut x.d, "k", "claude-1")
+    let _ = on_hook(mut x.d, mut x.l, 79u64, lt_value("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"claude-1\",\"cwd\":\"$folder\",\"prompt\":\"直して\",\"permission_mode\":\"bypassPermissions\"}"))
 }
 
 test "codex-acp daemon: a task given to Codex runs over codex-acp and is collected" {
@@ -779,9 +783,9 @@ test "codex-acp daemon: a task given to Codex runs over codex-acp and is collect
         let x = xd_fix()?
         xd_giver(mut x)
         xd_until(mut x, { y => y.d.codex.info.is_some() })
-        let r = xd_tool(mut x, "orchestration_delegate", "{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"codex\"}]}")
-        assert lt_at(r, "subtasks.0.status") == "\"started\""
-        let id = lt_value(lt_at(r, "subtasks.0.session")).as_str() ?? "".clone()
+        let r = xd_tool(mut x, "orchestration_delegate", "{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"codex\",\"model\":\"gpt-5.1-mini\"}]}")
+        assert lt_at(r, "tasks.0.status") == "\"started\""
+        let id = lt_value(lt_at(r, "tasks.0.session")).as_str() ?? "".clone()
         assert xd_app_count(mut x, "thread/start") == 0
         xd_wait_count(mut x, "session/prompt", 1u64)
         assert lt_at(xd_param(x, "session/prompt", 0), "prompt.0.text").contains("調べる")
@@ -797,6 +801,7 @@ test "codex-acp daemon: the work of Claude Code is handed on to Codex over codex
         let x = xd_fix()?
         xd_giver(mut x)
         xd_until(mut x, { y => y.d.codex.info.is_some() })
+        lt_message(mut x.d, mut x.l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"設計\",\"candidates\":[{\"agent\":\"codex\",\"model\":\"gpt-5.1-mini\"}]}]}}")
         let folder = x.f.folder.clone()
         let info = gasho.daemon.sessions.new_session("claude-1", folder)
         info.model = .Some("Opus 5.5".clone())
@@ -813,7 +818,11 @@ test "codex-acp daemon: the work of Claude Code is handed on to Codex over codex
             .Err(_) => assert false
         }
         gasho.daemon.orchestration.commander_ended(mut x.d, "claude-1", false)
-        xd_until(mut x, { y => y.d.orchestration.handoffs.asked_now("claude-1", gasho.time.now_ms()).is_some() })
+        for _ in 0..2000u64 {
+            if x.d.orchestration.handoffs.asked_now("claude-1", gasho.time.now_ms()).is_some() { break }
+            xd_pump(mut x, 5u64)
+        }
+        assert x.d.orchestration.handoffs.asked_now("claude-1", gasho.time.now_ms()).is_some()
         let h = lt_value(lt_at(xd_session(mut x, "claude-1"), "handoff"))
         assert lt_at(h, "candidates.0.agent") == "\"codex\""
         let id = h.str_at("id") ?? "".clone()
