@@ -282,7 +282,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 司令塔（オーケストレーションの道具のあるセッション）の利用枠が足りないときは、確認してから、作業を新しい司令塔に引き継ぎます（#512。`daemon/src/daemon/orchestration/handoff.rs` と `daemon/src/orchestration/handoff.rs`）。確認なしでは切り替えません。
 
-- 確認：ターンが上限で止まるか、ターンの終わりに枠の使用率が閾値（`orchestration.settings` の `limits.commander`。既定 95%）以上だと、`SessionInfo` の `handoff` に、枠と、引き継ぎ先の候補が入る。候補は、利用者が決めた既定の司令塔、役割「設計」「実装」の候補の順で、上限に近いもの、Qwen Code（道具を渡せない）、前の司令塔より広く動けるものは入らない
+- 確認：ターンが上限で止まるか、ターンの終わりに枠の使用率が閾値（`orchestration.settings` の `limits.commander`。既定 95%）以上だと、`SessionInfo` の `handoff` に、枠と、引き継ぎ先の候補が入る。候補は、既定の司令塔（利用者が決めていなければ、組込の既定のもの）、役割「設計」「実装」の候補の順で、上限に近いもの、Qwen Code（道具を渡せない）、前の司令塔より広く動けるものは入らない
 - 「切り替えない」（`to` の無い `session.handoff`）：確認を消し、同じ枠がリセットされるまで、同じ理由では聞かない。残りわずかで断ったあと上限に達したら、もう一度聞く。リセットの時刻が分からないときは 1 時間
 - 引き継ぐ（`to` のある `session.handoff`）：同じフォルダーで、選んだモデルのセッションを、オーケストレーションの道具つきで起動し、はじめの文で、当初の目的・工程（`set_steps` の最後の一覧）・サブタスクの一覧（状態とブランチ）・直近のやりとりを伝える。上限に達したエージェントには要約を書かせられないので、文は、会話の記録と gasho-daemon の記録から作る
 - 文は、前の司令塔を止め、止まってから送る（止まらなければ、引き継がずに理由を返す）。送り始めたときから、新しい司令塔の `orchestration_collect` に、前の司令塔のサブタスクが出る。文を送れてから、サブタスクの `launchedBy` を新しい司令塔に書き換える（セッションの記録に保存するので、再起動のあとも同じ）。済まなければ、理由を返し、サブタスクの親も確認もそのまま残る
@@ -297,7 +297,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 | Codex | ターンの `error.codexErrorInfo` が `usageLimitExceeded`・`apiKeySpendLimitExceeded`・`projectSpendLimitExceeded`・`organizationSpendLimitExceeded`（app-server の型）。codex-acp では、`session/prompt` のエラーのコード `-32003`（同じ 4 つ） | `rateLimitExceeded`・`serverOverloaded` |
 | Antigravity | ターンの最後の行が「⚠」で始まり「quota reached」を含む（agy 1.6.4 の実際の返答。エラーにはならない）。リセットは「Resets in 4h20m47s」から読む | 「Resource has been exhausted (e.g. check quota).」（枠が残っていても出る） |
 
-利用者が変えた特徴・役割・候補・Effort は、Gasho サーバーが `orchestration.settings` で送ります（4rtofl/Gasho.Epic#1736。形は Gasho.Hub の `docs/orchestration.md`）。gasho-daemon は、それを `orchestration/profiles.rs` の表に重ね（`Guide`）、次の呼び出しから使います。`welcome` のたびに忘れ、送られてこなければ表のままで動きます。特徴はモデルごと、役割は書いた項目ごとに置き換えます。組込の役割の推奨の段階は、候補だけを変えても残ります。表に無い名前の役割は足し、`candidates` が無ければ、使える候補の無い役割として扱います。型に無い項目と、知らない Effort は読み飛ばします。読めない設定は、無いものとして扱います。表の中身は、`capabilities` の `orchestrationDefaults` で言います。
+利用者が変えた特徴・役割・候補・Effort は、Gasho サーバーが `orchestration.settings` で送ります（4rtofl/Gasho.Epic#1736。形は Gasho.Hub の `docs/orchestration.md`）。gasho-daemon は、それを `orchestration/profiles.rs` の表に重ね（`Guide`）、次の呼び出しから使います。`welcome` のたびに忘れ、送られてこなければ表のままで動きます。特徴はモデルごと、役割は書いた項目ごとに置き換えます。組込の役割の推奨の段階は、候補だけを変えても残ります。組込の候補に付けた Effort は、利用者が役割の Effort（`recommended` のほか）か候補を決めるまで使います。司令塔は、利用者が決めていなければ、組込の既定のものです（4rtofl/Gasho.Epic#2269）。表に無い名前の役割は足し、`candidates` が無ければ、使える候補の無い役割として扱います。型に無い項目と、知らない Effort は読み飛ばします。読めない設定は、無いものとして扱います。表の中身は、`capabilities` の `orchestrationDefaults` で言います。
 
 呼び出しは、画面の道具と同じく control socket（`orchestration.call`）を通り、セッションを鍵で見分けます。エージェントの承認なしで呼べるので、権限は引数に無く、gasho-daemon が司令塔から決めます。起動するフォルダーも、司令塔が確認なしに触れる範囲でだけ選べます。子には、オーケストレーションの道具も画面の道具も渡しません。
 

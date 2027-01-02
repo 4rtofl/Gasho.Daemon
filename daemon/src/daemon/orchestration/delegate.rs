@@ -317,7 +317,7 @@ async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, Str
 pub(super) struct Pick {
     pub(super) offer: Offer,
     pub(super) effort: Option<String>,
-    /// The level the person fixed for the role or its candidate, which `effort` is the nearest to.
+    /// The level fixed for the role or its candidate, which `effort` is the nearest to.
     pub(super) fixed: Option<OrchestrationEffort>,
     /// The candidates of its role passed over for their usage limits, the best first.
     pub(super) rerouted: Vec<OrchestrationRerouted>,

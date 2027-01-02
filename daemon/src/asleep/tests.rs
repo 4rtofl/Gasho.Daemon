@@ -461,7 +461,22 @@ async fn setup() -> Setup {
     m.launched_at = Int(now_ms() - 5 * HOUR);
     s.d.managed().add(m);
     s.d.refresh_wait().await;
+    settings(&s, json!({ "roles": roles() }));
     s
+}
+
+/// The candidates of the roles whose work goes on in another model here, whichever Gasho has for them.
+fn roles() -> Value {
+    let role = |name: &str, models: [&str; 2]| {
+        let candidates = models.map(|m| json!({ "agent": "claude", "model": m }));
+        json!({ "name": name, "candidates": candidates })
+    };
+    json!([role("設計", ["fable", "opus"]), role("実装", ["opus", "sonnet"])])
+}
+
+fn settings(s: &Setup, settings: Value) {
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    s.d.on_hub_message(serde_json::from_value(m).unwrap());
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
@@ -1778,8 +1793,7 @@ fn an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one() {
             if !account.is_null() {
                 commander["account"] = account.clone();
             }
-            let m = json!({ "type": "orchestration.settings", "settings": { "commander": commander } });
-            s.d.on_hub_message(serde_json::from_value(m).unwrap());
+            settings(&s, json!({ "commander": commander, "roles": roles() }));
             let h = asked_at_opus(&s).await;
             let offered: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
             assert_eq!(offered, models, "{account}");
