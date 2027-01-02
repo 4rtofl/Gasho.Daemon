@@ -17,6 +17,7 @@ pub(crate) use acts::{alone, at, forget, step, tempdir};
 mod acts {
     use std::cell::RefCell;
     use std::path::Path;
+    use std::rc::{Rc, Weak};
     use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     type Act = Box<dyn FnOnce()>;
@@ -53,10 +54,16 @@ mod acts {
         CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
     }
 
+    type NoChild = RwLockReadGuard<'static, ()>;
+
+    thread_local! {
+        static NO_CHILD: RefCell<Weak<NoChild>> = const { RefCell::new(Weak::new()) };
+    }
+
     /// A folder for a test that makes no child, and while it is there no other test does.
     pub(crate) struct Dir {
         dir: tempfile::TempDir,
-        _no_child: RwLockReadGuard<'static, ()>,
+        _no_child: Rc<NoChild>,
     }
 
     impl Dir {
@@ -66,7 +73,15 @@ mod acts {
     }
 
     pub(crate) fn tempdir() -> Dir {
-        let no_child = CHILDREN.read().unwrap_or_else(PoisonError::into_inner);
+        // Not a lock for each folder: once another thread waits to be alone, a second one would wait for it, and it for the
+        // first.
+        let no_child = NO_CHILD.with_borrow_mut(|held| {
+            held.upgrade().unwrap_or_else(|| {
+                let taken = Rc::new(CHILDREN.read().unwrap_or_else(PoisonError::into_inner));
+                *held = Rc::downgrade(&taken);
+                taken
+            })
+        });
         Dir {
             dir: tempfile::tempdir().unwrap(),
             _no_child: no_child,
