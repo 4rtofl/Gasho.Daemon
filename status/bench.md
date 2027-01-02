@@ -42,3 +42,40 @@ node bench/build.ts --runs 3                               # bench/build.json �
 - `terminal.MBps` は揺れが大きいです（確認では 14〜43 MiB/s）
 - 測る側の event loop の最大が 1.00 なのは、作り物のデータを作る同期の処理を含むためです
 - `diskFull` は Docker の image `golang:1.27` を使います（`BENCH_DOCKER_IMAGE` で変える）。無ければ飛ばします
+
+## 本番を 1 つのコマンドで流す道具（2027-01-02、bench-prep）
+
+本番の計測は、まだしていません。下で出た値は、比較にも結論にも使わないでください。
+
+### できたこと
+
+- `sh bench/prepare.sh`：rust-s・rust-3・zig-safe・zig-fast・blood を、専用の worktree と空のキャッシュで、x86-64-v3 にそろえて作る。コミット・コンパイラの版・フラグ・大きさ・sha256・debug 情報の有無を JSON に残す
+- `node bench/build.ts`：ビルド時間（初回・3 か所の 1 行変更・検査だけ・最大メモリー・CPU 時間。接着層は別）
+- `sh bench/all.sh`：段ごとに流し、終わった手順は飛ばして続きから流せる。速さを見ない段（突き合わせ・障害の注入・fuzz・長く動かす）は並列で、同時に動いていた数を表に出す
+- `node bench/report.ts`：4 項目と大きさの Markdown の表
+
+### 確かめたこと
+
+- `prepare`：5 つとも 1 回ずつ作れた（Rust は b67e8f3f、Zig は 0782cabf、Blood は 3d2203eb）。CPU の指定はコンパイラの引数と IR で、zig-safe と zig-fast の違いはビルドの引数と sha256 で確かめた
+- `all.sh`：小さい量で全段が最後まで通った。動かない版の Zig fast は、端末と起動の項目が失敗として記録され、先へ進んだ
+- `build`：release の初回と中心の 1 行変更は 5 つとも通った。開発用は rust-s・zig-safe・blood で通った。検査だけは rust-s・zig-safe・blood で通った（末端・中心・型の定義の 3 か所）
+- 突き合わせの全 331 場面：rust-s を 1 つだけで流すと 13.8 分、1 回目の合格が 330（`plugin-host/calls` は流し直して合格）。rust-s と rust-3 を 2 つ同時に流すと 13.8 分と 13.9 分、1 回目の合格はどちらも 331。同時にしても不一致は増えなかったので、既定は 2 のまま
+
+### 確かめていないこと
+
+- 本番の量の `all.sh`（特に `run` の 5 回、`fuzz` の 1 時間、`soak` の 8 時間、8 GB の上限に当たるかどうか）
+- 末端と型の定義の 1 行変更の release・開発用の再ビルド（編集したコードがコンパイルできることは検査だけで確かめた）
+- zig-fast の開発用と検査（zig-safe と同じなので、測らない作り）
+- `conformance` の同時の数を 3 以上にしたとき
+
+### 言語の間でそろえられないもの・気を付けること
+
+- Rust の標準ライブラリーは配布されたもの（x86-64 v1）を使う
+- Rust 版の接着層の crate は opt-level="s"（cranelift は 2）と panic=unwind で、rust-s・rust-3 の設定と違う
+- `dev.first` の最大メモリーは rust-s 7.6 GB・zig-safe 7.3 GB で、8 GB の上限に近い
+- 道具の側で直した誤り：fuzz の持ち時間が daemon の起動で尽きる、端末の fuzz がソケットのできる前につないで「hung」と数える、`diskFull` が固定のポートを使う
+
+### 見積もり
+
+合計は約 48 時間で、24 時間を超えます。段ごとの内訳と減らす案は `bench/README.md` の「掛かる時間の見積もり」です（何も減らしていません）。
+
