@@ -70,7 +70,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - コマンドの返答を、`sessions` の通知と同じ道に通して順をそろえた（Codex・Antigravity・Qwen。ページ、停止、ターンの通知も）
 - Antigravity・Qwen のターンを、最後に始まった 1 つだけでなく手本と同じに伝える
-- codex-acp のアカウント用プロセスは、入力を閉じて 3 秒待ってから kill する。codex-acp が応じないときは、呼び出し側が最大 3 秒待つ（手本は待たずに戻る）
+- codex-acp のアカウント用プロセスは、入力を閉じて 3 秒待ってから kill する。呼び出し側は待たない（下の「追加の直し」）
 - 中継の Hello の型違いと不正な UTF-8、保存ファイルの任意の欄の型違いを、手本と同じに読み失敗にする
 - `antigravity`・`codex` の `Inner.index_of`・`find` を表引きにした（見え方は変わらないので、専用の試験は無い）
 - Antigravity のアカウントの一覧を、agy が見つかった時点で伝える（状態を読み終えるまで伝えていなかった）
@@ -89,3 +89,21 @@ SPDX-License-Identifier: MPL-2.0
 ### 残り
 
 - `codex-sessions/445` の揺れ（`thread/name/set` と `thread/status/changed` の順。`blood-final.md`）は、原因を調べていない
+
+## 追加の直し（codex-acp の停止と、1 回ずつ落ちた 2 件）
+
+### codex-acp の停止
+
+- `Rpc.close` は入力を閉じ、子を手放して（`IoChild.detach`）すぐ戻る。待って kill するのは native の層のスレッド（`native/src/reap.rs`）。Blood のスレッドは join が要るので使っていない。プロセスの終わり（`main` と daemon の `exit` の前）では、手本の `kill_on_drop` と同じくすぐ kill して join する
+- 試験（`accounts/codex_acp_tests.blood`）：閉じてもすぐ戻り 3 秒後に消える、応じるものは自分で終わる、終わりの `gn_end_drain` で残らない（別のスレッドで閉じた後でも戻る）。直す前の `close` では、3 件のうち前の 2 件が**落ちた**。3 件目は新しい仕組みの試験なので、直す前も通った
+- 取り込む前の状態で、`codex acp`・`codex-acp` の 76 件が通った
+
+### 1 回ずつ落ちた 2 件（CPU を 8 本の空回しで埋めて 10 回ずつ）
+
+- `a session that cannot be opened with the orchestration tools goes on without them`：直す前は 10 回中 2 回**落ちた**（`switch_tests.blood:278`）。**試験だけの競争**。待っていた `resume_error` は 1 回目の失敗で立つので、3 回目の起動が終わる前に `wake` を呼ぶことがあり、その失敗を受け取る。`ensure` と `wake` の組み立ては手本と同じで、手本でも起動の最中の `wake` は同じ失敗を受け取る。手本の試験は 1 本のスレッドで動くので起きないと読んだ（実行では確かめていない）。起動が終わる条件を待つように足し、10 回とも通った。製品のコードは変えていない
+- `a subtask goes on in the mode its giver noted last …`：10 回とも通り、**再現しなかった**。hook のモードを覚える・捨てる所、transcript と hook の狭い方を取る順は、手本と同じと読んだ。原因は分からない
+
+### 確かめ（取り込みの後）
+
+- `gasho.accounts.`・`gasho.antigravity.`・`codex-acp` の名前の試験：通常・`--asan` とも 236 件すべて通った
+- release のビルドは通った。突き合わせは、この直しの後には流していない
