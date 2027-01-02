@@ -113,13 +113,15 @@ pub(crate) struct Listing {
     pub segments: Vec<Segment>,
     /// What segments are being compressed to, or were when a sweep ended on the way, with the sizes.
     pub tmp: Vec<(PathBuf, u64)>,
+    /// Those of which this user may not know more than the name.
+    pub unseen: Vec<Key>,
     /// Whether nothing else is in it.
     pub alone: bool,
 }
 
 pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     let mut all = std::collections::BTreeMap::new();
-    let mut tmp = Vec::new();
+    let (mut tmp, mut unseen) = (Vec::new(), Vec::new());
     let mut alone = true;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -130,8 +132,13 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
         };
         step("listing");
         // One that is gone by now, or is a folder or a link, is not the log's.
-        let Some(meta) = entry.metadata().ok().filter(|m| m.is_file()) else {
-            continue;
+        let meta = match entry.metadata() {
+            Ok(meta) if meta.is_file() => meta,
+            Err(e) if e.kind() != io::ErrorKind::NotFound && kind.is_some() => {
+                unseen.push(key);
+                continue;
+            }
+            _ => continue,
         };
         let Some(kind) = kind else {
             tmp.push((entry.path(), meta.len()));
@@ -157,18 +164,29 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     Ok(Listing {
         segments: all.into_values().collect(),
         tmp,
+        unseen,
         alone,
     })
 }
 
 /// The segments for who waits for no gate. One may be compressed just while the folder is read, and then be seen by neither
-/// of its names: it is read twice, as that happens to a segment once.
+/// of its names: it is read twice, as that happens to a segment once. Those of `unseen` are among them, so that who opens
+/// one learns why it cannot be read.
 pub(crate) fn list_for_reader(dir: &Path) -> io::Result<Vec<Segment>> {
-    let mut all = list(dir)?.segments;
-    for s in list(dir)?.segments {
-        match all.binary_search_by_key(&s.key, |s| s.key) {
-            Ok(i) => all[i] = s,
-            Err(i) => all.insert(i, s),
+    let mut all: Vec<Segment> = Vec::new();
+    for _ in 0..2 {
+        let found = list(dir)?;
+        let unseen = found.unseen.into_iter().map(|key| Segment {
+            key,
+            plain: None,
+            gz: None,
+            written_ms: i64::MAX,
+        });
+        for s in unseen.chain(found.segments) {
+            match all.binary_search_by_key(&s.key, |s| s.key) {
+                Ok(i) => all[i] = s,
+                Err(i) => all.insert(i, s),
+            }
         }
     }
     Ok(all)
@@ -180,6 +198,18 @@ pub(crate) type State = (u64, Option<SystemTime>);
 pub(crate) fn state(file: &File) -> io::Result<State> {
     let m = file.metadata()?;
     Ok((m.len(), m.modified().ok()))
+}
+
+/// Makes a file of the log, which only the person's user may open, whoever may open the folder: to read it, and to write at
+/// its end. `AlreadyExists`, when there is one.
+#[cfg(not(windows))]
+pub(crate) fn create(path: &Path) -> io::Result<File> {
+    open(File::options().read(true).append(true).create_new(true), path)
+}
+
+#[cfg(windows)]
+pub(crate) fn create(path: &Path) -> io::Result<File> {
+    gasho_os::fs::create_private_file(path)
 }
 
 /// Opens a file of the log, as all of them are opened; one that it makes only the person's user may read. On Unix, it
@@ -207,12 +237,13 @@ pub(crate) fn open_to_read(path: &Path) -> io::Result<File> {
     open(File::options().read(true), path)
 }
 
-/// Opens one of the folder's gates, to be locked until it is closed.
+/// Opens one of the folder's gates, to be locked until it is closed, and makes it first as `create` does.
 pub(crate) fn open_gate(dir: &Path, name: &str) -> io::Result<File> {
-    open(
-        File::options().write(true).create(true).truncate(false),
-        &dir.join(name),
-    )
+    let path = dir.join(name);
+    match create(&path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open(File::options().write(true), &path),
+        made => made,
+    }
 }
 
 #[cfg(test)]

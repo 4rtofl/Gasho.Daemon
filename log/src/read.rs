@@ -151,6 +151,27 @@ pub(crate) struct Made<T> {
     pub lines: Vec<T>,
     pub next: Option<Cursor>,
     pub skipped: u32,
+    /// The segments of which not all could be read, and why.
+    pub unread: Vec<(Key, String)>,
+    /// Whether anything of any segment could be.
+    pub read: bool,
+}
+
+impl<T> Made<T> {
+    fn miss(&mut self, key: Key, why: String) {
+        self.skipped += 1;
+        self.unread.push((key, why));
+    }
+}
+
+impl From<Made<Line>> for Page {
+    fn from(made: Made<Line>) -> Page {
+        Page {
+            lines: made.lines,
+            next: made.next,
+            skipped: made.skipped,
+        }
+    }
 }
 
 pub struct Reader {
@@ -166,8 +187,8 @@ struct Unpacked {
     /// The file's.
     state: State,
     lines: Vec<u8>,
-    /// Whether these are all, or it is broken or too large.
-    whole: bool,
+    /// Why these are not all.
+    broken: Option<String>,
 }
 
 /// What a page looks for.
@@ -210,8 +231,7 @@ impl Reader {
     /// Reads a page. A folder that is not there has no lines. It reads files, and may unpack one: a while, for a thread
     /// that waits for nothing. The lines are as the files have them, for who may read those too; for others, `Pages`.
     pub fn page(&mut self, q: &Query) -> io::Result<Page> {
-        let Made { lines, next, skipped } = self.read(q, |_| {}, |_, _, line| line)?;
-        Ok(Page { lines, next, skipped })
+        Ok(self.read(q, |_| {}, |_, _, line| line)?.into())
     }
 
     /// A page for who is not to know what `redactor` hides, though the files have it: a line is found, and counted, by what
@@ -221,8 +241,7 @@ impl Reader {
             line.from = redactor.redact(&line.from).into_owned();
             line.text = redactor.redact(&line.text).into_owned();
         };
-        let Made { lines, next, skipped } = self.read(q, hide, |_, _, line| line)?;
-        Ok(Page { lines, next, skipped })
+        Ok(self.read(q, hide, |_, _, line| line)?.into())
     }
 
     /// A page of what `make` makes of each line: of it as the file has it, its time, and what it says once `hide` is done
@@ -255,28 +274,37 @@ impl Reader {
             lines: Vec::new(),
             next: None,
             skipped: 0,
+            unread: Vec::new(),
+            read: false,
         };
         let (mut scanned, mut given) = (0, 0);
         for (i, key) in keys.iter().enumerate() {
             let before = q.before.filter(|b| b.key == *key).map(|b| b.offset);
             let (mut held, mut at) = match self.open(*key, before) {
-                Ok((held, at, whole)) => {
-                    page.skipped += u32::from(!whole);
+                Ok((held, at, broken)) => {
+                    page.read |= at == 0 && broken.is_none();
+                    if let Some(why) = broken {
+                        page.miss(*key, why);
+                    }
                     (held, at)
                 }
                 // Removed since: what is older goes on.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    page.skipped += 1;
+                Err(e) => {
+                    page.miss(*key, e.to_string());
                     continue;
                 }
             };
             let next = |at: u64| (at > 0 || i + 1 < keys.len()).then_some(Cursor { key: *key, offset: at });
             while at > 0 {
-                let Ok((start, found)) = held.before(at) else {
-                    page.skipped += 1;
-                    break;
+                let (start, found) = match held.before(at) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        page.miss(*key, e.to_string());
+                        break;
+                    }
                 };
+                page.read = true;
                 match found {
                     Found::Line(bytes) => match wanted.of(bytes, &hide) {
                         Ok(Some((time, line))) => {
@@ -306,8 +334,8 @@ impl Reader {
         Ok(page)
     }
 
-    /// The lines of a segment as they were written, where to go on in them from, and whether they are all.
-    fn open(&mut self, key: Key, before: Option<u64>) -> io::Result<(Back<'_>, u64, bool)> {
+    /// The lines of a segment as they were written, where to go on in them from, and why they are not all.
+    fn open(&mut self, key: Key, before: Option<u64>) -> io::Result<(Back<'_>, u64, Option<String>)> {
         let upto = |len: u64| before.map_or(len, |b| b.min(len));
         match open_to_read(&key.path(&self.dir, Kind::Plain)) {
             Ok(file) => {
@@ -320,7 +348,7 @@ impl Reader {
                         start: at,
                         held: Cow::Owned(Vec::new()),
                     };
-                    return Ok((held, at, true));
+                    return Ok((held, at, None));
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -339,7 +367,7 @@ impl Reader {
             start: 0,
             held: Cow::Borrowed(&of.lines),
         };
-        Ok((held, upto(of.lines.len() as u64), of.whole))
+        Ok((held, upto(of.lines.len() as u64), of.broken.clone()))
     }
 }
 
@@ -349,13 +377,17 @@ fn unpack(file: File, key: Key, state: State, most: u64) -> Unpacked {
     let read = GzDecoder::new(BufReader::new(file))
         .take(most.saturating_add(1))
         .read_to_end(&mut lines);
-    let whole = read.is_ok() && lines.len() as u64 <= most;
+    let too_large = || format!("it is larger than {most} bytes");
+    let broken = match read {
+        Err(e) => Some(e.to_string()),
+        Ok(_) => (lines.len() as u64 > most).then(too_large),
+    };
     lines.truncate(usize::try_from(most).unwrap_or(usize::MAX));
     Unpacked {
         key,
         state,
         lines,
-        whole,
+        broken,
     }
 }
 

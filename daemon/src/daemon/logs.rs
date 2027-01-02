@@ -115,19 +115,19 @@ fn answer(request_id: String, page: io::Result<Page>) -> DaemonToHub {
 }
 
 impl Daemon {
-    /// Answers log.get; gives back what is another message.
-    pub(super) fn on_log_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
+    /// Answers log.get over `connection`, which it came over, and no other; gives back what is another message.
+    pub(super) fn on_log_message(self: &Arc<Self>, connection: u64, m: HubToDaemon) -> Option<HubToDaemon> {
         let HubToDaemon::LogGet { request_id, .. } = &m else {
             return Some(m);
         };
         let id = request_id.clone();
-        if let Err(reason) = self.read_log(&id, m) {
-            self.hub.send(refused(id, reason));
+        if let Err(reason) = self.read_log(connection, &id, m) {
+            self.hub.answer_over(connection, refused(id, reason));
         }
         None
     }
 
-    fn read_log(self: &Arc<Self>, id: &str, ask: HubToDaemon) -> Result<(), LogRefusal> {
+    fn read_log(self: &Arc<Self>, connection: u64, id: &str, ask: HubToDaemon) -> Result<(), LogRefusal> {
         let q = query_of(ask).ok_or(LogRefusal::Invalid)?;
         let pages = self.logs.pages().ok_or(LogRefusal::Off)?;
         let (read, page) = oneshot::channel();
@@ -141,7 +141,7 @@ impl Daemon {
         // Sent from this thread, as all else.
         spawn(self, move |d| async move {
             if let Ok(page) = page.await {
-                d.hub.send(answer(id, page));
+                d.hub.answer_over(connection, answer(id, page));
             }
         });
         Ok(())

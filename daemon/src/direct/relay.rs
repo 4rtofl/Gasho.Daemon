@@ -293,7 +293,10 @@ impl Relay {
     fn tell(&self, m: Value) -> bool {
         match serde_json::from_value::<HubToDaemon>(m) {
             Ok(HubToDaemon::Unrecognized) | Err(_) => false,
-            Ok(m) => self.events.send(HubEvent::Message(Box::new(m))).is_ok(),
+            Ok(m) => {
+                let m = HubEvent::Message(Box::new(m), self.hub.connection());
+                self.events.send(m).is_ok()
+            }
         }
     }
 

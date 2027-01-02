@@ -36,7 +36,7 @@ impl Drop for Place {
 }
 
 /// The pages of the log in a folder, one at a time, and with what is known to be secret by now hidden in them: neither what
-/// is found nor how much a page holds tells it.
+/// is found nor how much a page holds tells it. A page during which another secret is told is read again.
 pub struct Pages {
     dir: PathBuf,
     redactor: Redactor,
@@ -58,8 +58,9 @@ impl Pages {
     }
 
     /// Has a page read, and `then` called with it in the thread that reads, which goes on once that returns. A panic at
-    /// either is of this page alone, where it does not end the program: one while it is read is an Err. False, and `then` is
-    /// dropped, when 8 wait already, or there can be no thread.
+    /// either is of this page alone, and one while it is read is an Err; but only where a panic does not end the program, as
+    /// it does in those that are built with panic = "abort". False, and `then` is dropped, when 8 wait already, or there can
+    /// be no thread.
     pub fn ask(&self, q: Query, then: impl FnOnce(io::Result<Page>) + Send + 'static) -> bool {
         let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
         // It grows here alone, under the lock.
@@ -98,7 +99,7 @@ fn read(dir: &Path, redactor: &Redactor, from: &Receiver<Ask>) {
             next => next.ok(),
         };
         let Some(Ask { q, then, place }) = next else { return };
-        let page = catch_unwind(AssertUnwindSafe(|| reader.page_without(&q, redactor)));
+        let page = catch_unwind(AssertUnwindSafe(|| read_page(&mut reader, &q, redactor)));
         let page = page.unwrap_or_else(|_| {
             // What it was at may be half done.
             reader = Reader::new(dir);
@@ -108,6 +109,20 @@ fn read(dir: &Path, redactor: &Redactor, from: &Receiver<Ask>) {
         let _ = catch_unwind(AssertUnwindSafe(|| then(page)));
         drop(place);
     }
+}
+
+/// A page in which all is hidden that is known to be secret once it is read. It is read from the newest line to the oldest:
+/// when a secret is told meanwhile, the lines before have it still, and it is read once more. When another is told then, it
+/// is an Err, as it may go on so.
+fn read_page(reader: &mut Reader, q: &Query, redactor: &Redactor) -> io::Result<Page> {
+    for _ in 0..2 {
+        let known = redactor.generation();
+        let page = reader.page_without(q, redactor)?;
+        if redactor.generation() == known {
+            return Ok(page);
+        }
+    }
+    Err(io::Error::other("a secret was told each time that it was read"))
 }
 
 #[cfg(test)]

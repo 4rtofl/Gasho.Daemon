@@ -6,8 +6,10 @@ use std::fs;
 
 use gasho_log::{Level, Limits, Log, Options, Sweep};
 
+#[cfg(unix)]
+use crate::common::output;
 use crate::common::{
-    At, DAY, NOW, again, child, ended, lines, names, options, output, quiet, start, tempdir, text, texts, until,
+    At, DAY, NOW, again, child, ended, lines, names, options, quiet, start, tempdir, text, texts, until,
 };
 
 #[test]
@@ -396,8 +398,10 @@ mod on_windows {
         said(Command::new("icacls.exe").arg(path).arg("/save").arg(&file));
         let words: Vec<u16> = fs::read(&file)
             .unwrap()
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
             .collect();
         let text = String::from_utf16(&words).unwrap();
         let list = text.lines().find(|l| l.starts_with("D:"));
@@ -525,7 +529,8 @@ mod on_windows {
             let clock = At::new(NOW);
             let log = Log::open(options(&dir, &clock));
             log.write(Level::Info, "x", "one");
-            assert!(lets_everybody_in(&real.join("20270102-000.jsonl")));
+            assert!(lets_everybody_in(&real));
+            assert_alone(&real.join("20270102-000.jsonl"));
             clock.add(DAY);
             log.write(Level::Info, "x", "two");
             assert_eq!(texts(&real, "20270103-000.jsonl"), ["two"]);

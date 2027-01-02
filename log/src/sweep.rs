@@ -21,7 +21,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 
 use crate::lock::{Locked, TryLock, is_at, wait};
-use crate::segment::{Key, Kind, NEW, SWEEP, Segment, State, list, open, open_gate, state};
+use crate::segment::{Key, Kind, NEW, SWEEP, Segment, State, create, list, open, open_gate, state};
 use crate::step::step;
 use crate::time::{day_of, days_of, ms_of};
 use crate::write::Limits;
@@ -146,7 +146,7 @@ impl Sweeping<'_> {
     fn compress(&self, file: &File, key: Key) -> io::Result<bool> {
         let [plain, gz] = [Kind::Plain, Kind::Gz].map(|k| key.path(self.dir, k));
         let tmp = key.new_tmp(self.dir);
-        let out = open(File::options().write(true).create_new(true), &tmp)?;
+        let out = create(&tmp)?;
         step("packing");
         let done = pack(file, out).and_then(|packed| {
             step("packed");

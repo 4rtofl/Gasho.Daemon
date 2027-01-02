@@ -21,6 +21,8 @@
 //! where a person has a terminal (Linux, macOS, Windows), `logs_command`.
 #![deny(unsafe_code)]
 
+#[cfg(not(target_family = "wasm"))]
+mod folder;
 mod line;
 #[cfg(not(target_family = "wasm"))]
 mod lock;

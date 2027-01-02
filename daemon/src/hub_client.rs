@@ -4,7 +4,7 @@
 
 // Keeps a WebSocket connection to the Gasho server, reconnecting with backoff (hub-client.ts).
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,7 +68,8 @@ const SILENT_FOR: Duration = Duration::from_secs(90);
 pub enum HubEvent {
     /// `welcome` came: what is sent from now on goes out.
     Ready,
-    Message(Box<HubToDaemon>),
+    /// With the number of the connection it came over (Hub::connection).
+    Message(Box<HubToDaemon>, u64),
     /// The Gasho server rejected the registration: no reconnecting.
     Rejected(String),
 }
@@ -83,6 +84,8 @@ pub struct Hub {
     ready: Arc<AtomicBool>,
     /// When the Gasho server last welcomed gasho-daemon.
     since: Arc<Mutex<Option<Instant>>>,
+    /// How often it did.
+    connection: Arc<AtomicU64>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
     /// What conversations gained before the first connection; None once it has been sent. Apart from the hook events,
@@ -113,11 +116,26 @@ impl Hub {
             .then(|| self.since.lock().unwrap().map_or(Duration::MAX, |at| at.elapsed()))
     }
 
+    /// The number of the connection, or of the last one while there is none: each has its own.
+    pub fn connection(&self) -> u64 {
+        self.connection.load(Ordering::SeqCst)
+    }
+
+    /// Sends the answer to what came over `connection`, if that is still the one: over another, the Gasho server would take
+    /// it for the answer to something else, or to no one.
+    pub fn answer_over(&self, connection: u64, m: DaemonToHub) {
+        if self.connection() == connection {
+            self.send(m);
+        }
+    }
+
     #[cfg(test)]
     pub fn set_connected_for_tests(&self, since: Option<Duration>) {
         *self.since.lock().unwrap() = since.map(|d| Instant::now() - d);
         if since.is_none() {
             *self.gained.lock().unwrap() = Some(VecDeque::new());
+        } else {
+            self.connection.fetch_add(1, Ordering::SeqCst);
         }
         self.ready.store(since.is_some(), Ordering::SeqCst);
     }
@@ -192,11 +210,12 @@ impl Hub {
     }
 }
 
-/// What the direct way (direct.rs) does in place of a connection to the Gasho server.
+/// What a connection to the Gasho server does, and the direct way (direct.rs) in place of one.
 impl Hub {
-    /// What is sent from now on goes out, as once the Gasho server welcomed gasho-daemon.
+    /// What is sent from now on goes out: the Gasho server welcomed gasho-daemon.
     pub fn opened(&self) {
         *self.since.lock().unwrap() = Some(Instant::now());
+        self.connection.fetch_add(1, Ordering::SeqCst);
         self.ready.store(true, Ordering::SeqCst);
     }
 
@@ -347,6 +366,7 @@ pub fn new() -> (Hub, Connector) {
     let hub = Hub {
         ready: Arc::new(AtomicBool::new(false)),
         since: Arc::default(),
+        connection: Arc::default(),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
         gained: Arc::new(Mutex::new(Some(VecDeque::new()))),
@@ -483,8 +503,7 @@ pub fn connect(
                                                 // Anything still in the channel belongs to the connection before.
                                                 while out_rx.try_recv().is_ok() {}
                                                 h.pending.store(0, Ordering::SeqCst);
-                                                *h.since.lock().unwrap() = Some(Instant::now());
-                                                h.ready.store(true, Ordering::SeqCst);
+                                                h.opened();
                                                 backoff = Duration::from_secs(1);
                                                 told = None;
                                                 failures.connected();
@@ -497,7 +516,7 @@ pub fn connect(
                                                 }
                                                 let _ = events.send(HubEvent::Ready);
                                             } else {
-                                                let _ = events.send(HubEvent::Message(Box::new(msg)));
+                                                let _ = events.send(HubEvent::Message(Box::new(msg), h.connection()));
                                             }
                                         }
                                         Some(Ok(Message::Close(frame))) => {
@@ -890,6 +909,30 @@ mod tests {
         let sent = sent_once_connected(vec![gained(&half), gained(&half)], gained("last"));
         assert_eq!(sent.len(), 4);
         assert!(sent[1].contains("last") && sent[2].contains("the end"));
+    }
+
+    // An answer that takes a while goes by it (4rtofl/Gasho.Daemon#638).
+    #[tokio::test]
+    async fn each_message_has_the_number_of_the_connection_it_came_over() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (hub, mut rx, _) = start(&format!("http://{}", l.local_addr().unwrap()));
+        let mut numbers = Vec::new();
+        for _ in 0..2 {
+            let (s, _) = l.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+            for m in [r#"{"type":"welcome"}"#, r#"{"type":"monitor.set","on":true}"#] {
+                ws.send(Message::text(m)).await.unwrap();
+            }
+            assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+            let HubEvent::Message(_, number) = next_event(&mut rx).await else {
+                panic!("no message");
+            };
+            assert_eq!(number, hub.connection());
+            numbers.push(number);
+            drop(ws);
+        }
+        assert_ne!(numbers[0], numbers[1]);
     }
 
     // 4rtofl/Gasho.Daemon#423, 1: while a message is being sent, too

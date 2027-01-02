@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
+use crate::folder::Folder;
 use crate::line::{Level, Line};
 use crate::lock::{Locked, TryLock, is_at, try_lock, wait};
 use crate::redact::Redactor;
-use crate::segment::{Key, Kind, NEW, Segment, list, open, open_gate};
+use crate::segment::{Key, Kind, NEW, Segment, create, list, open, open_gate};
 use crate::step::step;
 use crate::sweep::{SweepReport, sweep};
 use crate::time::{Clock, SystemClock, day_of, iso};
@@ -130,6 +131,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Writer {
+    folder: Folder,
     /// While no other can be opened, the one that is done.
     open: Option<Open>,
     /// When the next segment could not be opened, if none was since.
@@ -407,7 +409,7 @@ impl Inner {
             return Ok(false);
         }
         step("switching");
-        let opened = self.open_segment(now);
+        let opened = self.open_segment(w, now);
         step("opened");
         match opened {
             Ok(open) => {
@@ -446,9 +448,14 @@ impl Inner {
     }
 
     /// Goes on with the newest segment that no process writes, if it is of today and not full; else makes the next.
-    fn open_segment(&self, now: i64) -> io::Result<Open> {
+    fn open_segment(&self, w: &mut Writer, now: i64) -> io::Result<Open> {
         let dir = &self.options.dir;
-        make_dir(dir)?;
+        let Writer { folder, open, .. } = w;
+        // No other is put in its place before the end, if it was not known.
+        let _held = folder.ready(dir, || {
+            open.as_ref()
+                .is_some_and(|open| is_at(&open.file, &open.path).unwrap_or(false))
+        })?;
         // Locked until the segment is, at the end: no other process is given its number, and none is compressed meanwhile.
         let gate = open_gate(dir, NEW)?;
         wait(&gate, self.os.try_lock)?;
@@ -470,7 +477,7 @@ impl Inner {
         };
         for _ in 0..NUMBERS {
             let path = key.path(dir, Kind::Plain);
-            match open(File::options().read(true).append(true).create_new(true), &path) {
+            match create(&path) {
                 Ok(file) => {
                     step("made");
                     let mine = match (self.os.try_lock)(&file)? {
@@ -602,22 +609,6 @@ impl Open {
         }
         Ok(())
     }
-}
-
-/// Makes the folder, and those above it that are not there, for the person's user alone. One that is there stays as it is.
-#[cfg(windows)]
-fn make_dir(dir: &Path) -> io::Result<()> {
-    // What is made in it is as private as it is.
-    gasho_os::fs::create_private_dir_all(dir)
-}
-
-#[cfg(not(windows))]
-fn make_dir(dir: &Path) -> io::Result<()> {
-    let mut make = fs::DirBuilder::new();
-    make.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    make.create(dir)
 }
 
 /// Keeps others than the person's user out of the folder, which holds nothing but the log.

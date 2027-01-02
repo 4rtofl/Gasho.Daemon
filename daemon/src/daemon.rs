@@ -764,7 +764,7 @@ impl Daemon {
         let code = loop {
             match events.recv().await {
                 Some(HubEvent::Ready) => d.on_ready(),
-                Some(HubEvent::Message(m)) => d.on_hub_message(*m),
+                Some(HubEvent::Message(m, connection)) => d.on_message_over(connection, *m),
                 Some(HubEvent::Rejected(reason)) => {
                     log!(
                         "the Gasho server rejected this machine ({reason}). Its registration was revoked or is unknown;"
@@ -1968,6 +1968,11 @@ impl Daemon {
     }
 
     pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
+        self.on_message_over(self.hub.connection(), m);
+    }
+
+    /// A message that came over `connection` (Hub::connection), which may be another by now.
+    fn on_message_over(self: &Arc<Self>, connection: u64, m: HubToDaemon) {
         use HubToDaemon as H;
         // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
         // session runs.
@@ -1976,7 +1981,9 @@ impl Daemon {
         // Whether someone looks at the hardware monitor (monitor.rs).
         let Some(m) = self.on_monitor_message(m) else { return };
         // A page of the log (logs.rs).
-        let Some(m) = self.on_log_message(m) else { return };
+        let Some(m) = self.on_log_message(connection, m) else {
+            return;
+        };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };

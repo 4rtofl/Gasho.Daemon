@@ -410,3 +410,19 @@ async fn a_page_is_not_sent_over_another_connection_than_the_one_it_was_asked_fo
     assert_eq!(page["requestId"], id);
     assert_eq!(texts(&page), ["one"]);
 }
+
+#[tokio::test]
+async fn what_came_over_the_connection_before_is_not_answered_over_this_one() {
+    let mut t = Trial::new();
+    t.write(Level::Info, "one");
+    let before = t.d.hub.connection();
+    t.d.hub.set_connected_for_tests(None);
+    t.d.hub.set_connected_for_tests(Some(Duration::ZERO));
+    // One that is read, and one that is refused.
+    for rest in [json!({}), json!({ "cursor": "x" })] {
+        let mut ask = json!({ "type": "log.get", "requestId": "before", "limit": 1 });
+        ask.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+        t.d.on_message_over(before, serde_json::from_value(ask).unwrap());
+    }
+    assert_eq!(texts(&t.ask(json!({})).await), ["one"]);
+}

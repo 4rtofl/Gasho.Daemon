@@ -119,7 +119,7 @@ impl Between {
     fn sets(&mut self) -> Vec<bool> {
         let mut sets = Vec::new();
         while let Ok(e) = self.told.try_recv() {
-            if let HubEvent::Message(m) = e
+            if let HubEvent::Message(m, _) = e
                 && let gasho_protocol::HubToDaemon::MonitorSet { on } = *m
             {
                 sets.push(on);
@@ -306,7 +306,7 @@ fn pages(to: &mut mpsc::UnboundedReceiver<Out>) -> Vec<Value> {
 fn told(r: &mut Between) -> Vec<Value> {
     let mut all = Vec::new();
     while let Ok(e) = r.told.try_recv() {
-        if let HubEvent::Message(m) = e {
+        if let HubEvent::Message(m, _) = e {
             all.push(serde_json::to_value(&*m).unwrap());
         }
     }

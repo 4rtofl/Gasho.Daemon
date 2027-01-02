@@ -247,6 +247,56 @@ fn a_private_folder_and_what_is_made_in_it_are_this_users_alone() {
     assert_eq!(std::fs::read_to_string(&open).unwrap(), "x");
 }
 
+/// A folder that everybody may read, and what is made in it too.
+#[cfg(windows)]
+fn public() -> tempfile::TempDir {
+    let all = std::env::var_os("ProgramData").unwrap();
+    tempfile::Builder::new().prefix("gasho-").tempdir_in(all).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_made_private_at_once_is_so_in_any_folder_and_with_a_path_of_any_length() {
+    let dir = public();
+    let deep = (0..10).fold(dir.path().to_path_buf(), |d, _| {
+        d.join("a name of some thirty characters")
+    });
+    fs::create_private_dir_all(&deep).unwrap();
+    for folder in [dir.path(), &deep] {
+        let path = folder.join("f");
+        let mut file = fs::create_private_file(&path).unwrap();
+        file.write_all(b"one").unwrap();
+        // It is written at the end, wherever it was read.
+        std::io::Seek::rewind(&mut file).unwrap();
+        file.write_all(b" two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one two");
+        assert!(fs::is_own_alone(&file).unwrap());
+        let again = fs::create_private_file(&path).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_is_held_only_when_it_is_this_users_alone_and_stays_in_its_place_then() {
+    let dir = public();
+    let [open, mine, link, moved] = ["open", "mine", "link", "moved"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&open).unwrap();
+    assert!(!fs::is_private(&open).unwrap());
+    fs::create_private_dir(&mine).unwrap();
+    fs::link_dir(&mine, &link).unwrap();
+    for refused in [&open, &link] {
+        let e = fs::hold_private_dir(refused).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    }
+    let held = fs::hold_private_dir(&mine).unwrap();
+    assert_eq!(fs::id_of(&held).unwrap(), fs::id_of_dir(&link).unwrap());
+    assert!(std::fs::rename(&mine, &moved).is_err() && std::fs::remove_dir(&mine).is_err());
+    std::fs::write(mine.join("f"), "x").unwrap();
+    drop(held);
+    std::fs::rename(&mine, &moved).unwrap();
+}
+
 #[test]
 fn a_link_to_a_folder_leads_there_is_moved_and_goes_alone() {
     let dir = tempfile::tempdir().unwrap();

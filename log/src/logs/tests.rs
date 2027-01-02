@@ -129,7 +129,8 @@ fn a_local_time_is_found_on_both_sides_of_a_change_of_the_clocks() {
     let west = |t: i64| if t < change { -5 * HOUR } else { -4 * HOUR };
     for zone in [&east as &dyn Fn(i64) -> i64, &west] {
         for t in [-30, -3, -1, 1, 3, 30].map(|half| change + half * HOUR / 2) {
-            assert_eq!(utc_of(t + zone(t), zone), t, "{}", (t - change) as f64 / HOUR as f64);
+            let hours = (t - change) as f64 / HOUR as f64;
+            assert_eq!(times_of(t + zone(t), zone), [t], "{hours}");
         }
     }
 }
