@@ -2,6 +2,13 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# Whether a pull request's tests check what they say (4rtofl/Gasho.Epic#2309): in its summary, Red–Green (the tests that
+# came first failed before the code and pass after it) and the mutation tests (a comparison the pull request changed,
+# made another one, is found by a test). CONTRIBUTING.md says how to read them. It reports: no check of it is required,
+# and what it finds fails no job.
+#
+# It builds and runs the pull request's code: the token can only read, is not left in the checkout, and there is no
+# secret. What comes from the pull request reaches the scripts by git, the event's file and env:, never by a shell line.
 name: ATDD
 
 on:
@@ -29,3 +36,72 @@ jobs:
         with:
           node-version: 24
       - run: node --test scripts/atdd/*.test.ts
+
+  # Both jobs: the pull request's head itself, not its merge with main, with its history. The step plan ends the job when
+  # there is nothing to run (documents, no test), before the cache is fetched; the scripts end by themselves after 25
+  # minutes, for the summary to be written. The cache is the one that ci.yml's test (linux-x64) saves on main
+  # (rust-cache's key: its key and its job's name); nothing is saved here.
+  red-green:
+    name: Red–Green
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        run: node scripts/atdd/red-green.ts plan
+      - if: steps.plan.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-check
+          save-if: false
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      # From a copy: it checks out the commit before the code, which may not have these scripts.
+      - if: steps.plan.outputs.run == 'true'
+        name: the tests before the code and after it
+        run: |
+          cp -R scripts/atdd "$RUNNER_TEMP/atdd"
+          node "$RUNNER_TEMP/atdd/red-green.ts" run
+
+  mutation:
+    name: ミューテーションテスト
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        run: node scripts/atdd/mutation.ts plan
+      - if: steps.plan.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-check
+          save-if: false
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      - if: steps.plan.outputs.run == 'true'
+        name: the normal tests, and then with one change at a time
+        run: node scripts/atdd/mutation.ts run
