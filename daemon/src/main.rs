@@ -61,6 +61,7 @@ mod hibernate;
 mod history;
 mod hook_relay;
 mod hooks;
+mod host_lines;
 mod hub_client;
 mod install;
 mod installer;
