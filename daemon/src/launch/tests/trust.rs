@@ -439,6 +439,9 @@ fn told_to_trust_the_folder_the_subtask_starts_as_it_was_given_and_its_result_is
             let r = w.answer(&card, true).await;
             assert_eq!(r["ok"], true, "{r}");
             assert!(w.cards().is_empty());
+            // The files of the log do not keep the subtask's name (4rtofl/Gasho.Daemon#637).
+            let logged = |name: &str| format!("the person trusts {}, for the subtask {name} of {GIVER}", w.repo());
+            crate::util::assert_logged(&logged("other-work"), &logged("…"));
 
             // In the same folder, with the same model, effort level and permissions.
             let starts = w.claude.starts();

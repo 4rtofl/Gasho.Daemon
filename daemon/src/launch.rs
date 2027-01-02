@@ -1522,7 +1522,7 @@ impl Daemon {
                 if !asked_with {
                     terminals.kill(terminal).await;
                     log!(
-                        "\"{rc_name}\": did not trust {dir}: the person is yet to be asked with what Claude Code says of it"
+                        "{label}: did not trust {dir}: the person is yet to be asked with what Claude Code says of it"
                     );
                     return Err(match said {
                         Some(said) => untrusted(said.clone()),

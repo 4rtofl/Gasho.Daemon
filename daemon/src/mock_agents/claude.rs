@@ -2296,7 +2296,7 @@ enum Ended {
 /// question can be seen again.
 fn is_untrusted(cwd: &Path) -> bool {
     let own = super::mock_home().map(|h| h.join(super::orchestration::UNTRUSTED_DIR));
-    own.and_then(|d| d.canonicalize().ok())
+    own.and_then(|d| gasho_os::fs::real_path(d).ok())
         .is_some_and(|d| cwd.starts_with(d))
 }
 

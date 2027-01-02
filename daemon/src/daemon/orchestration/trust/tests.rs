@@ -87,3 +87,17 @@ fn what_waits_goes_with_the_work_that_is_handed_on_also_while_it_starts() {
     assert_eq!(t.started("a").as_deref(), Some("next"));
     assert_eq!(t.started("a"), None);
 }
+
+#[test]
+fn a_limit_that_what_waits_was_passed_over_for_goes_by_the_account_its_own_was_made_one_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trusts::new(dir.path());
+    let limit = json!({ "agent": "claude", "account": "gone", "window": {}, "kind": "reached" });
+    let mut w = waiting("g", "a");
+    w.given.rerouted =
+        serde_json::from_value(json!([{ "from": { "agent": "claude", "model": "fable" }, "limit": limit }])).unwrap();
+    t.ask(w);
+    t.rename_account("gone", "kept");
+    let kept = Trusts::new(dir.path()).all().remove(0).given.rerouted.remove(0);
+    assert_eq!(kept.limit.account.as_deref(), Some("kept"));
+}

@@ -17,12 +17,13 @@ use serde::{Deserialize, Serialize};
 use super::super::Daemon;
 use super::collect::State;
 use super::delegate::{Giver, NotStarted, Pick, other_folder};
+use super::handoff::rename_in;
 use super::reroute::Given;
 use crate::launch::{Trust, error, result};
 use crate::log;
 use crate::managed::random_hex;
 use crate::terminal::replace_private;
-use crate::util::now_ms;
+use crate::util::{aside, json_error, now_ms};
 use crate::worktrees::{add_worktree, remove_worktree};
 
 const FILE: &str = "trusts.json";
@@ -97,7 +98,11 @@ impl Trusts {
         let file = state_dir.join(FILE);
         let mut kept: Vec<Waiting> = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                log!("could not read {}; its subtasks do not start {e}", file.display());
+                log!(
+                    "could not read {}; its subtasks do not start {}",
+                    file.display(),
+                    json_error(&e)
+                );
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -167,6 +172,22 @@ impl Trusts {
                     w.stage = Stage::Asked;
                 }
                 NotStarted::For(why) => w.stage = Stage::NotStarted(why.clone()),
+            }
+        });
+    }
+
+    /// The account `gone` of Claude Code is `into` now.
+    pub(in crate::daemon) fn rename_account(&self, gone: &str, into: &str) {
+        let of_it = |w: &Waiting| {
+            let mut limits = w.given.rerouted.iter().map(|r| &r.limit);
+            limits.any(|l| l.account.as_deref() == Some(gone))
+        };
+        if !self.all().iter().any(of_it) {
+            return;
+        }
+        self.change(|all| {
+            for r in all.iter_mut().flat_map(|w| &mut w.given.rerouted) {
+                rename_in(&mut r.limit, gone, into);
             }
         });
     }
@@ -268,7 +289,7 @@ impl Daemon {
             return error(OVER);
         };
         self.emit_sessions();
-        let (name, folder) = (&w.given.name, &w.asked.folder);
+        let (name, folder) = (aside(&w.given.name), &w.asked.folder);
         if !trust {
             log!(
                 "the person did not trust {folder}; the subtask {name} of {} does not start",
@@ -296,7 +317,7 @@ impl Daemon {
                     NotStarted::Untrusted(_) => "Claude Code がこのフォルダーについて示す注意書きが、確かめたときから変わったので、信頼していません。新しい注意書きを確かめて、もう一度答えてください。".into(),
                     NotStarted::For(why) => why,
                 };
-                log!("the subtask {name} of {} did not start: {why}", w.by);
+                log!("the subtask {name} of {} did not start: {}", w.by, aside(&why));
                 error(why)
             }
         };
@@ -349,7 +370,10 @@ impl Daemon {
             && let Some(m) = &made
             && let Err(left) = remove_worktree(&m.worktree, true, true).await
         {
-            log!("left the worktree of a subtask that did not start: {left}");
+            log!(
+                "left the worktree of a subtask that did not start: {left}",
+                left = aside(&left)
+            );
         }
         let (new, warning) = started?;
         Ok((giver.at.session_id, new, warning))

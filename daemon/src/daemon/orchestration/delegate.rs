@@ -806,7 +806,8 @@ impl Daemon {
                     NotStarted::Untrusted(warnings) => warnings,
                 };
                 log!(
-                    "the subtask {name} of {} waits for the person to trust {folder}",
+                    "the subtask {} of {} waits for the person to trust {folder}",
+                    aside(&name),
                     giver.at.session_id
                 );
                 let answer =
