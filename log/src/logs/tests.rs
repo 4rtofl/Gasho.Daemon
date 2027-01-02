@@ -73,11 +73,11 @@ fn the_lines_are_printed_the_oldest_first_with_the_local_time_or_as_they_are_in_
     let before = line(NOW - DAY, Level::Info, "起動");
     put(tmp.path(), "20270101-000.jsonl.gz", &before, NOW - DAY);
     // With what a later version adds.
-    let today = line(NOW, Level::Warn, "文\nつづき").replace("\"}", "\",\"later\": [1]}");
+    let today = line(NOW, Level::Warn, "文\u{202e}\nつづき").replace("\"}", "\",\"later\": [1]}");
     put(tmp.path(), "20270102-000.jsonl", &today, NOW);
-    let want = "2027-01-01 12:04:05.678 info hub: 起動\n2027-01-02 12:04:05.678 warn hub: 文\n    つづき\n";
+    let want = "2027-01-01 12:04:05.678 info hub: 起動\n2027-01-02 12:04:05.678 warn hub: 文\u{fffd}\n    つづき\n";
     assert_eq!(run(Some(tmp.path()), &JAPAN, &[]), (want.into(), String::new()));
-    assert!(today.contains("later"));
+    assert!(today.contains("later") && today.contains('\u{202e}'));
     assert_eq!(
         run(Some(tmp.path()), &JAPAN, &["--json"]),
         (before + &today, String::new())

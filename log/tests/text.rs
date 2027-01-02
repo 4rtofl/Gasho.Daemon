@@ -38,6 +38,21 @@ fn a_text_of_more_lines_is_set_in_and_what_a_terminal_acts_on_is_not_written() {
     assert_eq!(line, "2027-01-02 03:04:05.678 info a\u{fffd}\u{fffd}b: x");
 }
 
+// What is said after one of them would be shown in another order than it is written, and so as what it is not.
+#[test]
+fn what_turns_the_direction_of_a_text_is_not_written() {
+    let turns = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+    for c in turns.chars() {
+        let line = line_text(AT, 0, Level::Info, &format!("a{c}b"), &format!("c{c}\n{c}d"));
+        let want = "2027-01-02 03:04:05.678 info a\u{fffd}b: c\u{fffd}\n    \u{fffd}d";
+        assert_eq!(line, want, "{:x}", u32::from(c));
+    }
+    // Letters that are read from the right, what joins an emoji, and those next to the ones above.
+    let kept = "\u{5d0}\u{628}👩\u{200d}💻\u{200b}\u{2010}\u{2029}\u{202f}\u{2065}\u{206a}";
+    let line = line_text(AT, 0, Level::Info, "x", kept);
+    assert_eq!(line, format!("2027-01-02 03:04:05.678 info x: {kept}"));
+}
+
 #[test]
 fn the_time_of_a_line_is_told_in_milliseconds() {
     let of = |at: &str| {
