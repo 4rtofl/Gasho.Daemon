@@ -897,10 +897,12 @@ pub fn request_of(
             o.insert("command".into(), json!(command));
             put(&mut o, "cwd", params.get("cwd"));
             let (always, decision) = command_always(params).unzip();
+            // A network approval says where it connects; it may come without a command.
+            let summary = network_host(params).map_or_else(|| command.to_string(), |h| format!("{h} への接続"));
             (
                 PermissionRequestInfo {
                     always,
-                    ..info("Bash", with_reason(o), Some(clip(command, MAX_SUMMARY)))
+                    ..info("Bash", with_reason(o), Some(clip(&summary, MAX_SUMMARY)))
                 },
                 decision.map(|d| json!({ "decision": d })),
             )
@@ -919,17 +921,33 @@ pub fn request_of(
                 let changes = changes_of(i);
                 !changes.is_empty() && changes.iter().all(|c| str_field(c, "path").is_some())
             });
+            // What the card says of a change whose contents are not known.
+            let told = if files_known {
+                summary.clone()
+            } else {
+                let known: Vec<String> = item
+                    .map(|i| {
+                        changes_of(i)
+                            .iter()
+                            .zip(shown_paths_of(i))
+                            .filter(|(c, _)| str_field(c, "path").is_some())
+                            .map(|(_, shown)| shown)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if known.is_empty() {
+                    "中身の分からないファイルの変更".to_string()
+                } else {
+                    format!("{}、ほかに中身の分からないファイルの変更", known.join(", "))
+                }
+            };
             let always = (offered && files_known && params.get("grantRoot").is_none_or(Value::is_null))
                 .then(|| format!("このセッションの間、{summary}"));
             let decision = always.is_some().then(|| json!({ "decision": "acceptForSession" }));
             (
                 PermissionRequestInfo {
                     always,
-                    ..info(
-                        "apply_patch",
-                        with_reason(input),
-                        (!summary.is_empty()).then(|| clip(&summary, MAX_SUMMARY)),
-                    )
+                    ..info("apply_patch", with_reason(input), Some(clip(&told, MAX_SUMMARY)))
                 },
                 decision,
             )
@@ -1054,11 +1072,16 @@ fn command_always(params: &Map<String, Value>) -> Option<(String, Value)> {
             .iter()
             .find(|d| d.as_str() == Some("acceptForSession"))
             .map(|d| {
-                let host = params.get("networkApprovalContext").and_then(|n| str_field(n, "host"));
+                let host = network_host(params);
                 let what = host.map_or_else(|| "同じコマンド".to_string(), |h| format!("{h} への接続"));
                 (format!("このセッションの間、{what}"), d.clone())
             })
     })
+}
+
+/// The host a command's approval is about, when it asks for a connection to it.
+fn network_host(params: &Map<String, Value>) -> Option<&str> {
+    params.get("networkApprovalContext").and_then(|n| str_field(n, "host"))
 }
 
 /// The permissions a request asks for, as they are granted: those it names.

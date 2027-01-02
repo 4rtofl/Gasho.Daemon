@@ -74,6 +74,8 @@ const LIST_FRESH_MS: i64 = 60_000;
 pub(crate) const MAX_ENTRIES: usize = 2000;
 const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 200;
+/// The tool calls whose contents a session keeps for their permissions at once; the oldest goes first.
+const MAX_CALLS: usize = 64;
 /// What is kept of each of the outputs of a command after "!".
 const MAX_SHELL: usize = 20_000;
 /// The thinking levels as agy names them, lowest first ("xhigh" is its "Extra").
@@ -729,6 +731,9 @@ struct Session {
     shell: Option<u32>,
     /// The tools whose start was told as a hook (as_codex): their names and what they are about, for their end.
     told: HashMap<String, (String, String)>,
+    /// What was told of the tool calls not ended yet (as_codex), for the cards of the permissions asked about them:
+    /// by the subagent's session ("" for the session's own) and the call's id (codex_acp::keep_call).
+    calls: indexmap::IndexMap<(String, String), Value>,
     /// Codex's web searches under way (as_codex): what was told of each so far. One shows once it has ended, with what
     /// it searched for, as the app-server's session shows one.
     searching: HashMap<String, Value>,
@@ -809,6 +814,7 @@ impl Session {
             children: Default::default(),
             shell: None,
             told: HashMap::new(),
+            calls: Default::default(),
             searching: HashMap::new(),
             sandbox_problem: None,
             sandbox_check_gen: 0,
@@ -1200,6 +1206,23 @@ impl Session {
             out.push(e);
         }
         out
+    }
+
+    /// Keeps what an update tells of a tool call until the call ends; `from` is the subagent it is of ("" for none).
+    fn keep_call(&mut self, from: &str, update: &Value) {
+        let Some(tool) = str_at(update, "toolCallId") else {
+            return;
+        };
+        let key = (from.to_string(), tool.to_string());
+        if matches!(str_at(update, "status"), Some("completed" | "failed")) {
+            self.calls.shift_remove(&key);
+            return;
+        }
+        let kept = crate::codex_acp::keep_call(self.calls.get(&key).cloned(), update);
+        self.calls.insert(key, kept);
+        if self.calls.len() > MAX_CALLS {
+            self.calls.shift_remove_index(0);
+        }
     }
 
     /// Records the call of Agent that started the subagent `child` (once), with what it was asked; and its start told.
@@ -4341,6 +4364,8 @@ impl AgySessions {
             s.turn = None;
             // What agy still asks belongs to the turn that ended.
             s.pending.clear();
+            // Its calls that never ended are asked about no more; a subagent may still work.
+            s.calls.retain(|(from, _), _| !from.is_empty());
             s.touch();
             s.status();
             let cwd = s.info.cwd.clone();
@@ -4535,6 +4560,9 @@ impl AgySessions {
                     };
                     let status = str_at(update, "status");
                     let ended = matches!(status, Some("completed" | "failed"));
+                    if codex {
+                        s.keep_call("", update);
+                    }
                     // A web search shows once it has ended, with what its updates told so far: its start does not know
                     // yet what it searches for.
                     let searched: Value;
@@ -4792,6 +4820,11 @@ impl AgySessions {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else { return };
             let cwd = s.info.cwd.clone();
+            if matches!(str_at(update, "sessionUpdate"), Some("tool_call" | "tool_call_update"))
+                && s.children.contains_key(child)
+            {
+                s.keep_call(child, update);
+            }
             let Some(c) = s.children.get_mut(child) else { return };
             match str_at(update, "sessionUpdate").unwrap_or("") {
                 "agent_message_chunk" => {
@@ -4873,8 +4906,22 @@ impl AgySessions {
             );
             return;
         }
+        // What was told of the call before: the session's own, or its subagent's.
+        let earlier = params
+            .get("toolCall")
+            .and_then(|t| str_at(t, "toolCallId"))
+            .and_then(|call| {
+                let from = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|from| *from != id)
+                    .unwrap_or("");
+                let inner = self.lock();
+                let s = inner.sessions.get(id).filter(|s| s.serial == serial)?;
+                s.calls.get(&(from.to_string(), call.to_string())).cloned()
+            });
         let asked = match method {
-            "session/request_permission" => permission_of(self.o.flavor, params),
+            "session/request_permission" => permission_of(self.o.flavor, params, earlier.as_ref()),
             "elicitation/create" => question_of(params),
             _ => {
                 rpc.respond_error(&rid, -32601, "Method not found");
@@ -4953,6 +5000,7 @@ impl AgySessions {
                     s.hibernated = true;
                     s.forget_sandbox_check();
                     s.pending.clear();
+                    s.calls.clear();
                     let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
                     let working = s.turn.take().is_some();
                     if working {
@@ -5931,8 +5979,12 @@ pub(crate) fn gasho_tool_allowed(server_in: &str, params: &Map<String, Value>) -
 
 /// A permission agy asks for, as Gasho's cards show it: allowed once or rejected once (agy offers nothing else), or
 /// allowed from now on when the flavor offers it (codex-acp's allow_always: for the session, or Codex's rule). A tool of
-/// a flavor shown as Codex is named as a session of Codex names it.
-fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(PermissionRequestInfo, Ask)> {
+/// a flavor shown as Codex is made of what was told of the call before too (`earlier`; codex_acp::permission_card).
+fn permission_of(
+    flavor: &Flavor,
+    params: &Map<String, Value>,
+    earlier: Option<&Value>,
+) -> Option<(PermissionRequestInfo, Ask)> {
     let tool = params.get("toolCall")?;
     let options = params.get("options")?.as_array()?;
     let option = |kind: &str| {
@@ -5943,11 +5995,22 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
             .map(String::from)
     };
     let title = str_at(tool, "title").unwrap_or("");
-    let (name, input, title) = match flavor.as_codex.then(|| crate::codex_acp::tool_call(tool)).flatten() {
-        Some((name, input, summary)) => (
-            name,
-            input,
-            if summary.is_empty() { title.to_string() } else { summary },
+    let card = flavor
+        .as_codex
+        .then(|| crate::codex_acp::permission_card(earlier, tool, options));
+    let always = flavor.always.then(|| match &card {
+        Some(card) => crate::codex_acp::always_of(card, options),
+        None => always_of(tool, options),
+    });
+    let (name, input, title) = match card {
+        Some(card) => (
+            card.name,
+            card.input,
+            if card.summary.is_empty() {
+                title.to_string()
+            } else {
+                card.summary
+            },
         ),
         None => {
             let name = str_at(tool, "name")
@@ -5961,7 +6024,7 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
             (name.to_string(), input, title.to_string())
         }
     };
-    let (always, always_said) = match flavor.always.then(|| always_of(tool, options)).flatten() {
+    let (always, always_said) = match always.flatten() {
         Some((option, said)) => (Some(option), Some(said)),
         None => (None, None),
     };
@@ -6005,7 +6068,7 @@ fn questions_in(params: &Map<String, Value>) -> Option<Vec<AskedQuestion>> {
 /// its name says so. Else not asking again in the session (codex-acp's allow_for_session, an MCP tool's allow_session,
 /// allow_permissions_session); else an MCP tool's allow_always, which stays for its calls to come. One Gasho cannot
 /// name (allowing a host from now on) is not offered: the card would say less than it allows.
-fn always_of(tool: &Value, options: &[Value]) -> Option<(String, String)> {
+pub(crate) fn always_of(tool: &Value, options: &[Value]) -> Option<(String, String)> {
     let by_id = |id: &str| {
         options
             .iter()
