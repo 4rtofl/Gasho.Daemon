@@ -36,6 +36,7 @@ mod codex_acp;
 mod codex_limits;
 mod codex_map;
 mod codex_rpc;
+mod codex_sandbox;
 mod codex_sessions;
 mod codex_tokens;
 mod config;

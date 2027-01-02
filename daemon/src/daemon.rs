@@ -424,6 +424,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         handoff: None,
         trust_requests: None,
         resume_error: None,
+        sandbox_problem: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         simplify: None,
         started_at: None,

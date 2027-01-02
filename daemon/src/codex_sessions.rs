@@ -21,9 +21,9 @@ use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     AgentDefault, AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent,
-    Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
-    SessionRepo, SessionStatus, SessionWorktree, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
-    TranscriptTurn,
+    Int, PermissionDecision, QuestionAnswer, SandboxProblem, SessionInfo, SessionInfoHibernation, SessionParent,
+    SessionProfile, SessionRepo, SessionStatus, SessionWorktree, SwitchField, TranscriptBlock, TranscriptEntry,
+    TranscriptEntryRole, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,7 @@ use crate::codex_map::{
     user_input, whole_text,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
+use crate::codex_sandbox::{self, Probed};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::g2::Cards;
@@ -163,6 +164,10 @@ pub struct CodexOptions {
     pub tokens: Arc<dyn Fn(String, IndexMap<String, i64>) + Send + Sync>,
     /// What TokenDays has counted for a thread per day: a thread opened again adds to it.
     pub counted_days: Arc<dyn Fn(&str) -> Days + Send + Sync>,
+    /// Whether the threads' sandbox is probed (codex_sandbox.rs): on Linux.
+    pub probe_sandbox: bool,
+    /// How long the app-server may take to answer a probe.
+    pub sandbox_probe_timeout: Duration,
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
@@ -268,6 +273,11 @@ struct Thread {
     subtask: Option<Subtask>,
     /// How far it goes without asking the person, as Codex last told: Access::Read until it has.
     access: Access,
+    /// Its sandbox, as Codex last told; why that could not start, as its last probe told; and the number of that probe,
+    /// so that what an older one tells is left out (schedule_sandbox_probe). None of them is saved.
+    sandbox_policy: Option<Value>,
+    sandbox_problem: Option<SandboxProblem>,
+    sandbox_check_gen: u64,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
     materialized: bool,
@@ -392,6 +402,31 @@ impl Thread {
         added
     }
 
+    /// The sandbox to probe: none of a chat, of a hibernated thread, nor of one that Codex runs without its sandbox.
+    fn sandbox_to_probe(&self) -> Option<&Value> {
+        let probed = self.info.profile != Some(SessionProfile::Chat) && self.hibernated.is_none();
+        self.sandbox_policy
+            .as_ref()
+            .filter(|p| probed && codex_sandbox::needs_probe(p))
+    }
+
+    /// Leaves out what the probe under way will tell, and what the last one told; whether that was a problem.
+    fn forget_sandbox_check(&mut self) -> bool {
+        self.sandbox_check_gen += 1;
+        self.sandbox_problem.take().is_some()
+    }
+
+    /// Takes its sandbox as Codex tells it; whether it is another, of which nothing is known yet.
+    fn take_sandbox_policy(&mut self, settings: &Value) -> bool {
+        let policy = codex_sandbox::policy_of(settings);
+        if policy == self.sandbox_policy {
+            return false;
+        }
+        self.sandbox_policy = policy;
+        self.forget_sandbox_check();
+        true
+    }
+
     /// Whether its orchestration tools answer; None without them.
     fn orchestration(&self) -> Option<bool> {
         self.tools.orchestration.then_some(!self.orchestration.off)
@@ -442,6 +477,7 @@ impl Thread {
         }
         self.note_switches(r);
         self.access = Access::of_codex(r);
+        self.take_sandbox_policy(r);
         self.info.status = session_status_of(thread.get("status"));
     }
 }
@@ -929,6 +965,7 @@ impl CodexSessions {
             .values()
             .map(|t| {
                 let mut info = t.info.clone();
+                info.sandbox_problem.clone_from(&t.sandbox_problem);
                 info.orchestration = t.orchestration().filter(|on| *on);
                 info.account = Some(t.account.clone());
                 info.codex_limits = inner.servers.get(&t.account).and_then(|s| s.limits.clone());
@@ -1492,6 +1529,7 @@ impl CodexSessions {
             t.pending.clear();
             t.turn_id = None;
             t.stop_resume_retry();
+            t.forget_sandbox_check();
         }
         let s = inner.server(account);
         let rpc = s.rpc.take();
@@ -1612,7 +1650,61 @@ impl CodexSessions {
         self.describe(&thread_id, serial).await;
         self.save().await;
         self.changed();
+        self.schedule_sandbox_probe(rpc, &thread_id, serial);
         Ok(thread_id)
+    }
+
+    /// Probes the thread's sandbox anew without waiting for it: a command that does nothing is run in it
+    /// (command/exec), and why it did not start, if so, shows with the thread. What an earlier probe tells is left out
+    /// from here on. A thread without a sandbox to probe shows no problem.
+    fn schedule_sandbox_probe(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let (cleared, asked) = {
+            let mut inner = self.lock();
+            let Some(t) = inner.thread(id, serial) else { return };
+            match t.sandbox_to_probe().filter(|_| self.o.probe_sandbox).cloned() {
+                Some(policy) => {
+                    t.sandbox_check_gen += 1;
+                    (false, Some((t.sandbox_check_gen, policy, t.info.cwd.clone())))
+                }
+                None => (t.forget_sandbox_check(), None),
+            }
+        };
+        if cleared {
+            self.changed();
+        }
+        let Some((check, policy, cwd)) = asked else { return };
+        let (me, rpc, id) = (self.clone(), rpc.clone(), id.to_string());
+        tokio::spawn(async move {
+            let params = json!({
+                "command": ["/bin/true"], "cwd": cwd, "sandboxPolicy": policy,
+                "timeoutMs": codex_sandbox::PROBE_TIMEOUT.as_millis() as u64,
+                "outputBytesCap": codex_sandbox::PROBE_OUTPUT_CAP,
+            });
+            let answer = rpc
+                .request_with_timeout("command/exec", params, me.o.sandbox_probe_timeout)
+                .await;
+            let probed = match &answer {
+                Ok(r) => r
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .and_then(|c| i32::try_from(c).ok())
+                    .map_or(Probed::Unknown, |code| {
+                        Probed::of(code, str_at(r, "stderr").unwrap_or_default())
+                    }),
+                Err(e) => {
+                    log!("could not probe the sandbox of Codex's thread {id} {e}", e = e.logged());
+                    Probed::Unknown
+                }
+            };
+            let changed = me
+                .lock()
+                .thread(&id, serial)
+                .filter(|t| t.sandbox_check_gen == check && t.sandbox_to_probe().is_some())
+                .is_some_and(|t| probed.take_into(&id, &mut t.sandbox_problem));
+            if changed {
+                me.changed();
+            }
+        });
     }
 
     /// The tools of Gasho's MCP server the thread was started with.
@@ -2172,6 +2264,7 @@ impl CodexSessions {
                 .filter_map(|t| {
                     let rpc = open.get(&t.account)?.clone();
                     t.hibernated = Some(now);
+                    t.forget_sandbox_check();
                     t.leaving = true;
                     Some((t.info.session_id.clone(), t.serial, rpc))
                 })
@@ -2586,6 +2679,7 @@ impl CodexSessions {
             self.event(id, serial, event, summary, None);
         }
         self.flush_in_background(id.into(), serial);
+        self.schedule_sandbox_probe(rpc, id, serial);
         Ok(())
     }
 
@@ -2715,7 +2809,7 @@ impl CodexSessions {
             return;
         }
         let mut said = Said::default();
-        let (mut flush, mut save, mut resume, mut days) = (false, false, None, None);
+        let (mut flush, mut save, mut probe, mut resume, mut days) = (false, false, false, None, None);
         let serial = {
             let mut inner = self.lock();
             let rpc = inner.rpc_is(rpc).then(|| rpc.clone());
@@ -2739,6 +2833,7 @@ impl CodexSessions {
                 "thread/settings/updated" => {
                     let settings = params.get("threadSettings").unwrap_or(&Value::Null);
                     t.access = Access::of_codex(settings);
+                    probe = t.take_sandbox_policy(settings);
                     let before = (t.info.fast, t.info.plan);
                     t.note_switches(settings);
                     save = (t.info.fast, t.info.plan) != before;
@@ -2834,6 +2929,9 @@ impl CodexSessions {
         if save {
             let me = self.clone();
             tokio::spawn(async move { me.save().await });
+        }
+        if probe {
+            self.schedule_sandbox_probe(rpc, id, serial);
         }
         self.changed();
     }
@@ -3306,6 +3404,7 @@ impl CodexSessions {
                 log!("could not load the thread {id} {e}", e = e.logged());
                 if let Some(t) = self.lock().thread(id, serial) {
                     t.hibernated = Some(now_ms());
+                    t.forget_sandbox_check();
                 }
                 self.wake_failed(id, serial, &e.to_string());
             }
@@ -4100,6 +4199,9 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         gassho_telling: Arc::default(),
         subtask: None,
         access: Access::Read,
+        sandbox_policy: None,
+        sandbox_problem: None,
+        sandbox_check_gen: 0,
         materialized: false,
         hibernated: None,
         leaving: false,

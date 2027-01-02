@@ -371,7 +371,7 @@ fn config_of(model: &str, effort: &str, mode: Option<&str>) -> Value {
         .collect();
     json!([
         { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode.unwrap_or("agent"),
-          "options": [{ "value": "read-only", "name": "Read Only" }, { "value": "agent", "name": "Auto review" }, { "value": "agent-full-access", "name": "Full Access" }] },
+          "options": [{ "value": "read-only", "name": "Read Only" }, { "value": "workspace-write", "name": "Workspace Write" }, { "value": "agent", "name": "Auto review" }, { "value": "agent-full-access", "name": "Full Access" }] },
         { "id": "model", "name": "Model", "description": "Model Codex uses for the session", "category": "model",
           "type": "select", "currentValue": model, "options": models },
         { "id": "reasoning_effort", "name": "Reasoning effort", "description": "How much reasoning effort the model should use",

@@ -234,6 +234,7 @@ impl Setup {
                 }),
             }),
             resolve_account: None,
+            sandbox_probe: None,
         }
     }
 
@@ -308,6 +309,7 @@ fn blank() -> AgyOptions {
         models_changed: Arc::new(|| {}),
         relay: None,
         resolve_account: None,
+        sandbox_probe: None,
     }
 }
 

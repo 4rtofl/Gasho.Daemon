@@ -37,6 +37,7 @@ gasho-daemon setting off codex-acp
 - Gasho の決まりは `session/new`・`session/load` の `systemPrompt` で、Gasho の MCP サーバーは `mcpServers` で渡します。
 - 放っておいたセッションは休止し（`session/close`）、次の入力で `session/load` で開き直します。codex-acp が再生する会話は、Gasho が持つ会話に重ねません。
 - 画面で「!」に続けて打ったコマンドは、Codex ではなく gasho-daemon が、セッションのフォルダーで、利用者のシェルで走らせます。コマンドと出力は会話に出て、次のメッセージの前に添えて Codex に届きます。「止める」で止まります。`gasho-daemon session send` から送った「!」の文は、そのまま Codex に届きます。
+- Linux で、サンドボックスの中で動く mode（`read-only`・`agent` など）のセッションは、起動・再開・mode の変更のたびに、`codex sandbox -- /bin/true` を裏で走らせて、サンドボックスが起動できるかを確かめます（4rtofl/Gasho.Epic#1841）。起動できないときは、セッションにその理由を出します（`SessionInfo.sandboxProblem`）。app-server の道では、同じことを `command/exec` で確かめます。サンドボックスの設定もマシンの設定も変えません。チャットと `agent-full-access` では確かめません。
 
 ## 過去の会話（4rtofl/Gasho.Daemon#347）
 

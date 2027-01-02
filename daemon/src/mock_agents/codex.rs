@@ -31,6 +31,9 @@ const MODEL: &str = "gpt-5.5-codex-mock";
 const SOCKET_DIR: &str = "app-server-control";
 const SOCKET: &str = "app-server-control.sock";
 const PID_FILE: &str = "mock-app-server.pid";
+/// What a command run in the sandbox (command/exec) fails with on stderr, as where bubblewrap cannot start; without it,
+/// the command ends well. Read from the app-server's own environment.
+const BWRAP_ERROR_ENV: &str = "GASHO_MOCK_CODEX_BWRAP_ERROR";
 
 /// The mock's CODEX_HOME: codex/ in the mocks' folder, where its threads are kept for every account, as the folder of
 /// an account links to "home"'s threads. CODEX_HOME is followed only for an account's own (login.rs): its login and
@@ -98,6 +101,12 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// What command/exec answers, where the sandbox fails with `error` (BWRAP_ERROR_ENV).
+fn ran_in_sandbox(error: Option<String>) -> Value {
+    let error = error.filter(|e| !e.is_empty());
+    json!({ "exitCode": i32::from(error.is_some()), "stdout": "", "stderr": error.unwrap_or_default() })
 }
 
 fn now_s() -> i64 {
@@ -584,6 +593,7 @@ impl Server {
             }], "nextCursor": null })),
             "account/read" => Ok(account(me())),
             "account/rateLimits/read" => Ok(rate_limits_read(me())),
+            "command/exec" => Ok(ran_in_sandbox(std::env::var(BWRAP_ERROR_ENV).ok())),
             "skills/list" => Ok(skills_list(scenario::all(), p)),
             "thread/start" => {
                 let cwd = s("cwd").map(String::from).unwrap_or_else(|| "/".into());
@@ -1951,6 +1961,23 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Gasho の画面の道具がありません")
+        );
+    }
+
+    // 4rtofl/Gasho.Epic#1841
+    #[tokio::test]
+    async fn a_command_in_the_sandbox_ends_well_or_fails_with_what_the_environment_says() {
+        let (_dir, rpc, _heard) = connected(true).await;
+        let ran = rpc
+            .request("command/exec", json!({ "command": ["/bin/true"] }))
+            .await
+            .unwrap();
+        assert_eq!(ran["exitCode"], 0);
+        assert_eq!(ran_in_sandbox(Some(String::new())), ran);
+        let error = "bwrap: setting up uid map: Permission denied";
+        assert_eq!(
+            ran_in_sandbox(Some(error.into())),
+            json!({ "exitCode": 1, "stdout": "", "stderr": error })
         );
     }
 
