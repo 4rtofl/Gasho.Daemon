@@ -537,7 +537,7 @@ fn a_subtask_starts_at_the_effort_level_recommended_for_its_role_unless_another_
 
 // 4rtofl/Gasho.Daemon#655
 #[test]
-fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before_any_other() {
+fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before_the_one_asked_for() {
     let all = ["low", "medium", "high", "xhigh"];
     let offered = [
         offer(AgentKind::Claude, "opus", &all),
@@ -545,8 +545,6 @@ fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before
         offer(AgentKind::Codex, "gpt-6-luna", &all),
     ];
     let own = Guide::default();
-    // Of the role, which the candidate's goes before.
-    let low = guide(json!({ "roles": [{ "name": "軽量作業", "effort": "low" }] }));
     let theirs = json!([{ "agent": "codex", "model": "gpt-6-luna" }]);
     let theirs = guide(json!({ "roles": [{ "name": "軽量作業", "candidates": theirs }] }));
     for (guide, more, model, effort, fixed) in [
@@ -571,13 +569,6 @@ fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before
             Some("high"),
             Some("high"),
         ),
-        (
-            &low,
-            json!({ "role": "軽量作業", "agent": "codex" }),
-            "gpt-6-luna",
-            Some("xhigh"),
-            Some("xhigh"),
-        ),
         // The others of the role are at its own.
         (
             &own,
@@ -586,7 +577,6 @@ fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before
             Some("medium"),
             None,
         ),
-        (&low, json!({ "role": "軽量作業" }), "sonnet", Some("low"), Some("low")),
         // The person's candidates have none of Gasho's.
         (
             &theirs,
@@ -602,6 +592,40 @@ fn a_subtask_starts_at_the_effort_level_gasho_has_for_the_candidate_alone_before
             (p.offer.model.as_str(), p.effort.as_deref(), level.as_deref()),
             (model, effort, fixed),
             "{more}"
+        );
+    }
+}
+
+// 4rtofl/Gasho.Daemon#655: what the person changed goes before what Gasho has.
+#[test]
+fn an_effort_level_the_person_sets_for_a_role_replaces_those_gasho_has_for_its_candidates() {
+    let offered = [offer(
+        AgentKind::Codex,
+        "gpt-6-luna",
+        &["low", "medium", "high", "xhigh"],
+    )];
+    let kept = json!([{ "agent": "codex", "model": "gpt-6-luna", "effort": "high" }]);
+    for (role, level) in [
+        (json!({ "name": "軽量作業", "effort": "low" }), "low"),
+        // Taken back, or as Gasho has the role itself.
+        (json!({ "name": "軽量作業" }), "xhigh"),
+        (json!({ "name": "軽量作業", "effort": "recommended" }), "xhigh"),
+        // Not one this version knows, and of another role.
+        (json!({ "name": "軽量作業", "effort": "ultra" }), "xhigh"),
+        (json!({ "name": "実装", "effort": "low" }), "xhigh"),
+        // That of the person's own candidate goes before it.
+        (
+            json!({ "name": "軽量作業", "effort": "low", "candidates": kept }),
+            "high",
+        ),
+    ] {
+        let guide = guide(json!({ "roles": [role] }));
+        let p = pick(&task(json!({ "role": "軽量作業" })), &guide, &offered).unwrap();
+        let fixed = p.fixed.map(|e| e.to_string());
+        assert_eq!(
+            (p.effort.as_deref(), fixed.as_deref()),
+            (Some(level), Some(level)),
+            "{role}"
         );
     }
 }
