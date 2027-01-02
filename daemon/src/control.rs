@@ -19,6 +19,7 @@ use gasho_os::ipc::{LocalListener, LocalStream, MAX_PATH_BYTES};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use crate::accept::Accept;
 use crate::terminal::BoxFuture;
 
 pub const CONTROL_SOCKET: &str = "control.sock";
@@ -57,13 +58,16 @@ pub async fn start_control_server(file: &Path, handle: Handler) -> Result<(), St
     let _ = std::fs::remove_file(file);
     let listener = LocalListener::bind(file).map_err(|e| e.to_string())?;
     gasho_os::fs::make_private(file).map_err(|e| e.to_string())?;
-    tokio::spawn(async move {
-        while let Ok((c, _)) = listener.accept().await {
-            let handle = handle.clone();
-            tokio::spawn(serve(c, handle));
-        }
-    });
+    tokio::spawn(serve_control(listener, handle));
     Ok(())
+}
+
+/// Answers each request that comes on `listener`.
+async fn serve_control(listener: impl Accept<Stream = LocalStream>, handle: Handler) {
+    while let Ok(c) = listener.incoming().await {
+        let handle = handle.clone();
+        tokio::spawn(serve(c, handle));
+    }
 }
 
 async fn serve(c: LocalStream, handle: Handler) {

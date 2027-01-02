@@ -28,6 +28,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use crate::accept::Accept;
 use crate::agent_commands::program_before;
 use crate::log;
 use crate::util::{aside, clip, input_summary, non_empty, str_of};
@@ -36,6 +37,10 @@ pub const SECRET_HEADER: &str = "x-gasho-secret";
 pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
 /// A body larger than this closes the connection unanswered.
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// The connections one listener of the hooks takes at once: those whose hook waits for its answer do not count.
+const MAX_CONNECTIONS: usize = 256;
+/// A connection that has not sent the headers of a request by then is closed.
+const HEADER_WAIT: Duration = Duration::from_secs(10);
 /// The hook socket's path, in the environment of the sessions gasho-daemon starts.
 pub const SOCKET_ENV: &str = "GASHO_HOOK_SOCKET";
 /// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
@@ -765,6 +770,33 @@ pub enum SocketError {
 /// when `on` says for a hook it holds; the relay posts to /statusline with the same secret. A socket left there by a
 /// gasho-daemon that ended is replaced.
 pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnReceived) -> Result<(), SocketError> {
+    start_hook_socket_with(socket, secret, on, Limits::default()).await
+}
+
+/// What the hook server allows of the connections of one listener.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// The connections at once, without those whose hook is held.
+    connections: usize,
+    /// For the headers of a request.
+    header_wait: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            connections: MAX_CONNECTIONS,
+            header_wait: HEADER_WAIT,
+        }
+    }
+}
+
+async fn start_hook_socket_with(
+    socket: &Path,
+    secret: Option<String>,
+    on: OnReceived,
+    limits: Limits,
+) -> Result<(), SocketError> {
     let other = |e: std::io::Error| SocketError::Other(e.to_string());
     let length = socket.as_os_str().len();
     if length > MAX_SOCKET_PATH {
@@ -784,14 +816,17 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
     }
     log!("hooks: listening on {}", socket.display());
     let server = Server::new(Via::Socket, secret, on);
-    tokio::spawn(async move {
-        loop {
-            if let Ok((stream, _)) = listener.accept().await {
-                server.take(stream);
-            }
-        }
-    });
+    tokio::spawn(serve_hooks(listener, server, limits));
     Ok(())
+}
+
+/// Takes the connections of `listener` and answers what comes on them.
+async fn serve_hooks(listener: impl Accept, server: Server, _limits: Limits) {
+    loop {
+        if let Ok(stream) = listener.incoming().await {
+            server.take(stream);
+        }
+    }
 }
 
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
@@ -826,13 +861,7 @@ fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
         log!("hooks: listening on {a} for the sessions an older gasho-daemon started");
     }
     let server = Server::new(Via::Port, secret, on);
-    tokio::spawn(async move {
-        loop {
-            if let Ok((stream, _)) = listener.accept().await {
-                server.take(stream);
-            }
-        }
-    });
+    tokio::spawn(serve_hooks(listener, server, Limits::default()));
 }
 
 #[cfg(all(test, unix))]
