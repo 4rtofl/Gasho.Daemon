@@ -41,7 +41,7 @@ gasho-daemon setting off codex-acp
 - codex-acp が断った権限の変更は、すぐに失敗を返します。今の mode を狭める変更だと分かるとき（どちらの mode も Gasho が広さの順を知っているとき）だけは、受け付けられるまで次の入力を送りません。権限プロファイルのように広さが分からない mode が関わるときは、あとで自動的に試し直しません。
 - 別のクライアントが mode を変えたと codex-acp が知らせたときは、Gasho で選んだ mode より広いと分かるときを除いて、変わったあとの mode を選んだものとして扱います。休止からの復帰やフォークで、狭められた権限を広げ直さないためです。codex-acp 2.18.0 は、同じスレッドを別のクライアントが変えたことを知らせないので、そのときは Gasho で選んだ mode に戻ります。
 - codex-acp 2.18.0 の Plan は、mode ではなく `collaboration_mode` にあるので、権限を変えても Plan は変わらず、Plan を切り替えても権限は変わりません。Plan が mode の 1 つになっている版では、Plan のあいだに選んだ権限は、Plan を抜けたときの mode になります。
-- Linux で、サンドボックスの中で動く mode（`read-only`・`agent` など）のセッションは、起動・再開・mode の変更のたびに、`codex sandbox -- /bin/true` を裏で走らせて、サンドボックスが起動できるかを確かめます（4rtofl/Gasho.Epic#1841）。起動できないときは、セッションにその理由を出します（`SessionInfo.sandboxProblem`）。app-server の道では、同じことを `command/exec` で確かめます。サンドボックスの設定もマシンの設定も変えません。チャットと `agent-full-access` では確かめません。
+- Linux で、サンドボックスの中で動く mode（`read-only`・`agent` など）のセッションは、起動・再開・mode の変更（権限の変更も含む）のたびに、`codex sandbox -- /bin/true` を裏で走らせて、サンドボックスが起動できるかを確かめます（4rtofl/Gasho.Epic#1841）。起動できないときは、セッションにその理由を出します（`SessionInfo.sandboxProblem`）。app-server の道では、同じことを `command/exec` で確かめます。サンドボックスの設定もマシンの設定も変えません。チャットと `agent-full-access`、サンドボックスの種類が分からない mode（権限プロファイルなど）では確かめず、その mode に変えたときは、前に出した理由も消します。
 
 ## 過去の会話（4rtofl/Gasho.Daemon#347）
 

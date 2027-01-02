@@ -39,7 +39,7 @@ use crate::codex_map::{
     user_input, whole_text,
 };
 use crate::codex_permissions::{
-    NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK, Permission, Preset, Settings,
+    NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK, Permission, Preset, Settings, with_defaults,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_sandbox::{self, Probed};
@@ -432,7 +432,8 @@ impl Thread {
     /// Takes its sandbox as Codex tells it; whether it is another, of which nothing is known yet.
     fn take_sandbox_policy(&mut self, settings: &Value) -> bool {
         let policy = codex_sandbox::policy_of(settings);
-        if policy == self.sandbox_policy {
+        // Codex tells the fields that what it was given leaves out (permit).
+        if policy.as_ref().map(with_defaults) == self.sandbox_policy.as_ref().map(with_defaults) {
             return false;
         }
         self.sandbox_policy = policy;
@@ -466,10 +467,12 @@ impl Thread {
         }
     }
 
-    /// The person chose `preset`, and it has it.
-    fn permit(&mut self, preset: Preset) {
+    /// The person chose `preset`, and it has it; whether its sandbox is another now, of which nothing is known yet.
+    fn permit(&mut self, preset: Preset) -> bool {
         self.permission.chose(preset);
         self.access = self.permission.access();
+        let given = self.permission.params(&self.info.session_id, preset);
+        self.take_sandbox_policy(&given)
     }
 
     /// What thread/start and thread/resume say of the thread (`r`: their answer).
@@ -3297,22 +3300,34 @@ impl CodexSessions {
         inner.threads.get(id).map(|t| t.permission.clone()).unwrap_or_default()
     }
 
-    /// Has the thread run with `preset` from its next turn on. The caller holds its `permitting`.
-    async fn permit(&self, rpc: &CodexRpc, id: &str, serial: u64, preset: Preset) -> Result<(), RpcError> {
+    /// Has the thread run with `preset` from its next turn on, and its sandbox probed when that is another. The caller
+    /// holds its `permitting`.
+    async fn permit(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        id: &str,
+        serial: u64,
+        preset: Preset,
+    ) -> Result<(), RpcError> {
         let Some(params) = self.lock().thread(id, serial).map(|t| t.permission.params(id, preset)) else {
             return Ok(());
         };
         // Codex answers "{}", and tells what the thread has (thread/settings/updated) only when that changed: it has
         // what it was given once it answers without an error.
         rpc.request(SETTINGS_UPDATE, params).await?;
-        if let Some(t) = self.lock().thread(id, serial) {
-            t.permit(preset);
+        // One that is being loaded again is probed once it is (try_resume).
+        let probe = self
+            .lock()
+            .thread(id, serial)
+            .is_some_and(|t| t.permit(preset) && t.permitted);
+        if probe {
+            self.schedule_sandbox_probe(rpc, id, serial);
         }
         Ok(())
     }
 
     /// Gives the thread, about to be sent an input, what the person narrowed it to when Codex did not take that.
-    async fn settle(&self, rpc: &CodexRpc, id: &str, serial: u64) -> Result<(), RpcError> {
+    async fn settle(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
         let unsettled = self.lock().thread(id, serial).and_then(|t| t.permission.unsettled());
         match unsettled {
             Some(preset) => self.permit(rpc, id, serial, preset).await,
@@ -3323,7 +3338,7 @@ impl CodexSessions {
     /// Gives the thread, just loaded again, what the person chose for it, when Codex says it has anything else. When
     /// Codex does not take it, the thread is left again as a hibernated one, which says why (wake_failed): it does not
     /// go on with permissions that the person did not choose, whether wider or narrower.
-    async fn permit_again(&self, rpc: &CodexRpc, id: &str, serial: u64) -> Result<(), RpcError> {
+    async fn permit_again(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
         let due = self.lock().thread(id, serial).and_then(|t| t.permission.due_now());
         let Some(preset) = due else {
             if let Some(t) = self.lock().thread(id, serial) {
@@ -3349,6 +3364,7 @@ impl CodexSessions {
             t.pending.clear();
             // What it is loaded with the next time.
             t.permit(preset);
+            t.forget_sandbox_check();
         }
         if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
             log!("could not leave the thread {id} {e}", e = e.logged());

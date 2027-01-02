@@ -5780,11 +5780,13 @@ impl AgySessions {
         for m in heard {
             self.on_incoming(&rpc, m);
         }
-        // It may have told first of the mode it was made in, which it has left for this one.
+        // It may have told first of the mode it was made in, which it has left for this one. That mode's sandbox, if it
+        // is being probed, tells nothing of this one's.
         if let Some(mode) = &chosen_mode
             && let Some(s) = self.lock().session(&fork, serial)
         {
             s.set_mode_told(mode);
+            s.forget_sandbox_check();
             s.note_permission();
             s.permitted(mode);
         }

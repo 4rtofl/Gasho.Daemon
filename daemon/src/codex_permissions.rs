@@ -203,7 +203,7 @@ impl Settings {
 }
 
 /// A sandbox policy with what Codex takes for the fields it leaves out: it always tells them, and need not be told them.
-fn with_defaults(policy: &Value) -> Value {
+pub fn with_defaults(policy: &Value) -> Value {
     let mut policy = policy.clone();
     let defaults = match policy.get("type").and_then(Value::as_str) {
         Some("readOnly") => json!({ "networkAccess": false }),
