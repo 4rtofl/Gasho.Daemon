@@ -227,6 +227,9 @@ pub struct AgyInput {
     /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simplify: Option<bool>,
+    /// The Gassho mode from this input on (session.input's `gasshoMode`), likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gassho_mode: Option<bool>,
 }
 
 /// What an input switches the session to first: one of agy's models (its id), and a thinking level, either one of agy's
@@ -512,6 +515,9 @@ struct Saved {
     /// 「回答を簡略化」 is on (g2/simplify.rs): told with each message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     simplify: bool,
+    /// It is in the Gassho mode (gassho_mode.rs): told with each message, and a fork is in it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gassho_mode: bool,
     #[serde(default)]
     entries: Vec<TranscriptEntry>,
     /// The G2RUSL texts it passed through g2_check (g2.rs): what `entries` keeps of a call is cut.
@@ -2777,6 +2783,7 @@ impl AgySessions {
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
             subtask: options.subtask.clone(),
+            gassho_mode: options.gassho_mode,
             writes_refused,
             account,
             relay: RelayKept::named(relay, resolved.clone()),
@@ -3766,7 +3773,7 @@ impl AgySessions {
         shown.insert(0, TranscriptBlock::Text { cards: None, text });
         // The agent's own commands after "/" are read from the whole of what is sent: nothing is told with one.
         let command = input.text.starts_with('/');
-        let (appended, cwd, named, ran, simplify, due) = {
+        let (appended, cwd, named, ran, simplify, gassho_mode, due) = {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else {
                 return false;
@@ -3794,6 +3801,9 @@ impl AgySessions {
                 s.saved.simplify = on;
                 s.info.simplify = on.then_some(true);
             }
+            if let Some(on) = input.gassho_mode {
+                s.saved.gassho_mode = on;
+            }
             s.turn = Some(prompt);
             s.last_said = None;
             s.spent = None;
@@ -3813,7 +3823,8 @@ impl AgySessions {
             if due.is_some() {
                 s.saved.switched.tell = None;
             }
-            (appended, s.info.cwd.clone(), named, ran, s.saved.simplify, due)
+            let (simplify, gassho_mode) = (s.saved.simplify, s.saved.gassho_mode);
+            (appended, s.info.cwd.clone(), named, ran, simplify, gassho_mode, due)
         };
         let sent = [ran.join("\n\n"), input.text.clone()]
             .into_iter()
@@ -3826,6 +3837,9 @@ impl AgySessions {
         // Not shown (it is not in what was recorded above).
         if simplify && !command {
             blocks.push(json!({ "type": "text", "text": note() }));
+        }
+        if gassho_mode && !command {
+            blocks.push(json!({ "type": "text", "text": crate::gassho_mode::note_on() }));
         }
         if let Some(due) = due {
             blocks.push(json!({ "type": "text", "text": note_of("orchestration", &due.text()) }));
@@ -5161,6 +5175,7 @@ impl AgySessions {
             tools,
             switched,
             subtask,
+            gassho_mode,
             own,
             cursor,
             entries,
@@ -5186,6 +5201,7 @@ impl AgySessions {
                 s.saved.tools,
                 s.saved.switched,
                 s.saved.subtask.clone(),
+                s.saved.gassho_mode,
                 s.saved.account.clone(),
                 s.saved.end_cursor.clone(),
                 s.saved.entries[..upto].to_vec(),
@@ -5246,6 +5262,7 @@ impl AgySessions {
             tools,
             switched,
             subtask,
+            gassho_mode,
             account,
             dropped,
             dropped_said,

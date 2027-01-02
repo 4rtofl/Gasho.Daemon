@@ -38,13 +38,14 @@ use crate::util::{aside, js_len, now_ms, shown};
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
 /// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
-/// "/", be told to simplify its replies, be put in Plan, and be given a goal. It has no "!" (agy asks before every
+/// "/", be told to simplify its replies, be put in the Gassho mode, be put in Plan, and be given a goal. It has no "!" (agy asks before every
 /// command), no work in the background, and is not forked: ACP's session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 6] = [
+const AGY_OPERATIONS: [AgentOperation; 7] = [
     AgentOperation::Effort,
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Simplify,
+    AgentOperation::GasshoMode,
     AgentOperation::Plan,
     AgentOperation::Goal,
 ];
@@ -976,6 +977,7 @@ impl Daemon {
             },
             shell,
             simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             ..AgyInput::default()
         };
         if !files.is_empty() {

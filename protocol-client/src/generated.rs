@@ -564,13 +564,13 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
@@ -578,6 +578,7 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
 ///    "ultracode",
 ///    "fast",
 ///    "simplify",
+///    "gasshoMode",
 ///    "plan",
 ///    "goal",
 ///    "orchestration",
@@ -603,6 +604,8 @@ pub enum AgentOperation {
     Fast,
     #[serde(rename = "simplify")]
     Simplify,
+    #[serde(rename = "gasshoMode")]
+    GasshoMode,
     #[serde(rename = "plan")]
     Plan,
     #[serde(rename = "goal")]
@@ -638,6 +641,7 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Ultracode => f.write_str("ultracode"),
             Self::Fast => f.write_str("fast"),
             Self::Simplify => f.write_str("simplify"),
+            Self::GasshoMode => f.write_str("gasshoMode"),
             Self::Plan => f.write_str("plan"),
             Self::Goal => f.write_str("goal"),
             Self::Orchestration => f.write_str("orchestration"),
@@ -660,6 +664,7 @@ impl ::std::str::FromStr for AgentOperation {
             "ultracode" => Ok(Self::Ultracode),
             "fast" => Ok(Self::Fast),
             "simplify" => Ok(Self::Simplify),
+            "gasshoMode" => Ok(Self::GasshoMode),
             "plan" => Ok(Self::Plan),
             "goal" => Ok(Self::Goal),
             "orchestration" => Ok(Self::Orchestration),
@@ -5078,6 +5083,9 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///        "g2rusl": {
 ///          "type": "boolean"
 ///        },
+///        "gasshoMode": {
+///          "type": "boolean"
+///        },
 ///        "machine": {
 ///          "type": "string"
 ///        },
@@ -5351,6 +5359,9 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///          "items": {
 ///            "$ref": "#/definitions/InputFile"
 ///          }
+///        },
+///        "gasshoMode": {
+///          "type": "boolean"
 ///        },
 ///        "goal": {
 ///          "type": "boolean"
@@ -7532,6 +7543,12 @@ pub enum ClientToHub {
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         g2rusl: ::std::option::Option<bool>,
+        #[serde(
+            rename = "gasshoMode",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        gassho_mode: ::std::option::Option<bool>,
         machine: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
@@ -7635,6 +7652,12 @@ pub enum ClientToHub {
         fast: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         files: ::std::option::Option<::std::vec::Vec<InputFile>>,
+        #[serde(
+            rename = "gasshoMode",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        gassho_mode: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         goal: ::std::option::Option<bool>,
         machine: ::std::string::String,
@@ -13795,13 +13818,13 @@ impl ::std::convert::TryFrom<::std::string::String> for HubUpdateStep {
         value.parse()
     }
 }
-///What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).
+///What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's `gasshoMode`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`).",
+///  "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's `gasshoMode`).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
@@ -13812,7 +13835,8 @@ impl ::std::convert::TryFrom<::std::string::String> for HubUpdateStep {
 ///    "goal",
 ///    "orchestration",
 ///    "files",
-///    "simplify"
+///    "simplify",
+///    "gasshoMode"
 ///  ]
 ///}
 /// ```
@@ -13837,6 +13861,8 @@ pub enum InputFeature {
     Files,
     #[serde(rename = "simplify")]
     Simplify,
+    #[serde(rename = "gasshoMode")]
+    GasshoMode,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -13858,6 +13884,7 @@ impl ::std::fmt::Display for InputFeature {
             Self::Orchestration => f.write_str("orchestration"),
             Self::Files => f.write_str("files"),
             Self::Simplify => f.write_str("simplify"),
+            Self::GasshoMode => f.write_str("gasshoMode"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -13875,6 +13902,7 @@ impl ::std::str::FromStr for InputFeature {
             "orchestration" => Ok(Self::Orchestration),
             "files" => Ok(Self::Files),
             "simplify" => Ok(Self::Simplify),
+            "gasshoMode" => Ok(Self::GasshoMode),
             _ => Err("invalid value".into()),
         }
     }

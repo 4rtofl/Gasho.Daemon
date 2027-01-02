@@ -53,6 +53,9 @@ pub struct QueuedInput {
     /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simplify: Option<bool>,
+    /// The Gassho mode from this input on (session.input's `gasshoMode`), likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gassho_mode: Option<bool>,
     /// Plan mode to switch to first, or to leave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<bool>,
@@ -146,6 +149,9 @@ pub struct ManagedSession {
     /// 「回答を簡略化」 is on (g2/simplify.rs): kept while it hibernates; a fork starts without it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub simplify: bool,
+    /// It is in the Gassho mode (gassho_mode.rs): kept while it hibernates, and a fork is in it too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gassho_mode: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
@@ -304,6 +310,7 @@ impl ManagedSession {
             reads_attachments: false,
             prompt_hook: true,
             simplify: false,
+            gassho_mode: false,
             account: None,
             trusted: false,
             previous_ids: None,
@@ -330,6 +337,7 @@ impl ManagedSession {
             g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
+            gassho_mode: self.gassho_mode,
         }
     }
 
@@ -341,12 +349,14 @@ impl ManagedSession {
             g2rusl,
             orchestration,
             subtask,
+            gassho_mode,
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
         self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;
+        self.gassho_mode = gassho_mode;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.

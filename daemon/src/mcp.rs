@@ -80,6 +80,8 @@ pub struct StartOptions {
     pub orchestration: bool,
     /// It is a subtask that another session gave: what it is kept to.
     pub subtask: Option<Subtask>,
+    /// In the Gassho mode from its first message on (gassho_mode.rs).
+    pub gassho_mode: bool,
 }
 
 impl Tools {

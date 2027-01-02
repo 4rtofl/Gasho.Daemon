@@ -730,6 +730,7 @@ impl Daemon {
             effort: switches.agent_effort.clone(),
             shell,
             simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             fast: switches.fast,
             plan: switches.plan,
             goal: switches.goal,

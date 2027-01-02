@@ -121,6 +121,8 @@ pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
 /// 「回答を簡略化」 asked of a session whose Claude Code an older gasho-daemon started (ManagedSession::prompt_hook).
 const NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。";
+/// The same, of the Gassho mode.
+const GASSHO_NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、合掌モードをまだ Claude に伝えられません。休止から再開すると効きます。";
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 pub(crate) const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
@@ -683,12 +685,14 @@ impl Daemon {
                 tables,
                 g2rusl,
                 orchestration,
+                gassho_mode,
             } => {
                 let d = self.clone();
                 let options = StartOptions {
                     tables: tables == Some(true),
                     g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
+                    gassho_mode: gassho_mode == Some(true),
                     ..StartOptions::default()
                 };
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -748,6 +752,7 @@ impl Daemon {
                 agent_effort,
                 files,
                 simplify,
+                gassho_mode,
                 plan,
                 goal,
                 orchestration,
@@ -763,6 +768,7 @@ impl Daemon {
                     agent_model,
                     agent_effort,
                     simplify,
+                    gassho_mode,
                     plan,
                     goal: goal == Some(true),
                     orchestration,
@@ -1830,16 +1836,19 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat, reads, hooked)) = self.managed().find(session_id).map(|m| {
-            (
-                m.session_id.clone(),
-                m.terminal.clone(),
-                m.hibernated.is_some(),
-                m.is_chat(),
-                m.reads_attachments,
-                m.prompt_hook,
-            )
-        }) else {
+        let Some((id, terminal, hibernated, chat, reads, hooked, gassho_mode)) =
+            self.managed().find(session_id).map(|m| {
+                (
+                    m.session_id.clone(),
+                    m.terminal.clone(),
+                    m.hibernated.is_some(),
+                    m.is_chat(),
+                    m.reads_attachments,
+                    m.prompt_hook,
+                    m.gassho_mode,
+                )
+            })
+        else {
             return error(
                 "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
             );
@@ -1913,6 +1922,7 @@ impl Daemon {
                 ultracode: switches.ultracode,
                 fast: switches.fast,
                 simplify: switches.simplify,
+                gassho_mode: switches.gassho_mode,
                 plan: switches.plan,
                 orchestration,
                 while_busy: plain,
@@ -1924,7 +1934,11 @@ impl Daemon {
         self.save_managed().await;
         let expired = self.expired_warning(&id);
         // One that comes back is started with the hook.
-        let untold = (switches.simplify == Some(true) && !hibernated && !hooked).then(|| NOT_TOLD.to_string());
+        let hookless = !hibernated && !hooked;
+        let untold = (switches.simplify == Some(true) && hookless).then(|| NOT_TOLD.to_string());
+        // The screen says the mode with every input: told of only as it is turned on.
+        let gassho_untold =
+            (switches.gassho_mode == Some(true) && !gassho_mode && hookless).then(|| GASSHO_NOT_TOLD.to_string());
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
@@ -1964,6 +1978,7 @@ impl Daemon {
         warnings.extend(failed);
         warnings.extend(expired);
         warnings.extend(untold);
+        warnings.extend(gassho_untold);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1998,7 +2013,7 @@ impl Daemon {
     }
 
     /// What Claude is told with a message that reaches it (Received::Prompt): the hook's answer, once with what the
-    /// person switched the orchestration tools to, and while they want simpler replies.
+    /// person switched the orchestration tools to, and while they want simpler replies or are in the Gassho mode.
     pub(crate) fn told_with_prompt(self: &Arc<Self>, payload: &Value) -> Option<Value> {
         let text = |key| payload.get(key).and_then(Value::as_str);
         let mut told = Vec::new();
@@ -2019,6 +2034,9 @@ impl Daemon {
             }
             if m.simplify {
                 told.push(crate::g2::simplify::TOLD.to_string());
+            }
+            if m.gassho_mode {
+                told.push(crate::gassho_mode::ON_RULE.to_string());
             }
         }
         (!told.is_empty()).then(|| {
@@ -2459,6 +2477,11 @@ impl Daemon {
                     && let Some(m) = self.managed().get_mut(id)
                 {
                     m.simplify = on;
+                }
+                if let Some(on) = item.gassho_mode
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.gassho_mode = on;
                 }
                 if needed.model.is_some() || needed.effort.is_some() {
                     self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
@@ -4330,6 +4353,8 @@ pub struct Switches {
     /// 「回答を簡略化」 (session.input's `simplify`), for any agent: nothing to switch, only what it is told from this
     /// message on.
     pub simplify: Option<bool>,
+    /// The Gassho mode (session.input's `gasshoMode`), likewise.
+    pub gassho_mode: Option<bool>,
     /// Plan, the text as the session's goal, and whether the orchestration tools answer (session.input's `plan`, `goal`
     /// and `orchestration`), for any agent that has them.
     pub plan: Option<bool>,

@@ -48,6 +48,7 @@ mod fast_setting;
 mod files;
 mod folders;
 mod g2;
+mod gassho_mode;
 mod git;
 mod git_graph;
 mod github;

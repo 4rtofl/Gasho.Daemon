@@ -208,6 +208,14 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 - Codex（app-server）：`turn/start` の前に `thread/inject_items` で、developer の発言として渡す
 - ACP（Antigravity・Qwen Code・codex-acp）：発言の後ろに、目印（`<gasho-note kind="simplify">`）で囲んだ block を足す。会話を読み直すと発言に混ざるので、目印で外す。`/` で始まる発言（エージェントのコマンド）には足さない
 
+### 合掌モード（#651）
+
+オンのあいだ、返答の飾りの絵文字を 🙏 だけにし、利用者に何かをお願いするときに 1 回だけ使うように、エージェントに伝えます（4rtofl/Gasho.Epic#2263）。`session.launch` の `gasshoMode: true` で、はじめからオンにし、`session.input` の `gasshoMode`（true・false）で替えます。付けない入力では、何も変えません。休止・gasho-daemon の起動し直し・フォークのあとも同じです。オーケストレーションで任せた子・仕事を引き継いだ先・自動化・`gasho-daemon session launch` で始めたセッションは、オフで始まります。画面は、`features` と `agents.*.operations` の `gasshoMode` を見て送ります。文は `gassho_mode.rs` の `ON_RULE` と `OFF_RULE` です。
+
+- Claude Code：「回答を簡略化」と同じ hook の `additionalContext` で、発言ごとに伝える
+- ACP（Antigravity・Qwen Code・codex-acp）：「回答を簡略化」と同じく、発言の後ろに、目印（`<gasho-note kind="gassho-mode">`）で囲んだ block を足す。`/` で始まる発言には足さない
+- Codex（app-server）：`thread/inject_items` で渡した文はスレッドに残るので、替わったときだけ、次の発言の前に 1 回渡す（オンで `ON_RULE`、オフで `OFF_RULE`）。伝えたかどうかは記録の `gasshoTold` に持つ。渡せなかったときも発言は送り、次の発言でもう一度渡す
+
 ### 入力からの Plan・Fast・ゴール・オーケストレーションの切り替え（#585）
 
 `session.input` の `plan`・`fast`・`goal`・`orchestration` で、エージェントのモードと道具を、会話の途中で切り替えます（4rtofl/Gasho.Epic#2100）。画面は、`inputFeatures`（gasho-daemon が受けるもの）と `agents.*.operations`（そのエージェントで使えるもの）の両方にあるものだけを送ります。付けない入力では、何も変えません。いまの値は `SessionInfo` の `plan`・`fast`・`orchestration` で、エージェントが自分で変えたときも合わせます。

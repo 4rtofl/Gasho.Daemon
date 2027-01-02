@@ -229,13 +229,14 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
         "simplify",
+        "gasshoMode",
         "plan",
         "goal",
         "orchestration",
@@ -3037,6 +3038,9 @@
             "g2rusl": {
               "type": "boolean"
             },
+            "gasshoMode": {
+              "type": "boolean"
+            },
             "machine": {
               "type": "string"
             },
@@ -3309,6 +3313,9 @@
                 "$ref": "#/definitions/InputFile"
               },
               "type": "array"
+            },
+            "gasshoMode": {
+              "type": "boolean"
             },
             "goal": {
               "type": "boolean"
@@ -7488,9 +7495,13 @@
         {
           "const": "simplify",
           "type": "string"
+        },
+        {
+          "const": "gasshoMode",
+          "type": "string"
         }
       ],
-      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified (session.input's `simplify`)."
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's `gasshoMode`)."
     },
     "InputFile": {
       "additionalProperties": false,

@@ -132,18 +132,19 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 9] = [
+const INPUT_FEATURES: [InputFeature; 10] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
     InputFeature::Fast,
     InputFeature::Files,
     InputFeature::Simplify,
+    InputFeature::GasshoMode,
     InputFeature::Plan,
     InputFeature::Goal,
     InputFeature::Orchestration,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 13] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 14] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
@@ -154,20 +155,22 @@ const CLAUDE_OPERATIONS: [AgentOperation; 13] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Simplify,
+    AgentOperation::GasshoMode,
     AgentOperation::Plan,
     AgentOperation::Goal,
     AgentOperation::Orchestration,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
 /// runs a command, it can be forked, the work it runs in the background is shown, and it can be told to simplify its
-/// replies, put in Plan, given a goal and given the orchestration tools.
-const CODEX_OPERATIONS: [AgentOperation; 9] = [
+/// replies, put in the Gassho mode, put in Plan, given a goal and given the orchestration tools.
+const CODEX_OPERATIONS: [AgentOperation; 10] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
     AgentOperation::Background,
     AgentOperation::Simplify,
+    AgentOperation::GasshoMode,
     AgentOperation::Plan,
     AgentOperation::Goal,
     AgentOperation::Orchestration,
