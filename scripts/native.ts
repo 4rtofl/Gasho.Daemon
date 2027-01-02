@@ -59,6 +59,8 @@ export const SOURCES = [
   "g2rusl/src",
   // Of its fixtures, the good ones: g2_guide's examples are among them (daemon/src/g2/guide.rs).
   "g2rusl/fixtures/good",
+  "log/Cargo.toml",
+  "log/src",
   "os/Cargo.toml",
   "os/src",
   "plugin-host/Cargo.toml",

@@ -29,7 +29,7 @@ use tokio::sync::OnceCell;
 use crate::log;
 use crate::managed::{NO_EXPANSION, scope_args, signal};
 use crate::screen::{Screen, read_screen};
-use crate::util::{Run, run};
+use crate::util::{Run, aside, filed, run, terminal_label};
 
 /// The size of a terminal while nobody is attached: that of zellij's background sessions, which the screen readers know.
 pub const TERMINAL_COLS: u16 = 50;
@@ -226,8 +226,9 @@ impl Terminals {
     }
 
     /// Starts `file args…` in `cwd` in a new terminal named `name`, in a systemd scope of its own where the user's
-    /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log) if it
-    /// does not. A terminal of that name that runs is left as it is, and the start refused.
+    /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log, as a line
+    /// of the log has it: `util::aside`) if it does not. A terminal of that name that runs is left as it is, and the
+    /// start refused.
     pub async fn start_terminal(&self, o: TerminalStart) -> Result<i64, String> {
         let scope = o.name.clone();
         self.start_sized(o, &scope, TERMINAL_COLS, TERMINAL_ROWS).await
@@ -239,15 +240,16 @@ impl Terminals {
         gasho_os::fs::create_private_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let socket = self.socket_of(&o.name);
         if socket.as_os_str().len() > MAX_PATH_BYTES {
+            let label = terminal_label(&o.name);
             return Err(format!(
-                "the path of the terminal's socket is too long: {}",
-                socket.display()
+                "the path of the terminal's socket is too long: {}/{label}.sock",
+                self.dir.display()
             ));
         }
         // Before any of the files is written: they are that terminal's.
         match LocalStream::connect(&socket).await {
             Err(e) if nobody_listens(e.kind()) => {}
-            _ => return Err(format!("the terminal {} runs already", o.name)),
+            _ => return Err(format!("the terminal {} runs already", terminal_label(&o.name))),
         }
         let config = json!({
             "name": o.name,
@@ -337,12 +339,14 @@ impl Terminals {
         }
         Err(format!(
             "the terminal {} did not start{}{}",
-            o.name,
-            failed.map(|f| format!(" ({f})")).unwrap_or_default(),
+            terminal_label(&o.name),
+            // Its host runs, and gave no answer in HOST_START; stdout has the line as it was.
+            failed.map_or_else(|| filed(" (timeout)"), |f| format!(" ({f})")),
             if tail.is_empty() {
                 String::new()
             } else {
-                format!(":\n{tail}")
+                // What the host and its program said.
+                format!(":\n{}", aside(tail))
             }
         ))
     }
@@ -483,7 +487,11 @@ async fn host_runs(host: &Path) -> bool {
     match run(&host.to_string_lossy(), &["--version"], &o).await {
         Ok(_) => true,
         Err(e) => {
-            log!("the terminal host {} does not run here ({})", host.display(), e.message);
+            log!(
+                "the terminal host {} does not run here ({})",
+                host.display(),
+                e.logged()
+            );
             false
         }
     }

@@ -26,7 +26,7 @@ use gasho_protocol::{AgentStatus, GitIdentity, SetupToolId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::util::{Run, RunError, run};
+use crate::util::{Run, RunError, aside, run};
 
 /// How long an installer may take: they download some hundreds of MB.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -718,6 +718,19 @@ pub fn for_log(text: &str) -> String {
         .map(|r| r.replace_all(text, "…").into_owned())
         .unwrap_or_default();
     crate::accounts::redacted(&words)
+}
+
+/// A failure of these in a line of the log: this module's own words, up to the first "：" or line break, and then what a
+/// program or a server said, which the files of the log do not keep.
+pub fn logged(why: &str) -> String {
+    let text = for_log(why);
+    match text.find(['：', '\n']) {
+        Some(at) => {
+            let end = at + text[at..].chars().next().map_or(0, char::len_utf8);
+            format!("{}{}", &text[..end], aside(&text[end..]))
+        }
+        None => text,
+    }
 }
 
 // ---- Git ----

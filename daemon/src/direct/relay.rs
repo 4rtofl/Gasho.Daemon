@@ -25,8 +25,8 @@ use super::record::{self, Log, Record};
 use super::{Direct, notify};
 use crate::hub_client::{Hub, HubEvent};
 use crate::js;
-use crate::log;
 use crate::util::{js_len, non_empty, now_ms};
+use crate::{log, log_warn};
 
 mod latest;
 mod terminals;
@@ -490,7 +490,7 @@ impl Relay {
         if std::mem::take(&mut self.log_waits) {
             self.log.trim(now_ms());
             if let Err(e) = record::write_log(&self.state_dir, &self.log) {
-                log!("direct: {e}");
+                log_warn!("direct: {e}");
             }
         }
     }

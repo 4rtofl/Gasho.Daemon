@@ -9,8 +9,10 @@
 // tests aside): what needs to know of sessions, agents or accounts goes to the module that has them.
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gasho_log::{Level, Redactor};
 use gasho_os::process;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -47,19 +49,218 @@ pub fn iso_time(ms: i64) -> String {
     )
 }
 
-/// The daemon's log line on stdout, as util.ts's `log` prints it. The tests also find it in LOGGED.
+/// The daemon's log line: on stdout, as util.ts's `log` prints it, and in the files of the log (docs/logs.md) without
+/// what is put `aside`. Its level is told from its words (`level_of`). The tests also find it in LOGGED, and as the files
+/// have it in KEPT.
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => {{
-        let line = format!($($arg)*);
-        #[cfg(test)]
-        $crate::util::LOGGED.lock().unwrap().push(line.clone());
-        $crate::util::print_log(&line)
-    }};
+    ($($arg:tt)*) => { $crate::util::write_log(None, module_path!(), &format!($($arg)*)) };
 }
 
-/// Prints a line of the log. One that cannot be written (the log is on a full disk) is dropped: println! panics then,
-/// and the release build aborts on a panic.
+/// `log!` as a warning, whatever its words.
+#[macro_export]
+macro_rules! log_warn {
+    ($($arg:tt)*) => { $crate::util::write_log(Some(gasho_log::Level::Warn), module_path!(), &format!($($arg)*)) };
+}
+
+/// `log!` as an error.
+#[macro_export]
+macro_rules! log_error {
+    ($($arg:tt)*) => { $crate::util::write_log(Some(gasho_log::Level::Error), module_path!(), &format!($($arg)*)) };
+}
+
+/// A line for stdout alone, and not for one that is kept (KEPT_STDOUT): one that came from outside whole, as a plugin's
+/// output.
+#[macro_export]
+macro_rules! log_local {
+    ($($arg:tt)*) => { $crate::util::show_log(&format!($($arg)*)) };
+}
+
+/// What `aside` and `filed` put around a text: noncharacters, which no text has.
+const ASIDE: [char; 2] = ['\u{fdd0}', '\u{fdd1}'];
+const FILED: [char; 2] = ['\u{fdd2}', '\u{fdd3}'];
+
+/// `text` as a part of a line between these marks, without any mark in it.
+fn between(marks: [char; 2], text: &str) -> String {
+    let marked = |c: char| ASIDE.contains(&c) || FILED.contains(&c);
+    format!("{}{}{}", marks[0], text.replace(marked, ""), marks[1])
+}
+
+/// A part of a line of the log that stdout shows and the files do not keep ("…" in its place): what was said in a
+/// conversation or typed into one, the names made from it, as a session's, and what another program, a plugin or a server
+/// says, which may have any of it. Nothing in its form tells it from what may be kept.
+pub fn aside(text: impl std::fmt::Display) -> String {
+    between(ASIDE, &shown(&text.to_string()))
+}
+
+/// A part of a line of the log that the files have and stdout does not, whose lines stay as they were before there were
+/// files: what stands for a part put `aside`, as the id of a session or the exit code of a command.
+pub fn filed(text: impl std::fmt::Display) -> String {
+    between(FILED, &shown_and_kept(&text.to_string()).1)
+}
+
+/// A session, or an automation, in a line of the log that has its name and its id: the files do not keep its name.
+pub fn named(name: &str, id: &str) -> String {
+    format!("{} ({id})", aside(name))
+}
+
+/// A session, or an automation, in a line of the log that has its name alone: the files have its id.
+pub fn by_name(name: &str, id: &str) -> String {
+    format!("{}{}", aside(name), filed(format!(" ({id})")))
+}
+
+/// A session's terminal in a line of the log: its name holds the start of the session's (managed::terminal_name), which
+/// the files do not keep, and an end of its own.
+pub fn terminal_label(terminal: &str) -> String {
+    match terminal.strip_prefix("gasho-").and_then(|t| t.rsplit_once('-')) {
+        Some((name, end)) => format!("gasho-{}-{end}", aside(name)),
+        None => aside(terminal),
+    }
+}
+
+/// What was being done as `e` failed, for a line of the log: the files have `stage` before `e`, which may keep nothing of
+/// what another program said but a code.
+pub fn at_stage(stage: &str, e: impl std::fmt::Display) -> String {
+    format!("{}{e}", filed(format!("{stage}: ")))
+}
+
+/// Why JSON could not be read, in a line of the log. What does not fit the type it is read as is quoted, and may be
+/// anything the JSON has: the files of the log have where it is.
+pub fn json_error(e: &serde_json::Error) -> String {
+    if !e.is_data() {
+        return e.to_string();
+    }
+    // A value read already, and not a text, has no lines.
+    let at = match e.line() {
+        0 => String::new(),
+        line => format!(", at line {line} column {}", e.column()),
+    };
+    format!("{}{}", aside(e), filed(format!(" (a value that does not fit{at})")))
+}
+
+/// Why it panicked, in a line of the log: the files do not keep the text that std quotes when it could not be cut where
+/// it was asked to. (gasho-log leaves it out of the line of the panic itself.)
+pub fn panic_reason(reason: &str) -> String {
+    let told = gasho_log::without_quoted(reason);
+    match &reason[told.len()..] {
+        "" => reason.into(),
+        quoted => format!("{told}{}", aside(quoted)),
+    }
+}
+
+/// A text with parts put `aside` or `filed`, as a person sees it.
+pub fn shown(text: &str) -> String {
+    shown_and_kept(text).0
+}
+
+/// A line of the log as its files keep it.
+#[cfg(test)]
+pub fn kept(line: &str) -> String {
+    shown_and_kept(line).1
+}
+
+/// A line of the log as stdout shows it, and as the files keep it. Of a text that was cut, a part may have lost its end.
+pub fn shown_and_kept(line: &str) -> (String, String) {
+    let mut shown = String::with_capacity(line.len());
+    let mut kept = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find([ASIDE[0], FILED[0]]) {
+        let (before, marked) = rest.split_at(at);
+        shown.push_str(before);
+        kept.push_str(before);
+        let is_aside = marked.starts_with(ASIDE[0]);
+        let [start, end] = if is_aside { ASIDE } else { FILED };
+        let marked = &marked[start.len_utf8()..];
+        let (part, after) = marked.split_once(end).unwrap_or((marked, ""));
+        if is_aside {
+            shown.push_str(part);
+            kept.push('…');
+        } else {
+            kept.push_str(part);
+        }
+        rest = after;
+    }
+    shown.push_str(rest);
+    kept.push_str(rest);
+    (shown, kept)
+}
+
+/// The words of a line that tells of a failure.
+const FAILURES: [&str; 14] = [
+    "could not ",
+    "cannot ",
+    "failed",
+    "refused",
+    "rejected",
+    "did not start",
+    "did not take",
+    "did not tell",
+    "does not run",
+    "gave no ",
+    "not sent",
+    "nothing came from",
+    "disconnected",
+    "too large",
+];
+
+/// The level of a line, from its words: a warning when it tells of a failure.
+fn level_of(line: &str) -> Level {
+    if FAILURES.iter().any(|w| line.contains(w)) {
+        Level::Warn
+    } else {
+        Level::Info
+    }
+}
+
+/// Set in `run` when stdout is a plain file (runlog.rs), as launchd's is: what is on it is kept, so it has the lines as
+/// the files of the log have them, also with those turned off. This hides their secrets then.
+pub static KEPT_STDOUT: OnceLock<Redactor> = OnceLock::new();
+
+/// Writes a line of `log!`, from `module`.
+pub fn write_log(level: Option<Level>, module: &str, line: &str) {
+    let (shown, kept) = shown_and_kept(line);
+    write_log_as(level, module, &shown, &kept);
+}
+
+/// A line that stdout has as `shown`, and the files in other words, as `kept`.
+pub fn write_log_as(level: Option<Level>, module: &str, shown: &str, kept: &str) {
+    let level = level.unwrap_or_else(|| level_of(kept));
+    let from = module.split_once("::").map_or("main", |(_, m)| m);
+    #[cfg(test)]
+    {
+        // A test that failed while it looked at them does not have the others fail too.
+        let logged = LOGGED.lock();
+        logged.unwrap_or_else(|e| e.into_inner()).push(shown.into());
+        let all = KEPT.lock();
+        all.unwrap_or_else(|e| e.into_inner())
+            .push((level, from.into(), kept.into()));
+    }
+    let secrets = KEPT_STDOUT.get();
+    let shown = if secrets.is_some() { kept } else { shown };
+    match (gasho_log::global(), secrets) {
+        (Some(log), _) => log.write_as(level, from, kept, shown),
+        (None, Some(secrets)) => print_log(&secrets.redact(shown)),
+        (None, None) => print_log(shown),
+    }
+}
+
+/// Shows a line of `log_local!`.
+pub fn show_log(line: &str) {
+    let line = shown(line);
+    #[cfg(test)]
+    LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
+    if KEPT_STDOUT.get().is_some() {
+        return;
+    }
+    match gasho_log::global() {
+        Some(log) => log.only_mirror(level_of(&line), &line),
+        None => print_log(&line),
+    }
+}
+
+/// Prints a line of the log, without files of it: in every command but `run`, and in `run` with them turned off
+/// (runlog.rs). One that cannot be written (stdout is on a full disk) is dropped: println! panics then, and the release
+/// build aborts on a panic.
 pub fn print_log(line: &str) {
     let line = format!("{} [gasho-daemon] {line}\n", iso_time(now_ms()));
     // The test harness keeps what print! writes with the test, but not what is written to stdout itself.
@@ -72,10 +273,61 @@ pub fn print_log(line: &str) {
     }
 }
 
-/// Every line logged so far by the tests running in this process (all of them, at once): for those that check that
-/// something is never logged.
+/// Every line logged so far by the tests running in this process (all of them, at once), as stdout shows it: for those
+/// that check that something is never logged.
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// LOGGED, as the files of the log keep it: the level, from where, and the text.
+#[cfg(test)]
+pub static KEPT: std::sync::Mutex<Vec<(Level, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The lines of LOGGED with `what`.
+#[cfg(test)]
+pub fn shown_with(what: &str) -> Vec<String> {
+    let all = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().filter(|l| l.contains(what)).cloned().collect()
+}
+
+/// The lines of KEPT with `what`.
+#[cfg(test)]
+pub fn kept_with(what: &str) -> Vec<String> {
+    let all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .map(|(_, _, l)| l)
+        .filter(|l| l.contains(what))
+        .cloned()
+        .collect()
+}
+
+/// Checks that `line` was logged with `why`, which ends with what an agent offers, and that the files of the log have it
+/// without that.
+#[cfg(all(test, unix))]
+pub fn assert_logged_without_offers(line: &str, why: &str) {
+    let (before, offered) = why.rsplit_once("のは ").unwrap_or_else(|| panic!("{why}"));
+    assert!(offered.contains('・') && offered.ends_with(" です。"), "{why}");
+    assert_logged(&format!("{line} {why}"), &format!("{line} {before}のは … です。"));
+}
+
+/// Checks that stdout has had the line `shown`, and the files of the log the line `kept`.
+#[cfg(test)]
+pub fn assert_logged(shown: &str, kept: &str) {
+    for (place, line, all) in [
+        ("stdout has", shown, shown_with("")),
+        ("the files have", kept, kept_with("")),
+    ] {
+        let last = &all[all.len().saturating_sub(40)..];
+        assert!(
+            all.iter().any(|l| l == line),
+            "{place} no {line:?}, and last: {last:#?}"
+        );
+    }
+}
+
+/// The end of a test's program (sh) whose stderr a test needs: it goes past this only once what it wrote there before has
+/// been read, as no pipe holds so much. `plan_usage::run_claude` does not wait for what is not read when it ends.
+#[cfg(all(test, unix))]
+pub const UNTIL_READ: &str = "head -c 200000 /dev/zero | tr '\\0' ' ' >&2";
 
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
@@ -326,6 +578,28 @@ pub struct RunError {
     pub stdout: String,
     pub stderr: String,
     pub message: String,
+    /// It was not started: `message` is the system's.
+    pub unstarted: bool,
+}
+
+impl RunError {
+    /// It, in a line of the log: its message has what the command was given and said, so the files have how it ended.
+    pub fn logged(&self) -> String {
+        self.logged_as(&self.message)
+    }
+
+    /// `logged`, with `text` for its message.
+    pub fn logged_as(&self, text: impl std::fmt::Display) -> String {
+        if self.unstarted {
+            return text.to_string();
+        }
+        let how = match self.code {
+            _ if self.killed => "stopped, as it took too long or wrote too much".to_string(),
+            Some(code) => format!("exit code {code}"),
+            None => "no exit code".to_string(),
+        };
+        format!("{}{}", aside(text), filed(format!(" ({how})")))
+    }
 }
 
 /// How to run a command (execFile's options, and exec.ts's).
@@ -405,6 +679,7 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
             return Err(RunError {
                 not_found: e.kind() == std::io::ErrorKind::NotFound,
                 message: format!("{cmd}: {e}"),
+                unstarted: true,
                 ..RunError::default()
             });
         }
@@ -484,6 +759,106 @@ async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    // 4rtofl/Gasho.Daemon#637: what was said in a conversation is not told from what may be kept by its form.
+    #[test]
+    fn what_is_put_aside_is_shown_and_is_not_kept() {
+        let name = aside("Merger with Contoso");
+        crate::log!("removed session {name} (s-aside-1); closed its terminal {}", "t1");
+        let shown = LOGGED.lock().unwrap().clone();
+        assert!(shown.contains(&"removed session Merger with Contoso (s-aside-1); closed its terminal t1".to_string()));
+        let kept = |of: &str| {
+            let all = KEPT.lock().unwrap();
+            all.iter().find(|(_, _, l)| l.contains(of)).cloned()
+        };
+        let (level, from, text) = kept("s-aside-1").unwrap();
+        assert_eq!(text, "removed session … (s-aside-1); closed its terminal t1");
+        assert_eq!((level, from.as_str()), (Level::Info, "util::tests"));
+
+        // Whole lines, and a part that holds the marks itself: nothing of it gets out.
+        crate::log_local!("a plugin says s-aside-2");
+        assert!(LOGGED.lock().unwrap().iter().any(|l| l == "a plugin says s-aside-2"));
+        assert!(kept("s-aside-2").is_none());
+        let marked = aside(format!("a{}b{}c", aside("x"), aside("y")));
+        crate::log!("s-aside-3 {marked} d");
+        assert_eq!(kept("s-aside-3").unwrap().2, "s-aside-3 … d");
+        assert_eq!(shown_and_kept(&marked), ("axbyc".to_string(), "…".to_string()));
+        // Marks that came with the text from outside end nothing.
+        let outside = aside("a\u{fdd1}b\u{fdd3}c");
+        assert_eq!(shown_and_kept(&outside), ("abc".to_string(), "…".to_string()));
+        assert_eq!(
+            shown_and_kept("nothing aside"),
+            ("nothing aside".into(), "nothing aside".into())
+        );
+    }
+
+    #[test]
+    fn what_is_filed_is_in_the_files_alone_also_within_what_is_put_aside() {
+        let both = |line: &str| {
+            let (shown, kept) = shown_and_kept(line);
+            [shown, kept]
+        };
+        let name = by_name("Merger", "s-1");
+        assert_eq!(
+            both(&format!("\"{name}\" ended")),
+            ["\"Merger\" ended", "\"… (s-1)\" ended"]
+        );
+        assert_eq!(both(&aside(&name)), ["Merger", "…"]);
+        assert_eq!(both(&filed(&name)), ["", "… (s-1)"]);
+        // Cut before the end of a part.
+        let cut = |marked: String| marked[..marked.len() - ASIDE[1].len_utf8() - 1].to_string();
+        assert_eq!(both(&cut(aside("Merger"))), ["Merge", "…"]);
+        assert_eq!(both(&cut(filed("s-1"))), ["", "s-"]);
+    }
+
+    // 4rtofl/Gasho.Daemon#637: a command's error has what it was given and said.
+    #[tokio::test]
+    async fn the_files_of_the_log_have_how_a_command_ended_and_not_what_it_said() {
+        let sh = async |script: &str| {
+            let o = Run {
+                timeout: Duration::from_millis(500),
+                ..Run::default()
+            };
+            run("sh", &["-c", script], &o).await.unwrap_err()
+        };
+        let failed = sh("echo Contoso >&2; exit 3").await.logged();
+        assert_eq!(kept(&failed), "… (exit code 3)");
+        assert_eq!(
+            shown(&failed),
+            "Command failed: sh -c echo Contoso >&2; exit 3\nContoso\n"
+        );
+        let stopped = sh("exec sleep 600").await.logged();
+        assert_eq!(kept(&stopped), "… (stopped, as it took too long or wrote too much)");
+        let unstarted = run("/no/such/program", &["Contoso"], &Run::default())
+            .await
+            .unwrap_err();
+        assert_eq!(kept(&unstarted.logged()), unstarted.message);
+        assert!(!unstarted.message.contains("Contoso"), "{}", unstarted.message);
+    }
+
+    #[test]
+    fn a_line_that_tells_of_a_failure_is_a_warning_whatever_a_name_in_it_says() {
+        for (line, level) in [
+            ("could not save /a/b No space left on device", Level::Warn),
+            ("cannot read /a/b; starting without it", Level::Warn),
+            ("plugin x: run failed: no", Level::Warn),
+            ("the Gasho server rejected this machine (no)", Level::Warn),
+            ("hub: disconnected (1006 )", Level::Warn),
+            ("hub: connected to wss://a/ws/daemon", Level::Info),
+            ("hibernated … (s1)", Level::Info),
+            ("session.launch in /home/me/a from the control socket", Level::Info),
+        ] {
+            assert_eq!(level_of(line), level, "{line}");
+        }
+        crate::log!("hibernated {} (s-level-1)", aside("why it failed"));
+        crate::log_warn!("all is well (s-level-2)");
+        crate::log_error!("all is well (s-level-3)");
+        let kept = KEPT.lock().unwrap();
+        let of = |id: &str| kept.iter().find(|(_, _, l)| l.contains(id)).unwrap().0;
+        assert_eq!(of("s-level-1"), Level::Info);
+        assert_eq!(of("s-level-2"), Level::Warn);
+        assert_eq!(of("s-level-3"), Level::Error);
+    }
 
     // 4rtofl/Gasho.Epic#1590: what this process has open to write, a child that another thread starts has open too, until
     // its exec; and Linux runs no program that is open to write (ETXTBSY, "Text file busy").

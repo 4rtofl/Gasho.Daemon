@@ -190,12 +190,15 @@ pub fn write_key(file: &Path, key: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         gasho_os::fs::create_private_dir_all(dir)?;
     }
+    crate::runlog::hide(key);
     crate::terminal::write_private(file, &format!("{key}\n"))?;
     // One left there keeps its mode when opened.
     gasho_os::fs::make_private(file)
 }
 
-/// The key kept in `file`.
+/// The key kept in `file`; from then on, no line of the log has it.
 pub fn read_key(file: &Path) -> Option<String> {
-    key_of(&std::fs::read_to_string(file).ok()?).ok()
+    let key = key_of(&std::fs::read_to_string(file).ok()?).ok()?;
+    crate::runlog::hide(&key);
+    Some(key)
 }

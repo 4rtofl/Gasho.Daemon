@@ -849,6 +849,12 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
         r["error"],
         "Codex のセッションを起動できませんでした：Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。"
     );
+    // 4rtofl/Gasho.Daemon#637: the files of the log have what was asked for, and not what Codex said: the model of its
+    // config and the levels it offers.
+    crate::util::assert_logged(
+        "could not start a session of Codex Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。",
+        "could not start a session of Codex Codex（…）は Effort「xhigh」を受け付けません。受け付けるのは … です。",
+    );
     // From Gasho's screen, as before: its effort level is not given to Codex.
     let r = ask(
         &d,
@@ -1034,8 +1040,17 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
             (&json!("gpt-b"), &json!({ "model_reasoning_effort": "low" })),
         ]
     );
+    // 4rtofl/Gasho.Daemon#637: the files of the log have what was asked for, and not what Codex offers.
+    let logged = |r: &Value| {
+        let error = r["error"].as_str().unwrap();
+        let why = error
+            .strip_prefix("Codex のセッションを起動できませんでした：")
+            .unwrap();
+        crate::util::assert_logged_without_offers("could not start a session of Codex", why);
+    };
     // An effort level the model asked for does not have.
     let r = control("gpt-b", Some("high")).await;
+    logged(&r);
     assert!(
         r["error"].as_str().unwrap().contains("Codex（gpt-b）は Effort「high」"),
         "{r}"
@@ -1046,6 +1061,7 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
     assert_eq!(r["ok"], false, "{r}");
     let said = r["error"].as_str().unwrap();
     assert!(said.contains("「gpt-gone」") && said.contains("gpt-a・gpt-b"), "{said}");
+    logged(&r);
     // An alias of Claude Code's is none of Codex's either (only a screen's is left: a plugin may send one with any agent).
     let r = control("opus", None).await;
     assert_eq!(r["ok"], false, "{r}");
@@ -2087,6 +2103,12 @@ async fn over_codex_acp_a_launch_starts_on_the_model_it_names_and_not_at_all_on_
     let r = launch("gpt-gone").await;
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+    // 4rtofl/Gasho.Daemon#637: the files of the log have the model asked for, and not those codex-acp offers.
+    let error = r["error"].as_str().unwrap();
+    let why = error
+        .strip_prefix("Codex のセッションを起動できませんでした：")
+        .unwrap();
+    crate::util::assert_logged_without_offers("could not start a session of Codex over codex-acp", why);
     assert_eq!(acp.params("session/new").len(), 1);
     // A codex-acp that names them only once a conversation is open: the conversation is closed again.
     acp.world.lock().unwrap().without_options = true;
@@ -3062,12 +3084,16 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
 
     let go = held(&f, "thread/fork", answer("fork-1"));
     let at = d.clone();
-    let forked = tokio::spawn(async move { at.fork(THREAD, None, None, None).await });
+    let forked = tokio::spawn(async move { at.fork(THREAD, Some("調査の写し"), None, None).await });
     until("the fork", 10_000, || !f.server.called("thread/fork").is_empty()).await;
     assert!(starting().await);
     drop(go);
     let r = forked.await.unwrap();
     assert!(r.ok, "{r:?}");
+    crate::util::assert_logged(
+        &format!("forked Codex's thread {THREAD} as \"調査の写し\" (fork-1)"),
+        &format!("forked Codex's thread {THREAD} as \"…\" (fork-1)"),
+    );
     assert!(!starting().await);
 
     // Codex tells the folder of a thread it has kept.
@@ -3421,4 +3447,126 @@ async fn a_command_to_codex_is_no_goal_and_runs_as_it_is() {
     assert!(r["warning"].as_str().unwrap().contains("コマンド"), "{r}");
     assert_eq!(f.server.called("thread/shellCommand")[0]["command"], "ls");
     assert!(f.server.called("thread/goal/set").is_empty());
+}
+
+// ---- why Codex does not start, in the log (4rtofl/Gasho.Daemon#637) ----
+
+/// Checks that `r` failed with `error`, and that the log has `line` with why: `shown` on stdout, `kept` in its files.
+fn refused(r: &gasho_protocol::CommandResult, error: &str, line: &str, shown: &str, kept: &str) {
+    assert_eq!(r.error.as_deref(), Some(error));
+    crate::util::assert_logged(&format!("{line} {shown}"), &format!("{line} {kept}"));
+}
+
+async fn launched_in(f: &Fixture, d: &Arc<Daemon>) -> gasho_protocol::CommandResult {
+    let cwd = f.folder.to_string_lossy().into_owned();
+    let (kind, options) = (AgentKind::Codex, StartOptions::default());
+    d.launch_agent(kind, &cwd, None, None, None, None, None, None, None, options)
+        .await
+}
+
+#[tokio::test]
+async fn why_codex_does_not_start_has_in_the_files_of_the_log_what_was_asked_of_it_and_the_code_of_its_answer() {
+    const WHY: &str = "no seat for Margie";
+    const LINE: &str = "could not start a session of Codex";
+    let error = format!("Codex のセッションを起動できませんでした：{WHY}");
+    // The app-server takes no thread.
+    let f = Fixture::new();
+    f.server.handle("thread/start", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "thread/start: … (code -32600)");
+    // It takes no client.
+    let f = Fixture::new();
+    f.server.handle("initialize", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "initialize: … (code -32600)");
+    // It does not start.
+    let f = Fixture::new();
+    let codex = f.tmp.path().join("codex");
+    crate::util::write_program(
+        &codex,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '{WHY}' >&2; exit 7;;\nesac\n"
+        ),
+    );
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    let why = format!("Command failed: {} app-server daemon start\n{WHY}\n", codex.display());
+    let error = format!("Codex のセッションを起動できませんでした：{why}");
+    refused(&r, &error, LINE, &why, "codex app-server daemon start: … (exit code 7)");
+    assert_eq!(crate::util::kept_with("Margie"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_a_thread_is_not_forked_nor_opened_again_has_the_code_of_codexs_answer_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Southridge";
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    assert!(r.ok, "{r:?}");
+    f.server.handle("thread/fork", |_, _| Err(WHY.into()));
+    let r = d.fork(THREAD, Some("写し"), None, None).await;
+    let error = format!("Codex のセッションをフォークできませんでした：{WHY}");
+    let line = format!("could not fork Codex's thread {THREAD}");
+    refused(&r, &error, &line, WHY, "thread/fork: … (code -32600)");
+    f.server.handle("thread/resume", |_, _| Err(WHY.into()));
+    let r = d.resume_codex("southridge-old", None).await;
+    let line = "could not open Codex's thread southridge-old again";
+    refused(&r, WHY, line, WHY, "thread/resume: … (code -32600)");
+    assert_eq!(crate::util::kept_with("no seat for Southridge"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_codex_acp_does_not_start_a_session_has_what_was_asked_of_it_in_the_files_of_the_log() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, _sent) = f.daemon();
+    d.refresh_codex().await;
+    acp.world.lock().unwrap().logged_in = false;
+    let r = launched_in(&f, &d).await;
+    let login = crate::codex_acp::LOGIN;
+    let line = "could not start a session of Codex over codex-acp";
+    refused(&r, login, line, login, "session/new: … (code -32000)");
+}
+
+// A codex-acp that names its models only once a conversation is open is switched to the one asked for then.
+#[tokio::test]
+async fn why_codex_acp_does_not_switch_to_the_model_of_a_launch_has_its_code_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Liberty";
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    {
+        let mut w = acp.world.lock().unwrap();
+        w.without_options = true;
+        w.refuse_config = Some(crate::acp_rpc::tests::internal_error(WHY));
+    }
+    let (d, _sent) = f.daemon();
+    let cwd = f.folder.to_string_lossy().into_owned();
+    let (kind, options) = (AgentKind::Codex, StartOptions::default());
+    let r = d
+        .launch_agent(
+            kind,
+            &cwd,
+            None,
+            None,
+            Some("gpt-5.1-mini"),
+            None,
+            None,
+            None,
+            None,
+            options,
+        )
+        .await;
+    let why = "モデル「gpt-5.1-mini」に切り替えられませんでした：";
+    refused(
+        &r,
+        &format!("Codex のセッションを起動できませんでした：{why}{WHY}"),
+        "could not start a session of Codex over codex-acp",
+        &format!("{why}{WHY}"),
+        &format!("{why}session/set_config_option: … (code -32603)"),
+    );
+    assert_eq!(crate::util::kept_with("Liberty"), Vec::<String>::new());
 }

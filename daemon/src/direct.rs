@@ -23,8 +23,9 @@ use tokio::time::Instant;
 
 use crate::config::{self, Credentials};
 use crate::daemon::Daemon;
-use crate::hub_client::{Connector, HubEvent};
-use crate::log;
+use crate::hub_client::{Connector, HubEvent, said_by_hub};
+use crate::util::shown;
+use crate::{log, log_warn};
 
 mod anew;
 mod commands;
@@ -67,7 +68,7 @@ pub fn start_of(credentials: &Path) -> Result<Start, String> {
     let registered = config::registered(credentials)?;
     let record = record::read(state_dir);
     if let Err(e) = &record {
-        log!("direct: {e}");
+        log_warn!("direct: {e}");
     }
     let record = record.ok().flatten().unwrap_or_default();
     match registered {
@@ -104,7 +105,7 @@ impl Direct {
         let state_dir = daemon.cfg.state_dir.clone();
         let (mut record, broken) = match record::read(&state_dir) {
             Ok(r) => (r.unwrap_or_default(), None),
-            Err(e) => (Record::default(), Some(e)),
+            Err(e) => (Record::default(), Some(shown(&e))),
         };
         // That of this process, where none is kept yet.
         record.machine_id = daemon.cfg.machine_id.clone();
@@ -139,7 +140,7 @@ impl Direct {
         });
         if enabled {
             if let Err(e) = d.open().await {
-                log!("direct: not open: {e}");
+                log_warn!("direct: not open: {e}");
                 *d.wrong.lock().unwrap() = Some(e);
             }
         } else {
@@ -335,6 +336,8 @@ impl Direct {
         if self.over.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // Registered while it runs, or before what was set is handed over: main.rs has not hidden it.
+        crate::runlog::hide(&c.token);
         let body = {
             let mut r = self.relay.lock().unwrap();
             r.handing = true;
@@ -356,9 +359,11 @@ impl Direct {
             }
             Err(e) => {
                 self.relay.lock().unwrap().handing = false;
-                log!("direct: not handed over to {}: {e}", c.server);
+                log_warn!("direct: not handed over to {}: {e}", c.server);
             }
         }
+        // To the screens it is told whole.
+        let done = done.map_err(|e| shown(&e));
         *self.wrong.lock().unwrap() = done.as_ref().err().cloned();
         done
     }
@@ -434,7 +439,10 @@ fn give(c: &Credentials, body: &str) -> Result<(), String> {
     }
     let text = res.body_mut().read_to_string().unwrap_or_default();
     let said: Value = serde_json::from_str(&text).unwrap_or_default();
-    let why = said["error"].as_str().or(status.canonical_reason()).unwrap_or_default();
+    let why = match said["error"].as_str() {
+        Some(said) => said_by_hub(said),
+        None => status.canonical_reason().unwrap_or_default().to_string(),
+    };
     Err(format!(
         "中継サーバーが設定の引き継ぎを受け取りませんでした（{}）：{why}",
         status.as_u16()
@@ -480,7 +488,8 @@ pub async fn command(credentials: &Path, args: &[String]) -> Result<(bool, Strin
             _ => Ok((false, status_text(&s))),
         };
     }
-    let mut record = record::read(state_dir)?.unwrap_or_default();
+    let kept = record::read(state_dir).map_err(|e| shown(&e))?;
+    let mut record = kept.unwrap_or_default();
     if let Some(on) = on {
         if on && let Some(c) = config::registered(credentials)? {
             return Err(registered_with(&c.server));

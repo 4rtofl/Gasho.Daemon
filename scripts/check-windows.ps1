@@ -35,7 +35,9 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'GashoDaemon'
 
 function Fail([string]$why) {
-    if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+    foreach ($l in $log, (Join-Path $env:LOCALAPPDATA 'gasho\logs\gasho-daemon\*.jsonl')) {
+        if (Test-Path $l) { Get-Content $l -Tail 80 | Write-Host }
+    }
     throw "✗ $why"
 }
 function Wait-For([string]$what, [scriptblock]$is, [int]$seconds = 60) {

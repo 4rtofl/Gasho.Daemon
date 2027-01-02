@@ -106,7 +106,7 @@ TS 版（`service install` で常駐させた 0.x）のマシンで、install.sh
 |---|---|
 | `gasho-daemon <版> runs and is confirmed`：Rust 版で動いている | 0 |
 | `gasho-daemon <版> did not start well, so it went back to <前の版>: <理由>`：Rust 版が試しの期間に止まったので、TS 版に戻した。画面にも、戻ったことと理由が出る | 1 |
-| `gasho-daemon <版> is not confirmed yet; …`：待つあいだに結果が出なかった。うまく起動しなければ、あとで自分で TS 版に戻る。ログを見る（Linux は `journalctl --user -u gasho-daemon -n 100`、Mac は `~/Library/Logs/gasho-daemon.log`） | 2 |
+| `gasho-daemon <版> is not confirmed yet; …`：待つあいだに結果が出なかった。うまく起動しなければ、あとで自分で TS 版に戻る。ログを見る（Linux は `journalctl --user -u gasho-daemon -n 100`、Mac は `~/Library/Logs/gasho-daemon.log`。どちらも、すべての行は[実行ログ](logs.md)のフォルダーにある） | 2 |
 
 - 動いていたセッションは、そのまま続けて使えます（セッションの端末は daemon とは別のプロセスで、Rust 版が引き継ぎます）
 - 切り替えの前に TS 版が起動したセッションのスキルは、`current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` を呼びます。Rust 版の `versions/<版>/` には、そこに `gasho-daemon` へのリンクを置いてあります

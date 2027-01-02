@@ -51,7 +51,7 @@ use tokio::sync::oneshot;
 
 use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
-use crate::util::{Run, now_ms, run};
+use crate::util::{Run, aside, filed, json_error, now_ms, run};
 
 mod again;
 mod api;
@@ -693,7 +693,11 @@ impl Accounts {
             Ok(text) => match serde_json::from_str::<Saved>(&text) {
                 Ok(s) => s.cleaned(),
                 Err(e) => {
-                    log!("cannot read {}; only the accounts of home are used {e}", file.display());
+                    log!(
+                        "cannot read {}; only the accounts of home are used {}",
+                        file.display(),
+                        json_error(&e)
+                    );
                     Saved::default()
                 }
             },
@@ -703,7 +707,7 @@ impl Accounts {
             .ok()
             .and_then(|text| {
                 serde_json::from_str(&text)
-                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {e}"))
+                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {}", json_error(&e)))
                     .ok()
             });
         let me = Arc::new(Accounts {
@@ -1077,7 +1081,10 @@ impl Accounts {
                     (now, Some(models))
                 }
                 Err(e) => {
-                    log!("could not read the models Claude Code offers the account {id} {e}");
+                    log!(
+                        "could not read the models Claude Code offers the account {id} {e}",
+                        e = aside(&e)
+                    );
                     if another_person {
                         changed |= self.judge_cvp(&id, false).await;
                     }
@@ -1197,7 +1204,7 @@ impl Accounts {
         match codex_read(&self.o.codex_bin, env, "account/read", json!({})).await {
             Ok(answer) => codex_state_of(&answer),
             Err(e) => {
-                log!("could not read Codex's account {id} {}", redacted(&e));
+                log!("could not read Codex's account {id} {}", aside(redacted(&e)));
                 AccountState::UNKNOWN
             }
         }
@@ -1212,7 +1219,7 @@ impl Accounts {
             Err(e) => {
                 log!(
                     "could not start codex-acp for an account; Codex's app-server is used {}",
-                    redacted(&e)
+                    aside(redacted(&e))
                 );
                 None
             }
@@ -1232,7 +1239,10 @@ impl Accounts {
                 None
             }
             Err(e) => {
-                log!("could not read Codex's account {id} with codex-acp {}", redacted(&e));
+                log!(
+                    "could not read Codex's account {id} with codex-acp {}",
+                    aside(redacted(&e))
+                );
                 None
             }
         }
@@ -1301,7 +1311,9 @@ impl Accounts {
         }
         let mut states = self.states.lock().unwrap();
         let before = states.clone();
-        states.retain(|(a, _), _| *a != agent);
+        // One logged in meanwhile was not read here: what its login read of it stays.
+        let listed = self.ids(agent);
+        states.retain(|(a, id), _| *a != agent || listed.contains(id));
         for (id, st) in read {
             states.insert((agent, id), st);
         }
@@ -1450,13 +1462,17 @@ impl Accounts {
         if let Err(e) = done {
             // A folder of Gasho's is taken away all the same: its login goes with it.
             if id == HOME {
-                log!("could not log {} out {}", agent.label(), redacted(&e.message));
+                log!(
+                    "could not log {} out {}",
+                    agent.label(),
+                    e.logged_as(redacted(&e.message))
+                );
                 return Err(format!("{} からログアウトできませんでした。", agent.label()));
             }
             log!(
                 "{} did not log {id} out; its folder is taken away {}",
                 agent.label(),
-                redacted(&e.message)
+                e.logged_as(redacted(&e.message))
             );
         }
         // The logins it had under the other names of its folder: on macOS, each is an item of the Keychain.
@@ -1470,7 +1486,7 @@ impl Accounts {
                 log!(
                     "{} did not log {id} out of an older login {}",
                     agent.label(),
-                    redacted(&e.message)
+                    e.logged_as(redacted(&e.message))
                 );
             }
         }
@@ -1816,7 +1832,7 @@ impl Accounts {
         let url = wait_for_url(&child, Agent::Claude).await;
         let Some(url) = url else {
             child.kill();
-            log!("claude auth login gave no URL: {}", said(&child.output(), None));
+            log!("claude auth login gave no URL: {}", aside(said(&child.output(), None)));
             return Err("Claude Code がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Pty(
@@ -1845,7 +1861,7 @@ impl Accounts {
         let child = Arc::new(child);
         let Some(url) = wait_for_url(&child, Agent::Antigravity).await else {
             child.kill();
-            log!("agy login gave no URL: {}", said(&child.output(), None));
+            log!("agy login gave no URL: {}", aside(said(&child.output(), None)));
             return Err("Antigravity がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Pty(
@@ -1905,11 +1921,12 @@ impl Accounts {
                     Err(e)
                 }
             },
-            Ok(Some(_)) => {
+            Ok(Some(ended)) => {
                 log!(
-                    "the login of {} ended without logging in: {}",
+                    "the login of {} ended without logging in: {}{}",
                     agent.label(),
-                    said(&child.output(), Some(code))
+                    aside(said(&child.output(), Some(code))),
+                    filed(format!(" (exit code {ended})"))
                 );
                 // agy does not ask again after a code it did not take: the login is over.
                 let e = "ログインできませんでした。もう一度ログインを始めてください。";
@@ -1945,14 +1962,14 @@ impl Accounts {
             ));
         }
         let rpc = StdioRpc::spawn(&self.o.codex_bin, &codex_env(env)).await.map_err(|e| {
-            log!("cannot start Codex's app-server to log in {e}");
+            log!("cannot start Codex's app-server to log in {e}", e = aside(&e));
             "Codex のログインを始められませんでした。".to_string()
         })?;
         let answer = rpc
             .request("account/login/start", json!({ "type": "chatgptDeviceCode" }), URL_WAIT)
             .await
             .map_err(|e| {
-                log!("Codex did not start the login {e}");
+                log!("Codex did not start the login {e}", e = aside(&e));
                 "Codex がログインを始めませんでした。".to_string()
             })?;
         let s = |k: &str| answer.get(k).and_then(Value::as_str).map(str::to_string);
@@ -1960,7 +1977,7 @@ impl Accounts {
         else {
             log!(
                 "Codex's account/login/start gave no device code: {}",
-                redacted(&answer.to_string())
+                aside(redacted(&answer.to_string()))
             );
             return Err("Codex がログインの URL を出しませんでした。".into());
         };
@@ -2002,7 +2019,7 @@ impl Accounts {
                     return Ok(());
                 }
                 let why = params.get("error").and_then(Value::as_str).unwrap_or("");
-                log!("Codex's login failed {}", redacted(why));
+                log!("Codex's login failed {}", aside(redacted(why)));
                 return Err("Codex にログインできませんでした。".to_string());
             }
         };
@@ -2055,7 +2072,7 @@ impl Accounts {
         let r = match r {
             Ok(Ok(_)) => self.keep_login(Agent::Codex, &login_id).await,
             Ok(Err(e)) => {
-                log!("Codex's login failed {}", redacted(&e.to_string()));
+                log!("Codex's login failed {}", e.logged_as(redacted(&e.to_string())));
                 Err("Codex にログインできませんでした。".to_string())
             }
             Err(_) => Err("Codex のログインが途中で終わりました。".to_string()),

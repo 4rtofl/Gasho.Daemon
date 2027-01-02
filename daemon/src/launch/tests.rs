@@ -464,10 +464,15 @@ fn with_trust_the_question_of_claude_code_2_1_358_is_answered_with_one_yes_and_t
         let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
         let (d, _) = f.daemon(fake.clone());
         let r = d
-            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .launch(&folder_of(&f), Some("信頼する所"), true, None, false, None, None, None)
             .await;
         assert!(r.ok, "{:?}", r.error);
         assert_eq!(r.session_id.as_deref(), Some(SID));
+        // On stdout as before, and by its terminal in the files of the log (4rtofl/Gasho.Daemon#637).
+        let told = format!(": trusted {} in Claude Code, as asked from Gasho", folder_of(&f));
+        assert_eq!(crate::util::shown_with(&told), [format!("\"信頼する所\"{told}")]);
+        let kept = crate::util::kept_with(&told);
+        assert!(kept.len() == 1 && kept[0].starts_with("\"…\" (gasho-…-"), "{kept:?}");
         assert_eq!(fake.keys(), ["Down", "Enter"]);
         assert!(fake.killed.lock().unwrap().is_empty());
     });
@@ -1614,6 +1619,33 @@ fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as
         assert!(unmanaged.is_empty(), "{unmanaged:?}");
         assert!(fake.killed.lock().unwrap().len() == 1);
         kill_child(&mine_c);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_session_that_ended_by_itself_is_told_on_stdout_by_its_name_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let (claude, claude_c) = child(false);
+        const ENDED: &str = "eeeeeeee-0000-4000-8000-000000000001";
+        d.managed().add(ManagedSession::new(
+            ENDED,
+            "t-ended",
+            claude,
+            &folder_of(&f),
+            "終わるセッション",
+        ));
+        kill_child(&claude_c);
+        until("its Claude Code to end", || !is_alive(claude)).await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        assert!(!d.managed().has(ENDED));
+        crate::util::assert_logged(
+            "session 終わるセッション ended; closed its terminal t-ended",
+            &format!("session … ({ENDED}) ended; closed its terminal …"),
+        );
     });
 }
 
@@ -5408,5 +5440,30 @@ fn where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given(
         std::fs::create_dir(f.dir.join("linked")).unwrap();
         std::os::unix::fs::symlink(repo.join(".git"), f.dir.join("linked/.git")).unwrap();
         assert_eq!(memory_given(&f, &f.dir.join("linked"), ACCOUNT).await, None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637: what `claude agents` says as it fails may be anything; its exit code tells what to look at.
+#[test]
+fn a_list_of_sessions_that_could_not_be_read_has_its_exit_code_in_the_files_of_the_log_and_not_what_claude_said() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        crate::util::write_program(
+            Path::new(&f.claude),
+            "#!/bin/sh\necho 'no seat for Parnell' >&2\nexit 5\n",
+        );
+        let said = format!("Command failed: {} agents --json\nno seat for Parnell\n", f.claude);
+        d.sweep_claude_tmp().await;
+        d.refresh_wait().await;
+        for line in [
+            "could not clean up the temporary folders of Claude Code",
+            "refresh failed",
+        ] {
+            crate::util::assert_logged(&format!("{line} {said}"), &format!("{line} … (exit code 5)"));
+        }
+        assert_eq!(crate::util::kept_with("Parnell"), Vec::<String>::new());
+        // The person is told all of it.
+        assert_eq!(d.end(&[SID.into()]).await.error, Some(said));
     });
 }

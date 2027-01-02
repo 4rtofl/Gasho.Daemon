@@ -54,11 +54,11 @@ test("the release builds with the release's profile, and signs as its secrets sa
   assert.match(release, /- run: node scripts\/native\.ts \$\{\{ matrix\.platform \}\}\n/);
 });
 
-test("a change of g2rusl, or of a text of it that gasho-daemon holds, is another source and is released", () => {
+test("a change of g2rusl, or of a text of it that gasho-daemon holds, or of gasho-log is another source and is released", () => {
   const held = [...read("daemon/src/g2/guide.rs").matchAll(/include_str!\("\.\.\/\.\.\/\.\.\/([^"]+)"\)/g)].map((m) => m[1]);
   assert.ok(held.length > 0, "no text of g2rusl found in guide.rs");
   for (const sources of [SOURCES, RELEASED]) {
-    const missing = ["g2rusl/Cargo.toml", "g2rusl/src/lib.rs", ...held].filter((f) => !sources.some((s) => f === s || f.startsWith(`${s}/`)));
+    const missing = ["g2rusl/Cargo.toml", "g2rusl/src/lib.rs", "log/Cargo.toml", "log/src/lib.rs", ...held].filter((f) => !sources.some((s) => f === s || f.startsWith(`${s}/`)));
     assert.deepEqual(missing, []);
   }
   // What is hashed is there.

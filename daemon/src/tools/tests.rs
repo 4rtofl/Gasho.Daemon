@@ -68,6 +68,24 @@ fn the_code_and_the_page_are_found_in_what_the_github_cli_says() {
 #[test]
 fn what_is_logged_has_no_email_address_and_what_is_told_no_colors() {
     assert_eq!(for_log("sent to <a.b@example.invalid>, ok"), "sent to <…>, ok");
+    // The files of the log have how it failed, and not what a program said (4rtofl/Gasho.Daemon#637).
+    for (why, kept) in [
+        (
+            "導入が失敗しました（終了コード 1）。\nno room for Contoso",
+            "導入が失敗しました（終了コード 1）。\n…",
+        ),
+        (
+            "https://example.invalid/x を取れませんでした：Contoso",
+            "https://example.invalid/x を取れませんでした：…",
+        ),
+        (
+            "/x/install.sh: Permission denied (os error 13)",
+            "/x/install.sh: Permission denied (os error 13)",
+        ),
+    ] {
+        assert_eq!(crate::util::shown(&logged(why)), why);
+        assert_eq!(crate::util::kept(&logged(why)), kept);
+    }
     assert_eq!(
         last_said("one\n\x1b[31mtwo\x1b[0m\r\n\n  three  \n"),
         "one\ntwo\n  three"

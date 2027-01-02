@@ -30,7 +30,7 @@ use crate::orchestration::access::{Access, Subtask, already_allowed, set_in_fold
 use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
-use crate::util::js_len;
+use crate::util::{aside, js_len};
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
@@ -693,7 +693,7 @@ impl Daemon {
                 Ok(Ok(Err(e))) => e,
                 Ok(Err(e)) => e.to_string(),
             };
-            log!("a subtask of {me} did not start: {error}");
+            log!("a subtask of {me} did not start: {error}", error = aside(&error));
             self.subtasks.end(number, None);
             tasks.push(json!({ "name": name, "status": "failed", "error": error }));
         }
@@ -764,12 +764,15 @@ impl Daemon {
                 if let Some(m) = &made
                     && let Err(left) = remove_worktree(&m.worktree, true, true).await
                 {
-                    log!("left the worktree of a subtask that did not start: {left}");
+                    log!(
+                        "left the worktree of a subtask that did not start: {left}",
+                        left = aside(&left)
+                    );
                 }
                 return Err(e);
             }
         };
-        log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        log!("{} gave the subtask {id} ({})", giver.at.session_id, aside(&name));
         let Pick {
             offer,
             effort,

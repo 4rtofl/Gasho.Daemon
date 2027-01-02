@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::managed::{is_alive, own_clean_env, signal};
+use crate::util::{kept, shown};
 
 /// gasho-terminal-host as cargo builds it, beside this test's folder (target/<profile>/deps/..).
 fn built_host() -> Option<PathBuf> {
@@ -390,10 +391,51 @@ fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up()
             .start_terminal(shell("gasho-mute-0012", "exec cat"))
             .await
             .unwrap_err();
-        assert!(e.contains("did not start"), "{e}");
+        assert_eq!(shown(&e), "the terminal gasho-mute-0012 did not start");
+        // 4rtofl/Gasho.Daemon#637: the files of the log say that it was not for an exit.
+        assert_eq!(kept(&e), "the terminal gasho-…-0012 did not start (timeout)");
         let pid: i64 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         assert!(ended(pid), "still running: {pid}");
         assert_eq!(std::fs::read_dir(&t.dir).unwrap().count(), 0);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637: the name of a terminal holds the start of its session's, and its host may say anything.
+#[test]
+fn why_a_terminal_did_not_start_has_its_hosts_exit_code_in_the_files_of_the_log_but_not_its_name_nor_what_the_host_said()
+ {
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host");
+        crate::util::write_program(
+            &host,
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho 'no room for Proseware' >&2\nexit 3\n",
+        );
+        let t = Terminals::new(dir.path(), own_clean_env(), host.clone(), false);
+        let why = async |t: &Terminals, name: &str| t.start_terminal(shell(name, "exec cat")).await.unwrap_err();
+        let e = why(&t, "gasho-deal-0014").await;
+        assert_eq!(
+            shown(&e),
+            "the terminal gasho-deal-0014 did not start (it exited (code 3)):\nno room for Proseware"
+        );
+        assert_eq!(
+            kept(&e),
+            "the terminal gasho-…-0014 did not start (it exited (code 3)):\n…"
+        );
+
+        let _runs = std::os::unix::net::UnixListener::bind(t.socket_of("gasho-deal-0015")).unwrap();
+        let e = why(&t, "gasho-deal-0015").await;
+        assert_eq!(shown(&e), "the terminal gasho-deal-0015 runs already");
+        assert_eq!(kept(&e), "the terminal gasho-…-0015 runs already");
+
+        let far = Terminals::new(&dir.path().join("x".repeat(100)), own_clean_env(), host, false);
+        let e = why(&far, "gasho-deal-0016").await;
+        let socket = far.socket_of("gasho-deal-0016").display().to_string();
+        assert_eq!(
+            shown(&e),
+            format!("the path of the terminal's socket is too long: {socket}")
+        );
+        assert_eq!(kept(&e), shown(&e).replace("deal", "…"));
     });
 }
 

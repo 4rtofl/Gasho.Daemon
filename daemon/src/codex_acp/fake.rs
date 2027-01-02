@@ -80,6 +80,8 @@ pub(crate) struct World {
     pub without_close: bool,
     /// initialize leaves sessionCapabilities.options out (as for JetBrains 2026.1).
     pub without_options: bool,
+    /// Every session/set_config_option is answered with this error.
+    pub refuse_config: Option<Value>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -809,6 +811,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/set_config_option" => {
             let value = str_of(&p, &["value"]).unwrap_or("").to_string();
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
+            let refusal = conn.world.lock().unwrap().refuse_config.clone();
+            if let Some(error) = refusal {
+                return conn.send(json!({ "id": id, "error": error }));
+            }
             let ok = {
                 let mut w = conn.world.lock().unwrap();
                 match w.threads.get_mut(&session) {

@@ -31,7 +31,7 @@ use crate::managed::random_uuid;
 use crate::senju::tools::{self, ANSWER_WAIT, CALL_OP, DEVICES, MAX_WAIT_SECONDS, RESULT_WAIT, WAIT};
 use crate::senju::{self, Access, Answer, Decision, level_of, level_words, refusal};
 use crate::session_args::{ScreenEnv, ScreenKeys};
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// The keys of the sessions, kept in the state folder: a restart of gasho-daemon (an update) leaves the sessions'
 /// servers with the keys they were started with.
@@ -337,7 +337,7 @@ impl Daemon {
                 if !r.ok {
                     log!(
                         "could not tell {session} the answer about the screens: {}",
-                        r.error.unwrap_or_default()
+                        aside(r.error.unwrap_or_default())
                     );
                 }
             });

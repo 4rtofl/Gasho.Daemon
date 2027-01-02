@@ -386,7 +386,7 @@ impl Daemon {
                 log!("installed {name} {version}");
             }
             Err(e) => {
-                log!("could not install {name}: {}", tools::for_log(&e));
+                log!("could not install {name}: {}", tools::logged(&e));
                 if let Some(i) = self.tools.installs.lock().unwrap().get_mut(&id) {
                     i.state = SetupInstallState::Failed;
                     i.error = Some(e);
@@ -445,7 +445,7 @@ impl Daemon {
             return Err(NO_GH.into());
         }
         let begun = tools::gh_login_start(self.tools.sources(), gh).await.inspect_err(|e| {
-            log!("GitHub CLI: no login could be started: {}", tools::for_log(e));
+            log!("GitHub CLI: no login could be started: {}", tools::logged(e));
         })?;
         // The code is not logged.
         log!("GitHub CLI: a login has started");
@@ -480,7 +480,7 @@ impl Daemon {
         let Some(ended) = ended else { return };
         match &ended {
             Ok(()) => log!("GitHub CLI: logged in"),
-            Err(e) => log!("GitHub CLI: the login failed: {}", tools::for_log(e)),
+            Err(e) => log!("GitHub CLI: the login failed: {}", tools::logged(e)),
         }
         {
             let mut login = self.tools.login.lock().unwrap();

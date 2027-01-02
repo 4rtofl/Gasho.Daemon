@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::TEST_AGY;
-use crate::acp_rpc::tests::{FakeAgy, until};
+use crate::acp_rpc::tests::{FakeAgy, internal_error, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
 use crate::launch::{InputFrom, Launched, Switches};
@@ -862,6 +862,12 @@ async fn a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_n
         assert_eq!(gone["ok"], json!(false), "{gone}");
         let said = gone["error"].as_str().unwrap();
         assert!(said.contains("「gpt-gone」") && said.contains(name), "{said}");
+        // 4rtofl/Gasho.Daemon#637: the files of the log have the model asked for, and not those the agent offers.
+        let why = said
+            .strip_prefix(&format!("{name} のセッションを起動できませんでした："))
+            .unwrap();
+        let line = format!("could not start a session of {name}");
+        crate::util::assert_logged_without_offers(&line, why);
         assert!(sessions.sessions().is_empty());
         until(|| f.agy.world.lock().unwrap().running == 0).await;
         // What was read of its models is kept, so that a screen can offer them.
@@ -897,6 +903,37 @@ async fn a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_n
         }
         until(|| f.agy.world.lock().unwrap().running == 0).await;
     }
+}
+
+// 4rtofl/Gasho.Daemon#637: the agent may say what it was given.
+#[tokio::test]
+async fn why_an_agent_does_not_switch_to_the_model_of_a_launch_has_its_code_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Fourth Coffee";
+    let f = Fixture::with_qwen();
+    f.agy
+        .world
+        .lock()
+        .unwrap()
+        .refuse_config
+        .insert("model", internal_error(WHY));
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    for (agent, name) in [("antigravity", "Antigravity"), ("qwen", "Qwen Code")] {
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": agent, "model": "claude-opus-5-5" }))
+            .await;
+        let why = "モデル「claude-opus-5-5」に切り替えられませんでした：";
+        assert_eq!(
+            r["error"],
+            format!("{name} のセッションを起動できませんでした：{why}{WHY}"),
+            "{r}"
+        );
+        let line = format!("could not start a session of {name} {why}");
+        crate::util::assert_logged(
+            &format!("{line}{WHY}"),
+            &format!("{line}session/set_config_option: … (code -32603)"),
+        );
+    }
+    assert_eq!(crate::util::kept_with("Fourth Coffee"), Vec::<String>::new());
 }
 
 /// A session.launch of the Gasho server of a chat of Antigravity in `cwd`.

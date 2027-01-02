@@ -1812,3 +1812,29 @@ async fn with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_
     assert_eq!(home.status, AgentStatus::Available);
     assert_eq!(home.email.as_deref(), Some("codex@example.com"));
 }
+
+#[tokio::test]
+async fn an_account_logged_in_while_the_others_are_read_keeps_what_was_read_of_it() {
+    let t = Setup::new();
+    let acp = crate::codex_acp::fake::FakeCodexAcp::new();
+    // "home" takes as long to read as auth/status_update is waited for.
+    acp.world.lock().unwrap().never_status = true;
+    let mut o = Setup::options(t.dir.path(), Arc::default());
+    o.codex_acp = Some(fake_codex_acp(&acp));
+    let accounts = Accounts::load(o);
+    let reading = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.refresh(Agent::Codex).await })
+    };
+    until("home to be read", 5000, || !acp.received("auth/status").is_empty()).await;
+    let id = "11111111-1111-1111-1111-111111111111";
+    accounts
+        .save(|s| s.of_mut(Agent::Codex).accounts.push(id.into()))
+        .await
+        .unwrap();
+    accounts.set_status_for_tests(Agent::Codex, id, AgentStatus::Available);
+    reading.await.unwrap();
+    let listed = accounts.machine(false, true, false).codex.unwrap().accounts;
+    let told: Vec<_> = listed.iter().map(|a| (a.id.as_str(), a.status)).collect();
+    assert_eq!(told, [(HOME, AgentStatus::Available), (id, AgentStatus::Available)]);
+}

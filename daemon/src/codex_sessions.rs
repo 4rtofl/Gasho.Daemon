@@ -53,7 +53,7 @@ use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
 use crate::turns::{begun_by, turns_of};
-use crate::util::now_ms;
+use crate::util::{aside, filed, now_ms, shown};
 
 /// Reconnecting: the first wait, and the longest (ms).
 const RETRY_MIN: u64 = 1000;
@@ -984,10 +984,7 @@ impl CodexSessions {
         if effort.is_some() || model.is_some() || default_effort.is_some() {
             // Codex takes any word and fails the turn on one its model does not have: what it offers is read first.
             let offer = match &config {
-                Ok(config) => list_models(&rpc)
-                    .await
-                    .map(|models| (config, models))
-                    .map_err(|e| e.to_string()),
+                Ok(config) => list_models(&rpc).await.map(|models| (config, models)),
                 Err(e) => Err(e.clone()),
             };
             match offer {
@@ -999,7 +996,7 @@ impl CodexSessions {
                     }
                     let configured = config.pointer("/config/model").and_then(Value::as_str);
                     (model, default_effort, warning) = usable(&models, configured, model, default_effort);
-                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
+                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model, configured, e)) {
                         return Err(problem);
                     }
                     // Without a level, Codex would take the one of the person's config.
@@ -1010,12 +1007,12 @@ impl CodexSessions {
                 }
                 Err(e) if effort.is_some() || asked.is_some() => {
                     return Err(match asked {
-                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{e}"),
-                        None => e,
+                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{}", e.logged()),
+                        None => e.logged(),
                     });
                 }
                 // The defaults go as they are, rather than a launch failing on them.
-                Err(e) => log!("could not check the defaults of Codex {e}"),
+                Err(e) => log!("could not check the defaults of Codex {e}", e = e.logged()),
             }
         }
         // The rule, and the model and effort level: approvals and the sandbox are as the person set them up for Codex
@@ -1042,7 +1039,7 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            keep_to(sub, cwd, config.as_ref().map_err(String::clone)?, &mut params).await;
+            keep_to(sub, cwd, config.as_ref().map_err(RpcError::logged)?, &mut params).await;
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1050,7 +1047,8 @@ impl CodexSessions {
         if let Some(mcp) = &mcp {
             mcp.add_to_codex(&mut params);
         }
-        let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
+        let started = rpc.request("thread/start", params).await;
+        let r = started.map_err(|e| e.at("thread/start"))?;
         let thread_id = self
             .adopt_keyed(
                 mcp.as_ref(),
@@ -1097,12 +1095,15 @@ impl CodexSessions {
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
-        let subtask = self.keep_subtask(source, &rpc, &mut params).await?;
+        let subtask = self
+            .keep_subtask(source, &rpc, &mut params)
+            .await
+            .map_err(|e| e.logged())?;
         let mcp = self.add_mcp(tools, None, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/fork")),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
         let id = self
@@ -1161,7 +1162,10 @@ impl CodexSessions {
         let chat = match &read {
             Ok(r) => r.get("thread").and_then(|t| str_at(t, "cwd")).is_some_and(chat_folder),
             Err(e) => {
-                log!("could not read the folder of the thread {thread_id} {e}");
+                log!(
+                    "could not read the folder of the thread {thread_id} {e}",
+                    e = e.logged()
+                );
                 false
             }
         };
@@ -1172,7 +1176,7 @@ impl CodexSessions {
         let r = match rpc.request("thread/resume", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/resume")),
         };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
@@ -1183,7 +1187,7 @@ impl CodexSessions {
                 .request("thread/unsubscribe", json!({ "threadId": thread_id }))
                 .await
             {
-                log!("could not leave the thread {thread_id} {e}");
+                log!("could not leave the thread {thread_id} {e}", e = e.logged());
             }
             if unrestricted_chat {
                 return Err("チャットの会話を、チャットの設定で開けませんでした。もう一度試してください。".into());
@@ -1501,7 +1505,7 @@ impl CodexSessions {
             if let Some(c) = &cursor {
                 params["cursor"] = json!(c);
             }
-            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.logged())?;
             let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
             read += page.len();
             for thread in page {
@@ -1572,7 +1576,7 @@ impl CodexSessions {
                 .request("thread/name/set", json!({ "threadId": thread_id, "name": name }))
                 .await
         {
-            log!("could not name the thread {thread_id} {e}");
+            log!("could not name the thread {thread_id} {e}", e = e.logged());
         }
         self.describe(&thread_id, serial).await;
         self.save().await;
@@ -1616,7 +1620,7 @@ impl CodexSessions {
 
     /// Gives the params of thread/resume or thread/fork what the thread `id` is kept to, if it is a subtask, which it
     /// would lose; that.
-    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, String> {
+    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, RpcError> {
         let Some((sub, cwd)) = self
             .lock()
             .threads
@@ -1687,14 +1691,17 @@ impl CodexSessions {
     /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
     /// config, which the thread's would replace) and then `rule`. None when their config cannot be read: the thread
     /// then starts without the rule rather than without theirs.
-    fn developer_instructions(&self, cwd: &str, config: &Result<Value, String>, rule: &str) -> Option<String> {
+    fn developer_instructions(&self, cwd: &str, config: &Result<Value, RpcError>, rule: &str) -> Option<String> {
         match config {
             Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
                 Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
                 _ => Some(rule.to_string()),
             },
             Err(e) => {
-                log!("could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}");
+                log!(
+                    "could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}",
+                    e = e.logged()
+                );
                 None
             }
         }
@@ -1791,7 +1798,7 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("skills/list", json!({ "cwds": [cwd] }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         match listed.await {
             Ok(listed) => CommandResult {
@@ -1829,7 +1836,7 @@ impl CodexSessions {
                     turn
                 }
                 Err(e) => {
-                    log!("session.interrupt failed {e}");
+                    log!("session.interrupt failed {e}", e = e.logged());
                     return error(e.to_string());
                 }
             },
@@ -1843,7 +1850,7 @@ impl CodexSessions {
             .request("turn/interrupt", json!({ "threadId": session_id, "turnId": turn }))
             .await
         {
-            log!("session.interrupt failed {e}");
+            log!("session.interrupt failed {e}", e = e.logged());
             return error(e.to_string());
         }
         result(true)
@@ -1899,7 +1906,7 @@ impl CodexSessions {
                 .request("turn/interrupt", json!({ "threadId": agent.id, "turnId": turn }))
                 .await
             {
-                log!("session.stopTask failed {e}");
+                log!("session.stopTask failed {e}", e = e.logged());
                 return error(e.to_string());
             }
         }
@@ -1922,7 +1929,7 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("thread/name/set", json!({ "threadId": session_id, "name": name }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         if let Err(e) = done.await {
             log!("session.rename failed {e}");
@@ -1957,13 +1964,13 @@ impl CodexSessions {
                     .request("turn/interrupt", json!({ "threadId": session_id, "turnId": turn }))
                     .await
             {
-                log!("could not stop the turn of {session_id} {e}");
+                log!("could not stop the turn of {session_id} {e}", e = e.logged());
             }
             if let Err(e) = rpc
                 .request("thread/unsubscribe", json!({ "threadId": session_id }))
                 .await
             {
-                log!("could not leave the thread {session_id} {e}");
+                log!("could not leave the thread {session_id} {e}", e = e.logged());
             }
         }
         self.forget(session_id, serial, "removed").await;
@@ -2021,7 +2028,7 @@ impl CodexSessions {
             self.read_once(session_id, serial).await
         };
         if let Err(e) = read.await {
-            return (Vec::new(), 0, 0, Some(e));
+            return (Vec::new(), 0, 0, Some(shown(&e)));
         }
         let mut inner = self.lock();
         let Some(t) = inner.thread(session_id, serial) else {
@@ -2146,7 +2153,7 @@ impl CodexSessions {
         self.changed();
         for (id, serial, rpc) in ready {
             if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
-                log!("could not leave the thread {id} {e}");
+                log!("could not leave the thread {id} {e}", e = e.logged());
             }
             log!("hibernated Codex's thread {id}");
             // An input that came meanwhile waited for this.
@@ -2198,7 +2205,7 @@ impl CodexSessions {
                 Ok(rpc) => rpc,
                 Err(e) => {
                     log!("could not load the thread {id} {e}");
-                    me.wake_failed(&id, serial, &e);
+                    me.wake_failed(&id, serial, &shown(&e));
                     return;
                 }
             };
@@ -2224,7 +2231,8 @@ impl CodexSessions {
 
     // ---- the connection ----
 
-    /// The connection to the app-server of `account`, opened (and the app-server started) if need be.
+    /// The connection to the app-server of `account`, opened (and the app-server started) if need be; or why there is
+    /// none, as a line of the log has it (`util::aside`).
     async fn ensure(self: &Arc<Self>, account: &str) -> Result<Arc<CodexRpc>, String> {
         let opening = {
             let mut inner = self.lock();
@@ -2301,9 +2309,7 @@ impl CodexSessions {
                     }
                 })
             };
-            let rpc = CodexRpc::connect(&socket, &me.o.version, handler)
-                .await
-                .map_err(|e| e.to_string())?;
+            let rpc = CodexRpc::connect(&socket, &me.o.version, handler).await?;
             connected.store(true, Ordering::SeqCst);
             if !rpc.open() {
                 return Err("Codex との接続が切れました。".into());
@@ -2356,7 +2362,7 @@ impl CodexSessions {
         let models: Vec<AgentModel> = match list_models(rpc).await {
             Ok(models) => models.iter().map(CodexModel::agent_model).collect(),
             Err(e) => {
-                log!("could not read the models of Codex {e}");
+                log!("could not read the models of Codex {e}", e = e.logged());
                 return;
             }
         };
@@ -2464,7 +2470,7 @@ impl CodexSessions {
                     me.forget(&id, serial, "gone").await;
                 }
                 Err(e) => {
-                    log!("could not load the thread {id} {e}");
+                    log!("could not load the thread {id} {e}", e = e.logged());
                     let asleep = me.lock().thread(&id, serial).is_some_and(|t| t.hibernated.is_some());
                     if asleep {
                         me.wake_failed(&id, serial, &e.to_string());
@@ -2483,7 +2489,7 @@ impl CodexSessions {
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.keep_subtask(id, rpc, &mut params).await.map_err(RpcError::Other)?;
+        self.keep_subtask(id, rpc, &mut params).await?;
         self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
@@ -2613,7 +2619,10 @@ impl CodexSessions {
 
     /// Tells Codex the name a thread took from its first message, so that its own lists show it too.
     fn tell_name(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, name: &str) {
-        log!("Codex's thread {id} is named \"{name}\" after its first message");
+        log!(
+            "Codex's thread {id} is named \"{}\" after its first message",
+            aside(name)
+        );
         let (rpc, id, name) = (rpc.clone(), id.to_string(), name.to_string());
         let me = self.clone();
         tokio::spawn(async move {
@@ -2621,7 +2630,7 @@ impl CodexSessions {
                 .request("thread/name/set", json!({ "threadId": id, "name": name }))
                 .await
             {
-                log!("could not name the thread {id} {e}");
+                log!("could not name the thread {id} {e}", e = e.logged());
             }
             me.save().await;
             me.changed();
@@ -2803,7 +2812,7 @@ impl CodexSessions {
     async fn read_limits(self: Arc<Self>, rpc: Arc<CodexRpc>, connection: u64) {
         let answer = rpc.request("account/rateLimits/read", Value::Null).await;
         if let Err(e) = &answer {
-            log!("Codex did not tell the usage limits of its plan {e}");
+            log!("Codex did not tell the usage limits of its plan {e}", e = e.logged());
         }
         self.take_read_limits(connection, answer.ok());
     }
@@ -3027,7 +3036,7 @@ impl CodexSessions {
             me.save().await;
             if gives && let Err(why) = me.give_orchestration(&rpc, &id, serial).await {
                 log!("could not give Codex's thread {id} the orchestration tools {why}");
-                out.left.push((SwitchField::Orchestration, not_given(&why)));
+                out.left.push((SwitchField::Orchestration, not_given(&shown(&why))));
                 // Not even loaded again without them: the input waits until it is.
                 let waits = me.lock().thread(&id, serial).is_some_and(|t| {
                     let waits = t.hibernated.is_some();
@@ -3144,7 +3153,7 @@ impl CodexSessions {
                     Err(e) => {
                         t.sent_text = None;
                         t.queue.pop_front();
-                        refused = Some(e.to_string());
+                        refused = Some(e.logged());
                     }
                 }
                 t.sending = false;
@@ -3157,7 +3166,7 @@ impl CodexSessions {
             if goal {
                 let params = json!({ "threadId": id, "objective": input.text, "status": "active" });
                 if let Err(e) = rpc.request("thread/goal/set", params).await {
-                    log!("could not set the goal of Codex's thread {id} {e}");
+                    log!("could not set the goal of Codex's thread {id} {e}", e = e.logged());
                     out.left.push((
                         SwitchField::Goal,
                         format!("発言は送りましたが、ゴールにできませんでした：{e}"),
@@ -3175,7 +3184,7 @@ impl CodexSessions {
             }
             out.refused = refused.map(|e| {
                 log!("Codex did not take the input for {id} {e}");
-                format!("Codex が発言を受け付けませんでした：{e}")
+                format!("Codex が発言を受け付けませんでした：{}", shown(&e))
             });
             out
         })
@@ -3219,8 +3228,8 @@ impl CodexSessions {
                 Err(e) => left.push((SwitchField::Plan, format!("Plan を切り替えられませんでした：{e}"))),
             }
         }
-        for (_, why) in &left {
-            log!("Codex's thread {id} {why}");
+        for (field, why) in &left {
+            log!("Codex's thread {id} {}{}", aside(why), filed(format!(" ({field:?})")));
         }
         left
     }
@@ -3241,7 +3250,7 @@ impl CodexSessions {
         }
         // Of a thread nothing was said in, Codex has nothing to load again until it is told something.
         if !said {
-            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.to_string())?;
+            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.logged())?;
         }
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = true;
@@ -3259,7 +3268,7 @@ impl CodexSessions {
                 t.orchestration = Switched::default();
             }
             if let Err(e) = self.try_resume(rpc, id, serial).await {
-                log!("could not load the thread {id} {e}");
+                log!("could not load the thread {id} {e}", e = e.logged());
                 if let Some(t) = self.lock().thread(id, serial) {
                     t.hibernated = Some(now_ms());
                 }
@@ -3269,7 +3278,7 @@ impl CodexSessions {
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = false;
         }
-        r.map_err(|e| e.to_string())
+        r.map_err(|e| e.logged())
     }
 
     /// Tells the thread, before a message, what is due of its orchestration tools (Switched::due). With the next one
@@ -3284,7 +3293,10 @@ impl CodexSessions {
                     t.orchestration.tell = None;
                 }
             }
-            Err(e) => log!("could not tell Codex's thread {id} of its orchestration tools {e}"),
+            Err(e) => log!(
+                "could not tell Codex's thread {id} of its orchestration tools {e}",
+                e = e.logged()
+            ),
         }
     }
 
@@ -3310,7 +3322,7 @@ impl CodexSessions {
         let read = match rpc.request("thread/read", json!({ "threadId": id })).await {
             Ok(r) => r,
             Err(e) => {
-                log!("could not read the status of {id} {e}");
+                log!("could not read the status of {id} {e}", e = e.logged());
                 return;
             }
         };
@@ -3453,7 +3465,8 @@ impl CodexSessions {
         ids: &[String],
     ) -> Result<HashMap<String, String>, String> {
         let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
-        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let connected = self.ensure(&account.ok_or("session not found")?).await;
+        let rpc = connected.map_err(|e| shown(&e))?;
         let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
         Ok(items
             .iter()
@@ -3682,7 +3695,10 @@ async fn tell_simplify(rpc: &Arc<CodexRpc>, id: &str) -> bool {
     match tell(rpc, id, crate::g2::simplify::TOLD).await {
         Ok(()) => true,
         Err(e) => {
-            log!("could not tell Codex's thread {id} to simplify its replies {e}");
+            log!(
+                "could not tell Codex's thread {id} to simplify its replies {e}",
+                e = e.logged()
+            );
             false
         }
     }
@@ -3698,7 +3714,7 @@ async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
                     return skill_input(&input.text, &input.images, name, path);
                 }
             }
-            Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
+            Err(e) => log!("could not list Codex's skills for {cwd} {e}", e = e.logged()),
         }
     }
     user_input(&input.text, &input.images)
@@ -3773,10 +3789,8 @@ fn without_fast(models: Option<&[AgentModel]>, t: &Thread, model: Option<&str>) 
 
 /// The person's config of Codex for a thread in `cwd` (config/read). What a thread is started with that depends on it
 /// is all taken from one reading.
-async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, String> {
-    rpc.request("config/read", json!({ "cwd": cwd }))
-        .await
-        .map_err(|e| e.to_string())
+async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, RpcError> {
+    rpc.request("config/read", json!({ "cwd": cwd })).await
 }
 
 /// Gives the params of thread/start, thread/resume or thread/fork what `sub` is kept to in `cwd`; `config`: the answer to
@@ -3849,7 +3863,8 @@ fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str,
     (shown, offered)
 }
 
-/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`.
+/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`. As a line
+/// of the log has it (`util::aside`): the files have the model asked for, and not what the agent said it offers.
 pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator<Item = &'a str>) -> Option<String> {
     let offered: Vec<&str> = offered.collect();
     if offered.contains(&model) {
@@ -3860,23 +3875,31 @@ pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator
     } else {
         format!(
             "モデル「{model}」は、この working server の {agent} にありません。あるのは {} です。",
-            offered.join("・")
+            aside(offered.join("・"))
         )
     })
 }
 
-/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.
-fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
-    let (shown, offered) = efforts_on(models, model);
+/// Why a thread of `model` (None: that of the person's config, `configured`, else Codex's default) cannot start at
+/// `effort`, given the `models` Codex offers. As a line of the log has it, as model_problem: a model that was not asked for
+/// is one that Codex named.
+fn effort_problem(
+    models: &[CodexModel],
+    model: Option<&str>,
+    configured: Option<&str>,
+    effort: &str,
+) -> Option<String> {
+    let (on, offered) = efforts_on(models, model.or(configured));
     if offered.iter().any(|o| o == effort) {
         return None;
     }
     Some(if offered.is_empty() {
         format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
     } else {
+        let on = if model.is_some() { on.to_string() } else { aside(on) };
         format!(
-            "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
-            offered.join("・")
+            "Codex（{on}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
+            aside(offered.join("・"))
         )
     })
 }
