@@ -16803,13 +16803,13 @@ impl ::std::convert::From<&OrchestrationRerouted> for OrchestrationRerouted {
         value.clone()
     }
 }
-///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended".
+///A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else "recommended". An `effort` other than "recommended" without `candidates` also replaces those that gasho-daemon has for its own candidates of the role.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+///  "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\". An `effort` other than \"recommended\" without `candidates` also replaces those that gasho-daemon has for its own candidates of the role.",
 ///  "type": "object",
 ///  "required": [
 ///    "name"

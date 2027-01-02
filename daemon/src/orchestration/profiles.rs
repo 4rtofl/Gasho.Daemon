@@ -287,7 +287,8 @@ impl Default for Guide {
 impl Guide {
     /// The settings are the same for every working server, and may come from another version's roles and effort levels: a
     /// role that is not Gasho's and has no candidates is one that no model is there for, and an effort level not known
-    /// here is as absent.
+    /// here is as absent. One set for a role goes before those Gasho has for its candidates, but for "recommended",
+    /// which every role of Gasho's is at.
     pub fn new(settings: OrchestrationSettings) -> Self {
         let own = defaults();
         let mut profiles = settings.models.unwrap_or_default();
@@ -316,6 +317,11 @@ impl Guide {
             let role = &mut roles[at];
             if let Some(e) = set.effort.filter(known) {
                 role.effort = e;
+                if e != OrchestrationEffort::Recommended {
+                    for c in &mut role.candidates {
+                        c.effort = None;
+                    }
+                }
             }
             if let Some(mut candidates) = set.candidates {
                 for c in &mut candidates {
