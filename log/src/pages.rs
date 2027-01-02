@@ -5,6 +5,7 @@
 // Reads pages of a log for others than who writes it, as for the screens (log.get of protocol.ts): in a thread of its own,
 // so that the program waits neither for a slow disk nor for a segment that is unpacked. The thread starts no process.
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -19,9 +20,23 @@ const WAITING: usize = 8;
 /// How long the segment that was unpacked last is held for the next page: it may be 32 MiB.
 const HELD: Duration = Duration::from_secs(60);
 
-type Ask = (Query, Box<dyn FnOnce(io::Result<Page>) + Send>);
+struct Ask {
+    q: Query,
+    then: Box<dyn FnOnce(io::Result<Page>) + Send>,
+    place: Place,
+}
 
-/// The pages of the log in a folder, one at a time, and with what is known to be secret by now hidden in them.
+/// A place among those that are read or wait, which is free again once this is dropped, whatever became of the page.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The pages of the log in a folder, one at a time, and with what is known to be secret by now hidden in them: neither what
+/// is found nor how much a page holds tells it.
 pub struct Pages {
     dir: PathBuf,
     redactor: Redactor,
@@ -42,8 +57,9 @@ impl Pages {
         }
     }
 
-    /// Has a page read, and `then` called with it in the thread that reads, which goes on once that returns; it is not to
-    /// panic. False, and `then` is dropped, when 8 wait already, or there can be no thread.
+    /// Has a page read, and `then` called with it in the thread that reads, which goes on once that returns. A panic at
+    /// either is of this page alone, where it does not end the program: one while it is read is an Err. False, and `then` is
+    /// dropped, when 8 wait already, or there can be no thread.
     pub fn ask(&self, q: Query, then: impl FnOnce(io::Result<Page>) + Send + 'static) -> bool {
         let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
         // It grows here alone, under the lock.
@@ -55,20 +71,22 @@ impl Pages {
         }
         let Some(to) = &*thread else { return false };
         self.asked.fetch_add(1, Ordering::SeqCst);
-        to.send((q, Box::new(then))).is_ok()
+        let place = Place(self.asked.clone());
+        let then = Box::new(then);
+        to.send(Ask { q, then, place }).is_ok()
     }
 
     fn start(&self) -> io::Result<Sender<Ask>> {
         let (to, from) = channel();
-        let (dir, redactor, asked) = (self.dir.clone(), self.redactor.clone(), self.asked.clone());
+        let (dir, redactor) = (self.dir.clone(), self.redactor.clone());
         let thread = std::thread::Builder::new().name("gasho-log-read".into());
-        thread.spawn(move || read(&dir, &redactor, &asked, &from))?;
+        thread.spawn(move || read(&dir, &redactor, &from))?;
         Ok(to)
     }
 }
 
 /// What the thread does, until the `Pages` is gone.
-fn read(dir: &Path, redactor: &Redactor, asked: &AtomicUsize, from: &Receiver<Ask>) {
+fn read(dir: &Path, redactor: &Redactor, from: &Receiver<Ask>) {
     let mut reader = Reader::new(dir);
     loop {
         let next = match from.recv_timeout(HELD) {
@@ -79,19 +97,17 @@ fn read(dir: &Path, redactor: &Redactor, asked: &AtomicUsize, from: &Receiver<As
             }
             next => next.ok(),
         };
-        let Some((q, then)) = next else { return };
-        then(reader.page(&q).map(|page| hide(page, redactor)));
-        asked.fetch_sub(1, Ordering::SeqCst);
+        let Some(Ask { q, then, place }) = next else { return };
+        let page = catch_unwind(AssertUnwindSafe(|| reader.page_without(&q, redactor)));
+        let page = page.unwrap_or_else(|_| {
+            // What it was at may be half done.
+            reader = Reader::new(dir);
+            Err(io::Error::other("a panic while it was read"))
+        });
+        // Where it came from is told by the panic's hook.
+        let _ = catch_unwind(AssertUnwindSafe(|| then(page)));
+        drop(place);
     }
-}
-
-/// Hides what became known as a secret after the lines were written.
-fn hide(mut page: Page, redactor: &Redactor) -> Page {
-    for line in &mut page.lines {
-        line.from = redactor.redact(&line.from).into_owned();
-        line.text = redactor.redact(&line.text).into_owned();
-    }
-    page
 }
 
 #[cfg(test)]

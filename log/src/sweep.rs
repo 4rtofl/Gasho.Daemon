@@ -103,8 +103,9 @@ impl Sweeping<'_> {
             return;
         }
         let path = key.path(self.dir, Kind::Plain);
+        step("looked");
         // To write too: some file systems lock only such a file.
-        let file = match File::options().read(true).write(true).open(&path) {
+        let file = match open(File::options().read(true).write(true), &path) {
             Ok(file) => file,
             Err(e) => return self.fail(e),
         };
@@ -159,10 +160,7 @@ impl Sweeping<'_> {
             // As old as what it holds, as a reader goes by that, but not before it is published: until then, its age tells
             // whether a sweep is at it. Where that fails, it is read where it need not be.
             if let Some(written) = packed.1 {
-                let _ = File::options()
-                    .write(true)
-                    .open(&gz)
-                    .and_then(|f| f.set_modified(written));
+                let _ = open(File::options().write(true), &gz).and_then(|f| f.set_modified(written));
             }
             step("published");
             fs::remove_file(&plain)?;

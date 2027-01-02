@@ -182,20 +182,29 @@ pub(crate) fn state(file: &File) -> io::Result<State> {
     Ok((m.len(), m.modified().ok()))
 }
 
-/// Opens a file that only the person's user may read, when it makes one.
+/// Opens a file of the log, as all of them are opened; one that it makes only the person's user may read. On Unix, it
+/// opens nothing but a file, whatever was there when that was looked at: a link may lead anywhere, and a named pipe would be
+/// waited for.
 pub(crate) fn open(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    options.open(path)
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if cfg!(unix) && !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+    }
+    Ok(file)
 }
 
-/// Opens a segment to read it, if it is a file: a link may lead anywhere, and some of what else may have that name would be
-/// waited for.
+/// Opens a segment to read it. What is no file is not there, and not opened either: a device may act on that.
 pub(crate) fn open_to_read(path: &Path) -> io::Result<File> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(io::ErrorKind::NotFound.into());
     }
-    File::open(path)
+    step("looked");
+    open(File::options().read(true), path)
 }
 
 /// Opens one of the folder's gates, to be locked until it is closed.

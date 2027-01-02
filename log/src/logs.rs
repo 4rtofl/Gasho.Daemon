@@ -7,7 +7,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use crate::line::{Level, line_text};
+use crate::line::{Level, Line, line_text};
 use crate::read::{Query, Reader};
 use crate::time::{Clock, DAY_MS, SystemClock, parse_iso, written};
 
@@ -57,13 +57,15 @@ fn run(
     };
     let mut reader = Reader::new(dir);
     let mut read = |q: &Query| {
-        let page = reader.read(q, |bytes, at, line| {
+        let make = |bytes: &[u8], at: i64, line: Line| {
             if json {
                 String::from_utf8_lossy(bytes).into_owned()
             } else {
                 line_text(at, (here.offset)(at), line.level, &line.from, &line.text)
             }
-        });
+        };
+        // Nothing is hidden: who runs this may read the files.
+        let page = reader.read(q, |_| {}, make);
         page.map_err(|e| format!("cannot read the log in {}: {e}", dir.display()))
     };
     // Pages go from the newest line to the oldest, and are printed the other way round. So they are read once to find

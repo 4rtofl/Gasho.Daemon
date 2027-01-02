@@ -19,6 +19,7 @@ use std::str::FromStr;
 use flate2::read::GzDecoder;
 
 use crate::line::{Level, Line};
+use crate::redact::Redactor;
 use crate::segment::{Key, Kind, State, list_for_reader, open_to_read, state};
 use crate::time::parse_iso;
 
@@ -177,19 +178,23 @@ struct Wanted<'a> {
 }
 
 impl Wanted<'_> {
-    /// The line and its time, if it is wanted; Err when it is no line.
-    fn of(&self, bytes: &[u8]) -> Result<Option<(i64, Line)>, ()> {
-        let line = std::str::from_utf8(bytes).ok().and_then(Line::parse).ok_or(())?;
+    /// The line and its time, if it is wanted; Err when it is no line. What is looked for in it is what `hide` leaves.
+    fn of(&self, bytes: &[u8], hide: impl Fn(&mut Line)) -> Result<Option<(i64, Line)>, ()> {
+        let mut line = std::str::from_utf8(bytes).ok().and_then(Line::parse).ok_or(())?;
         let at = parse_iso(&line.at).ok_or(())?;
         let q = self.q;
-        let mut wanted = q.min_level.is_none_or(|l| line.level <= l)
+        let wanted = q.min_level.is_none_or(|l| line.level <= l)
             && q.since_ms.is_none_or(|t| at >= t)
             && q.until_ms.is_none_or(|t| at < t);
-        if let Some(part) = &self.contains {
-            let has = |text: &str| text.to_ascii_lowercase().contains(part.as_str());
-            wanted = wanted && (has(&line.text) || has(&line.from));
+        if !wanted {
+            return Ok(None);
         }
-        Ok(wanted.then_some((at, line)))
+        hide(&mut line);
+        let found = self.contains.as_ref().is_none_or(|part| {
+            let has = |text: &str| text.to_ascii_lowercase().contains(part.as_str());
+            has(&line.text) || has(&line.from)
+        });
+        Ok(found.then_some((at, line)))
     }
 }
 
@@ -203,14 +208,31 @@ impl Reader {
     }
 
     /// Reads a page. A folder that is not there has no lines. It reads files, and may unpack one: a while, for a thread
-    /// that waits for nothing.
+    /// that waits for nothing. The lines are as the files have them, for who may read those too; for others, `Pages`.
     pub fn page(&mut self, q: &Query) -> io::Result<Page> {
-        let Made { lines, next, skipped } = self.read(q, |_, _, line| line)?;
+        let Made { lines, next, skipped } = self.read(q, |_| {}, |_, _, line| line)?;
         Ok(Page { lines, next, skipped })
     }
 
-    /// A page of what `make` makes of each line: of it as the file has it, its time, and what it says.
-    pub(crate) fn read<T>(&mut self, q: &Query, make: impl Fn(&[u8], i64, Line) -> T) -> io::Result<Made<T>> {
+    /// A page for who is not to know what `redactor` hides, though the files have it: a line is found, and counted, by what
+    /// is left of it. Else who asks for one text after another would learn what was hidden by which of them is found.
+    pub(crate) fn page_without(&mut self, q: &Query, redactor: &Redactor) -> io::Result<Page> {
+        let hide = |line: &mut Line| {
+            line.from = redactor.redact(&line.from).into_owned();
+            line.text = redactor.redact(&line.text).into_owned();
+        };
+        let Made { lines, next, skipped } = self.read(q, hide, |_, _, line| line)?;
+        Ok(Page { lines, next, skipped })
+    }
+
+    /// A page of what `make` makes of each line: of it as the file has it, its time, and what it says once `hide` is done
+    /// with it.
+    pub(crate) fn read<T>(
+        &mut self,
+        q: &Query,
+        hide: impl Fn(&mut Line),
+        make: impl Fn(&[u8], i64, Line) -> T,
+    ) -> io::Result<Made<T>> {
         let all = match list_for_reader(&self.dir) {
             Ok(all) => all,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -256,7 +278,7 @@ impl Reader {
                     break;
                 };
                 match found {
-                    Found::Line(bytes) => match wanted.of(bytes) {
+                    Found::Line(bytes) => match wanted.of(bytes, &hide) {
                         Ok(Some((time, line))) => {
                             let size = line.text.len() + line.from.len();
                             if !page.lines.is_empty() && given + size > q.text_bytes {
