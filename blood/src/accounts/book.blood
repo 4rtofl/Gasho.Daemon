@@ -389,12 +389,24 @@ pub fn Book.answer_first_start(b: Book, dir: str) needs { std.sys.Fs, std.sys.St
 
 /// Makes the folder `dir` of an account of `agent` hold a link to each entry of "home" but its own, at each level.
 pub fn Book.link_home(b: Book, agent: Agent, dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
-    let home = b.home_dir(agent)
+    link_levels(b.home_dir(agent), agent, dir)?
+}
+
+priv fn link_levels(home: str, agent: Agent, dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
     for level in agent.levels() {
         let here = if level.dir.is_empty() { dir.clone() } else { gasho.util.join(dir, level.dir) }
         gasho.fsx.make_dirs(here, 448u32)?
         let from = if level.dir.is_empty() { home.clone() } else { gasho.util.join(home, level.dir) }
         link_shared(from, here, level.own)?
+    }
+}
+
+/// The links of Book.prepare for an account of Codex, for a thread that has no Book: its app-server is started with
+/// what "home" has now.
+pub fn link_codex_home(home: str, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { link_levels(home, Agent.Codex, dir)? } {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("cannot link $home into $dir ${gasho.fsx.rust_error(e.kind)}")
     }
 }
 

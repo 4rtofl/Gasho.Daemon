@@ -124,7 +124,7 @@ priv fn component_size(e: gasho.proto.DaemonPluginEntry) -> i64 {
 
 /// A screen-independent job for a part, which waits while the part starts.
 pub enum Job {
-    Request { request_id: str, session: Option<gasho.wasm.Session>, method: str, params: str, write: bool, caller: str, timeout_ms: u64 }
+    Request { request_id: str, session: Option<gasho.wasm.Session>, method: str, params: str, write: bool, caller: str, timeout_ms: u64, until: u64 }
     Render { request_id: str, asked: gasho.wasm.AskedView, view: gasho.wasm.ViewContext }
     Contributions { request_id: str, place: str, session: Option<gasho.wasm.Session>, worktree: Option<gasho.wasm.Worktree>, app: gasho.wasm.AppInfo }
     Event { request_id: str, instance: Option<str>, place: Option<str>, session: Option<gasho.wasm.Session>, worktree: Option<gasho.wasm.Worktree>, event: gasho.json.Value }
@@ -207,6 +207,8 @@ struct Slot {
     failed: Option<(str, str)>
     crashes: Vec<u64>
     backoff_ms: u64
+    /// Which restart is still wanted: `give_up_start` drops the one under way.
+    restart_gen: u64
 }
 
 struct Compile {
@@ -228,9 +230,11 @@ enum Timer {
     Ask { token: u64 }
     Redraw { inst: u64 }
     Screen { inst: u64, instance: str }
-    Restart { plugin: str, serial: u64 }
+    Restart { plugin: str, serial: u64, gen: u64 }
     Drain { inst: u64 }
     Stop { inst: u64 }
+    /// A retiring part's `stop` took STOP_MS.
+    StopDone { inst: u64 }
     Shared { rid: str }
     Hub { rid: str }
     Sessions
@@ -408,9 +412,10 @@ fn Host.timed(mut h: Host, move timer: Timer) needs { gasho.wasm.Shim, gasho.was
         .Ask { token } => h.overdue(token),
         .Redraw { inst } => h.redraw(inst),
         .Screen { inst, instance } => h.flush_screen(inst, instance),
-        .Restart { plugin, serial } => h.restart(plugin, serial),
+        .Restart { plugin, serial, gen } => h.restart(plugin, serial, gen),
         .Drain { inst } => h.close_part(inst),
         .Stop { inst } => h.close_part(inst),
+        .StopDone { inst } => h.stop_ended(inst),
         .Shared { rid } => h.shared_result(rid, .Some(NO_SHARED_ANSWER.clone())),
         .Hub { rid } => h.hub_late(rid),
         .Sessions => h.tell_sessions(),
@@ -456,7 +461,7 @@ fn Host.entry(mut h: Host, move entry: gasho.proto.DaemonPluginEntry) needs { ga
         h.slots.push(id.clone())
         let first = entry.clone()
         first.run = false
-        let _ = h.slot.put(id.clone(), Slot { serial: h.serial, entry: move first, part: .None, starting: .None, started_with: .None, failed: .None, crashes: Vec.new(), backoff_ms: BACKOFF_MS })
+        let _ = h.slot.put(id.clone(), Slot { serial: h.serial, entry: move first, part: .None, starting: .None, started_with: .None, failed: .None, crashes: Vec.new(), backoff_ms: BACKOFF_MS, restart_gen: 0 })
     }
     let slot = match h.slot.remove(id.clone()) {
         .Some(s) => s
@@ -474,7 +479,18 @@ fn Host.entry(mut h: Host, move entry: gasho.proto.DaemonPluginEntry) needs { ga
     let version = match version_of(entry) {
         .Some(v) => v
         .None => {
+            let part = slot.part
+            let failed_none = match slot.failed {
+                .Some(f) => {
+                    let (k, _) = f.clone()
+                    k.is_empty()
+                }
+                .None => false
+            }
             let _ = h.slot.put(id.clone(), move slot)
+            if part is .Some(inst) { h.tell(inst, entry) }
+            if failed_none { return }
+            h.give_up_start(id)
             h.fail(id, "".clone(), gasho.wasm.why(NO_COMPONENT), false)
             return
         }
@@ -497,16 +513,17 @@ fn Host.entry(mut h: Host, move entry: gasho.proto.DaemonPluginEntry) needs { ga
     }
     let _ = h.slot.put(id.clone(), move slot)
     // What the running part (and the one starting) reads has changed.
-    if part is .Some(inst) { h.tell(inst, entry) }
-    if starting == .Some(key.clone()) { return }
     if part is .Some(inst) {
+        h.tell(inst, entry)
         if h.parts.get_view(inst) is .Some(p) {
             if p.version.key() == key {
+                // Another version was asked for meanwhile, and is not any more.
                 h.give_up_start(id)
                 return
             }
         }
     }
+    if starting == .Some(key.clone()) { return }
     if failed_same { return }
     h.give_up_start(id)
     h.start(id, version)
@@ -519,6 +536,7 @@ fn Host.give_up_start(mut h: Host, id: str) needs { gasho.wasm.Shim } {
         let slot = move s
         key = slot.starting.clone()
         slot.starting = .None
+        slot.restart_gen += 1
         let _ = h.slot.put(id.clone(), move slot)
     }
     if key is .None { return }
@@ -543,11 +561,12 @@ fn Host.tell(mut h: Host, inst: u64, entry: gasho.proto.DaemonPluginEntry) needs
     let keys: Vec<str> = Vec.new()
     if h.parts.remove(inst) is .Some(p) {
         let part = move p
-        tell_settings = gasho.json.write(part.settings) != gasho.json.write(settings)
+        tell_settings = !part.settings.same(settings)
         keys = changed_keys(part.told_shared, shared)
         part.told_shared = shared.clone()
-        part.settings = move settings
-        part.shared = move shared
+        if tell_settings { part.settings = move settings }
+        // What the part set itself stays until the Gasho server's values change.
+        if !keys.is_empty() { part.shared = move shared }
         let _ = h.parts.put(inst, move part)
     }
     if tell_settings { h.changed_part(inst, "settings", .None) }
@@ -568,15 +587,20 @@ priv fn object_keys(v: gasho.json.Value) -> Vec<str> {
 
 priv fn changed_keys(was: gasho.json.Value, now: gasho.json.Value) -> Vec<str> {
     let out: Vec<str> = Vec.new()
+    // In the order of the maps (serde_json keeps that of the message): the changed and new, then the removed.
     for k in object_keys(now) {
-        let a = match was.get(k) { .Some(v) => gasho.json.write(v), .None => "".clone() }
-        let b = match now.get(k) { .Some(v) => gasho.json.write(v), .None => "".clone() }
-        if a != b { out.push(k.clone()) }
+        let same = match was.get(k) {
+            .Some(a) => match now.get(k) {
+                .Some(b) => a.same(b)
+                .None => false
+            }
+            .None => false
+        }
+        if !same { out.push(k.clone()) }
     }
     for k in object_keys(was) {
         if now.get(k) is .None { out.push(k.clone()) }
     }
-    out.sort()
     out
 }
 
@@ -640,7 +664,7 @@ fn Host.start(mut h: Host, id: str, move version: Version) needs { gasho.wasm.Sh
         }
         return
     }
-    if size > MAX_COMPONENT.to_i64() {
+    if size < 0 || size > MAX_COMPONENT.to_i64() {
         h.fail(id, version.key(), gasho.wasm.why("component が大きすぎます（$size バイト）。"), false)
         return
     }
@@ -674,7 +698,7 @@ pub fn Host.fetched(mut h: Host, plugin: str, serial: u64, sha256: str, move res
                 .Ok(_) => {}
                 .Err(e) => {
                     if e.message == gasho.wasm.SHA256_MISMATCH {
-                        h.fail(plugin, version.key(), gasho.wasm.why(e.message), true)
+                        h.fail(plugin, version.key(), gasho.wasm.why(e.message), false)
                         return
                     }
                     h.log("plugin $plugin: could not keep its component: ${e.message}")
@@ -725,7 +749,18 @@ fn Host.compile(mut h: Host, tag: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, 
         there = true
         let c = move c
         if h.wanted(c.plugin, c.serial, c.key) {
-            if h.engine is .Some(e) { ok = e.compile(tag, c.bytes) }
+            if h.engine is .Some(e) {
+                // Compiled while it waited for its turn (the same component of another plugin): loaded, as Turns.run's
+                // ComponentCache.load does.
+                let component = gasho.wasm.ComponentCache.new(h.cache_dir).load_compiled(e, c.version.sha256)
+                if component != 0 {
+                    let Compile { plugin, serial, key: _, version, bytes: _ } = move c
+                    h.instantiate(plugin, serial, component, move version)
+                    if h.turns.done(tag) is .Some(next) { h.compile(next) }
+                    return
+                }
+                ok = e.compile(tag, c.bytes)
+            }
         }
         if ok {
             let _ = h.compiles.put(tag, move c)
@@ -920,8 +955,10 @@ fn Host.fail(mut h: Host, id: str, key: str, why: gasho.wasm.Why, retry: bool) n
 fn Host.restart_later(mut h: Host, id: str) needs { std.sys.Clock } {
     let wait: u64 = 0
     let serial: u64 = 0
+    let gen: u64 = 0
     if h.slot.remove(id.clone()) is .Some(s) {
         let slot = move s
+        gen = slot.restart_gen
         wait = slot.backoff_ms
         serial = slot.serial
         slot.backoff_ms = if wait * 2 > MAX_BACKOFF_MS { MAX_BACKOFF_MS } else { wait * 2 }
@@ -929,14 +966,14 @@ fn Host.restart_later(mut h: Host, id: str) needs { std.sys.Clock } {
     } else {
         return
     }
-    h.after(wait, .Restart { plugin: id.clone(), serial: serial })
+    h.after(wait, .Restart { plugin: id.clone(), serial: serial, gen: gen })
 }
 
-fn Host.restart(mut h: Host, plugin: str, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+fn Host.restart(mut h: Host, plugin: str, serial: u64, gen: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let version: Option<Version> = .None
     let running = false
     if h.slot.get_view(plugin) is .Some(s) {
-        if s.serial != serial || !s.entry.run || s.starting.is_some() { return }
+        if s.serial != serial || s.restart_gen != gen || !s.entry.run || s.starting.is_some() { return }
         version = version_of(s.entry)
         if s.part is .Some(inst) {
             if h.parts.get_view(inst) is .Some(p) {
@@ -1138,6 +1175,17 @@ fn Host.retire(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, 
         return
     }
     h.after(DRAIN_MS, .Drain { inst: inst })
+    h.after(STOP_MS, .StopDone { inst: inst })
+    h.end_if_drained(inst)
+}
+
+/// A retiring part's `stop` has ended, or has had its time.
+fn Host.stop_ended(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    if h.parts.remove(inst) is .Some(p) {
+        let part = move p
+        part.stop_done = true
+        let _ = h.parts.put(inst, move part)
+    }
     h.end_if_drained(inst)
 }
 
@@ -1288,20 +1336,14 @@ fn Host.done(mut h: Host, inst: u64, call: u64, ok: gasho.json.Value, error: Opt
             if error is .None {
                 if ok.get("err") is .Some(e) {
                     let (_, message) = plugin_error(e)
-                    let plugin = match h.parts.get_view(inst) { .Some(p) => p.plugin.clone(), .None => "".clone() }
-                    h.log("plugin $plugin: run failed: $message")
+                    h.log("plugin: run failed: $message")
                 }
             }
         }
         .Stop => {
             let retiring = match h.parts.get_view(inst) { .Some(p) => p.phase == .Retiring, .None => false }
             if retiring {
-                if h.parts.remove(inst) is .Some(p) {
-                    let part = move p
-                    part.stop_done = true
-                    let _ = h.parts.put(inst, move part)
-                }
-                h.end_if_drained(inst)
+                h.stop_ended(inst)
             } else {
                 h.close_part(inst)
             }
@@ -1370,7 +1412,10 @@ priv fn utf16_slice(s: str, max: u64) -> str {
     while i < b.len() {
         let c = b[i]
         let (len, width) = if c < 128 { (1u64, 1u64) } else if c < 224 { (2u64, 1u64) } else if c < 240 { (3u64, 1u64) } else { (4u64, 2u64) }
-        if units + width > max { return s[0..i].clone() }
+        if units + width > max {
+            if units < max { return "${s[0..i]}\u{FFFD}" }
+            return s[0..i].clone()
+        }
         units += width
         i += len
     }
@@ -1520,7 +1565,7 @@ fn Host.gone(mut h: Host, inst: u64, error: Option<gasho.wasm.Trap>) needs { gas
         .Instantiating => h.fail(id, key, why, false),
         .Initing => h.fail(id, key, why, false),
         .Running => {
-            if error is .Some(_) && current { h.ended_part(id, why) }
+            if error is .Some(_) && current { h.ended_part(id, key, why) }
         }
         .Retiring => {}
         .Stopping => {}
@@ -1528,17 +1573,16 @@ fn Host.gone(mut h: Host, inst: u64, error: Option<gasho.wasm.Trap>) needs { gas
 }
 
 /// The running part ended on its own.
-fn Host.ended_part(mut h: Host, id: str, why: gasho.wasm.Why) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+fn Host.ended_part(mut h: Host, id: str, ran: str, why: gasho.wasm.Why) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let error = gasho.wasm.cut(why.said)
     let logged = gasho.wasm.cut(why.logged)
     let now = std.sys.Clock.now()
     let count: u64 = 0
     let wanted = false
-    let key = "".clone()
     if h.slot.remove(id.clone()) is .Some(s) {
         let slot = move s
         slot.part = .None
-        wanted = slot.entry.run && !h.closed
+        wanted = !h.closed && slot.entry.run && (match version_of(slot.entry) { .Some(v) => v.key() == ran, .None => false })
         if wanted {
             let kept: Vec<u64> = Vec.new()
             for at in slot.crashes {
@@ -1547,9 +1591,8 @@ fn Host.ended_part(mut h: Host, id: str, why: gasho.wasm.Why) needs { gasho.wasm
             kept.push(now)
             count = kept.len()
             slot.crashes = move kept
-            key = match version_of(slot.entry) { .Some(v) => v.key(), .None => "".clone() }
             let said = if count >= MAX_CRASHES { "$error $TOO_MANY_CRASHES" } else { error.clone() }
-            slot.failed = .Some((key.clone(), said))
+            slot.failed = .Some((ran.clone(), said))
         }
         let _ = h.slot.put(id.clone(), move slot)
     }
@@ -1666,7 +1709,7 @@ fn Host.refuse_waiting(mut h: Host, plugin: str, error: str) {
 
 fn Host.refuse_job(mut h: Host, move job: Job, error: str) {
     match move job {
-        .Request { request_id, session: _, method: _, params: _, write: _, caller: _, timeout_ms: _ } => h.response(request_id, .None, .Some(error.clone())),
+        .Request { request_id, session: _, method: _, params: _, write: _, caller: _, timeout_ms: _, until: _ } => h.response(request_id, .None, .Some(error.clone())),
         .Render { request_id, asked: _, view: _ } => h.tree(request_id, .None, .Some(error.clone())),
         .Contributions { request_id, place: _, session: _, worktree: _, app: _ } => h.tree(request_id, .None, .Some(error.clone())),
         .Event { request_id, instance: _, place: _, session: _, worktree: _, event: _ } => h.result(request_id, .None, .Some(error.clone())),
@@ -1785,14 +1828,19 @@ fn Host.give(mut h: Host, inst: u64, token: u64, move job: Job) needs { gasho.wa
     let refused: Option<(Ask, str)> = .None
     let ask: Option<Ask> = .None
     match move job {
-        .Request { request_id, session, method, params, write, caller, timeout_ms } => {
+        .Request { request_id, session, method, params, write, caller, timeout_ms, until } => {
             let context = gasho.wasm.CallContext { kind: if write { "write".clone() } else { "read".clone() }, caller: caller.clone(), machine: .Some(h.machine_id.clone()), session: move session }
             let n = part.calls.call("gasho:plugin/methods", "call", [gasho.json.text(method), gasho.json.Value.Str(move params), context.value()], timeout_ms)
             let a = Ask.Request { request_id: request_id.clone(), method: method.clone() }
             if n == 0 {
                 refused = .Some((move a, gasho.wasm.last_error()))
             } else {
-                if write { part.groups.allow(n, std.sys.Clock.now(), timeout_ms, gasho.wasm.Write { screen: false, request: request_id.clone() }) }
+                if write {
+                    // Only as long as its answer is waited for, counted from when it was asked.
+                    let now = std.sys.Clock.now()
+                    let left = if until > now { (until - now) / 1000000 } else { 0u64 }
+                    part.groups.allow(n, now, left, gasho.wasm.Write { screen: false, request: request_id.clone() })
+                }
                 let _ = part.whats.put(n, .Call { token: token })
                 ask = .Some(move a)
             }
@@ -1881,6 +1929,32 @@ fn Host.give(mut h: Host, inst: u64, token: u64, move job: Job) needs { gasho.wa
 
 // ---- Calls from outside -----------------------------------------------------------------------------------------------
 
+/// What the list of sessions says of `session` and the daemon's look at it alone does not (wasm_plugins.rs whole).
+fn Host.whole(h: Host, move session: gasho.wasm.Session) -> gasho.wasm.Session {
+    let s = move session
+    for l in h.world.sessions {
+        if l.id != s.id { continue }
+        s.status = l.status.clone()
+        s.title = l.title.clone()
+        s.started_at = l.started_at
+        s.last_activity_at = l.last_activity_at
+        s.pending_inputs = l.pending_inputs
+        s.background = l.background
+        s.awaiting = l.awaiting.clone()
+        s.previous_ids = l.previous_ids.clone()
+        s.model = l.model.clone()
+        break
+    }
+    move s
+}
+
+priv fn whole_of(h: Host, move session: Option<gasho.wasm.Session>) -> Option<gasho.wasm.Session> {
+    match move session {
+        .Some(s) => .Some(h.whole(move s))
+        .None => .None
+    }
+}
+
 /// plugin.request: `session` already looked up by the daemon.
 pub fn Host.request(mut h: Host, request_id: str, plugin: str, move session: Option<gasho.wasm.Session>, method: str, move params: Option<gasho.json.Value>, timeout_ms: i64, write: bool, caller: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let ms: i64 = if timeout_ms == 0 { 15000i64 } else { timeout_ms }
@@ -1889,12 +1963,15 @@ pub fn Host.request(mut h: Host, request_id: str, plugin: str, move session: Opt
         .Some(p) => gasho.json.write(p)
         .None => "null".clone()
     }
-    h.ask_part(plugin, .Request { request_id: request_id.clone(), session: move session, method: method.clone(), params: params, write: write, caller: caller.clone(), timeout_ms: ms }, ms)
+    let session = whole_of(h, move session)
+    h.ask_part(plugin, .Request { request_id: request_id.clone(), session: move session, method: method.clone(), params: params, write: write, caller: caller.clone(), timeout_ms: ms, until: std.sys.Clock.now() + ms * 1000000 }, ms)
 }
 
 /// plugin.view.render: asked at once, drawn after the messages that came with it.
 pub fn Host.render(mut h: Host, request_id: str, plugin: str, instance: str, move view: gasho.wasm.ViewContext) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let asked = h.asked.ask(plugin, instance)
+    let view = move view
+    view.session = whole_of(h, std.mem.replace(mut view.session, Option.None))
     let token: u64 = 0
     h.deferred.push(Waiting { token: token, plugin: plugin.clone(), job: .Render { request_id: request_id.clone(), asked: move asked, view: move view } })
 }
@@ -1914,6 +1991,7 @@ pub fn Host.draw_deferred(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, 
 }
 
 pub fn Host.contributions(mut h: Host, request_id: str, plugin: str, place: str, move session: Option<gasho.wasm.Session>, move worktree: Option<gasho.wasm.Worktree>, move app: gasho.wasm.AppInfo) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let session = whole_of(h, move session)
     h.ask_part(plugin, .Contributions { request_id: request_id.clone(), place: place.clone(), session: move session, worktree: move worktree, app: move app }, RENDER_WAIT_MS)
 }
 
@@ -2006,6 +2084,7 @@ fn Host.hearing(h: Host) -> Vec<str> {
 pub fn Host.session_stop(mut h: Host, move session: gasho.wasm.Session) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let asked = h.hearing()
     if asked.is_empty() { return }
+    let session = h.whole(move session)
     h.next_stop += 1
     let stop = h.next_stop
     let answers: Vec<Option<gasho.proto.PluginStopNotification>> = Vec.new()
@@ -2137,6 +2216,9 @@ pub fn Host.sessions_now(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, s
         .None => { return }
     }
     let at = std.sys.Clock.now() + wait * 1000000
+    // What the next change is compared with (told.sessions).
+    h.told_activity = described(h.world.sessions, true)
+    h.told = described(h.world.sessions, false)
     let sooner = match h.sessions_due {
         .Some(due) => at < due
         .None => true
@@ -2156,7 +2238,5 @@ fn Host.tell_sessions(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.
         .None => { return }
     }
     h.sessions_due = .None
-    h.told_activity = described(h.world.sessions, true)
-    h.told = described(h.world.sessions, false)
     h.changed_all("sessions", SESSIONS_SINCE)
 }

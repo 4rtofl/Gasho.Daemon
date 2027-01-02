@@ -171,7 +171,7 @@ pub fn home(d: gasho.daemon.Daemon) -> Option<str> {
 }
 
 /// Inputs still to be typed into sessions, the one being typed included: they are not kept over a restart.
-/// (Those waiting for Codex's and the other agents' threads count too once those agents are ported.)
+/// (Those waiting for Antigravity's, Qwen's and codex-acp's sessions count too once those agents are ported.)
 pub fn inputs_to_type(d: gasho.daemon.Daemon) -> u64 {
     let n = d.sessions.launch.flushing.len()
     for i in 0..d.sessions.managed.list.len() {
@@ -180,7 +180,7 @@ pub fn inputs_to_type(d: gasho.daemon.Daemon) -> u64 {
         if d.sessions.managed.list[i].hibernated.is_some() && !gasho.daemon.sessions.is_waking(d, id) { continue }
         n += d.sessions.managed.pending_inputs(id)
     }
-    n
+    n + d.codex.waiting_inputs
 }
 
 /// What the thread of an update is given.

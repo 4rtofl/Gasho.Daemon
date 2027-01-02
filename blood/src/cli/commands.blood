@@ -192,7 +192,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         for i in 1..args.len() { rest.push(args[i].clone()) }
         return gasho.acp.relay.main(rest)
     } else if name == "attach" {
-        if second != "" {
+        if args.len() > 1 {
             try { gasho.attach.attach(state_dir(), second)? } catch {
                 gasho.attach.Failed { message } => { fail Failed { message: message.clone() } }
             }

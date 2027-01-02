@@ -90,6 +90,24 @@ pub extern "C" fn gn_environ() -> u64 {
     set_result(all)
 }
 
+/// The type of the entry at `p` (bytes of a path that may not be UTF-8), not following a link: 0 a file, 1 a folder,
+/// 2 a link, 3 something else, 255 unreadable.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_lstat_kind(p: *const u8, n: usize) -> u8 {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::OsStr::from_bytes(unsafe { std::slice::from_raw_parts(p, n) });
+    match std::fs::symlink_metadata(path).map(|m| m.file_type()) {
+        Ok(t) if t.is_file() => 0,
+        Ok(t) if t.is_dir() => 1,
+        Ok(t) if t.is_symlink() => 2,
+        Ok(_) => 3,
+        Err(_) => 255,
+    }
+}
+
 // ---- TLS -------------------------------------------------------------------------------------------------------------
 
 pub struct Tls {

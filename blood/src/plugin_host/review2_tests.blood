@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the second review found in gasho-plugin-host, as the Rust version does it.
+
+namespace gasho.pluginhost
+
+test "a part that does not run at once is told stopped, then failed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        let h = Host.new("/tmp/gph-none")
+        h.start(Start { plugin: "p".clone(), version: "1".clone(), api: gasho.wasm.API.clone(), sha256: "x".clone(), path: "relative".clone(), data_dir: "relative".clone(), settings: gasho.json.object_new(), shared: gasho.json.object_new(), permissions: Vec.new() })
+        assert h.out.len() == 2
+        assert h.out[0].contains("\"stopped\"")
+        assert h.out[1].contains("\"failed\"")
+    }
+}
+
+test "the lists of daemons change only by what is read of them" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        let h = Host.new("/tmp/gph-none")
+        h.line("{\"type\":\"daemons\",\"machines\":[],\"sessions\":[],\"worktrees\":[{\"machine\":\"m\",\"path\":\"/a\",\"sessions\":[]}]}")
+        let first = h.world.last_text()
+        h.line("{\"type\":\"daemons\",\"machines\":[],\"sessions\":[],\"worktrees\":[{\"machine\":\"m\",\"path\":\"/a\",\"sessions\":[],\"extra\":1}]}")
+        assert h.world.last_text() == first
+    }
+}
+
+test "check says why its component cannot be read, as Rust does" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        match try check(["check".clone(), "/nonexistent/hub.wasm".clone()]) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.message == "/nonexistent/hub.wasm: No such file or directory (os error 2)" }
+        }
+    }
+}

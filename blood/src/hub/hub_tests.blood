@@ -53,8 +53,9 @@ priv fn fake_hub(move s: Server) needs { std.sys.Net } {
         std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"))?
         let _ = heard.try_send(read_frame(c)?)
         send_frame(c, "{\"type\":\"welcome\"}")?
-        send_frame(c, "{\"type\":\"sessions.get\"}")?
+        // sessions.get goes after the answer is read: a message read and one sent have no order of their own.
         let _ = heard.try_send(read_frame(c)?)
+        send_frame(c, "{\"type\":\"sessions.get\"}")?
         let bye: Vec<u8> = [0x88, 0x04, 0x0f, 0xa1, 'n', 'o']
         std.sys.Net.send(c, bye)?
         let tail = std.bytes.Bytes.new()
@@ -133,7 +134,7 @@ test "the connection says hello, takes and sends messages, and ends when the mac
         assert gasho.rt.spawn(mut l, Server { listener: listener, heard: heard.sink() }, fake_hub, lost_server)
         let seen = drive(mut l, "ws://127.0.0.1:$port/ws/daemon")
         gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
-        assert seen == "ready;sessions.get;sent;gone;rejected no;pending 0"
+        assert seen == "ready;sent;sessions.get;gone;rejected no;pending 0"
         let got: Vec<str> = Vec.new()
         let _ = heard.drain(mut got)
         heard.close_drain({ move t => let _ = t })

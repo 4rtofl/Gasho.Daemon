@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What the tests of the components use (wasm_plugins/tests.rs: H and FakeHost): the component is the tests' one
-// (wasm-host/probe, built for wasm32-wasip3 and named by GASHO_WASM_PROBE). Without it the tests pass; in CI it is there.
+// (wasm-host/probe, built for wasm32-wasip3 and named by GASHO_WASM_PROBE). Without it they fail, never pass without having run.
 
 namespace gasho.daemon.components
 
@@ -58,7 +58,7 @@ pub fn component_of(name: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.F
             }
         }
         .None => {
-            assert std.sys.Env.var("CI") is .None
+            assert "no $name: set it to the built component (test.sh: GASHO_PROBES)" == ""
             Option<Vec<u8>>.None
         }
     }

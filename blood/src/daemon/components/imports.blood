@@ -999,6 +999,10 @@ fn Host.ask_copy(mut h: Host, inst: u64, req: u64, args: Vec<gasho.json.Value>) 
         options = part.store.asks.remove(rep)
         let _ = h.parts.put(inst, move part)
     }
+    if prompt.len() > GIVEN_LIMIT {
+        h.reply(inst, req, gasho.wasm.err_user(GIVEN_TOO_MUCH))
+        return
+    }
     if h.refused(inst, "session.ask") is .Some(words) {
         h.reply(inst, req, gasho.wasm.err_user(words))
         return

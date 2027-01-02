@@ -212,6 +212,8 @@ priv fn list2_lost(move job: ListJob2) {
 
 /// `claude agents --json` of a Claude Code that is starting was read.
 pub fn claude_listed_done(mut d: gasho.daemon.Daemon, ticket: u64, rc: str, move rows: Vec<gasho.sessions.sessions.AgentRow>, move error: Option<str>) {
+    // A read that ends after its start is over is dropped.
+    if !d.sessions.launch.listing.contains(ticket) { return }
     let _ = d.sessions.launch.listing.remove(ticket)
     if error is .Some(e) {
         if !d.sessions.launch.list_failed.contains(ticket) {
@@ -502,6 +504,12 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             .Some(r) => .Some(move r)
             .None => .None
         })
+        .ListEnd(ticket) => {
+            let _ = d.sessions.launch.listing.remove(ticket)
+            let _ = d.sessions.launch.list_failed.remove(ticket)
+            let _ = d.sessions.launch.listed.remove("$ticket")
+            .Unit
+        }
         .Add(m) => {
             d.sessions.managed.add(m.clone())
             .Unit

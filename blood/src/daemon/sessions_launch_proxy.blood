@@ -244,6 +244,8 @@ pub enum Ask {
     ListStart { ticket: u64, account: str, rc: str }
     ListTicket
     Listed(u64)
+    /// The start is over: what was read of the list is dropped.
+    ListEnd(u64)
     Add(gasho.managed.ManagedSession)
     ChatFolder(str)
     RefreshStart

@@ -4,7 +4,7 @@
 
 // plugin-host/tests/host.rs: the host, spoken to in lines of JSON (HubToPluginHost, PluginHostToHub) and run in this
 // process, with the Rust version's hub part (plugin-host/probe, built for wasm32-wasip3 and named by GASHO_HUB_PROBE).
-// Without it the tests pass, saying so; with CI set they fail.
+// Without it they fail.
 
 namespace gasho.pluginhost
 
@@ -34,8 +34,7 @@ fn component_of(name: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio,
             }
         }
         .None => {
-            assert gasho.c.env_non_empty("CI") is .None
-            std.sys.Stdio.eprintln("no $name: the component is not run (plugin-host/README.md)")
+            assert "no $name: set it to the built component (test.sh: GASHO_PROBES, plugin-host/README.md)" == ""
             .None
         }
     }

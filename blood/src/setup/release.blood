@@ -104,8 +104,9 @@ pub fn parse_manifest(text: str, version: Option<str>) -> Manifest fails { Bad }
     }
     let platforms: Vec<Platform> = []
     if v.get("platforms") is .Some(.Obj(o)) {
-        let names = gasho.js.keys(o)
-        names.sort()
+        // The first wrong one in the file's order is the one named (serde_json keeps that order).
+        let names: Vec<str> = Vec.new()
+        for k in o.keys_view() { names.push(k.clone()) }
         for name in names {
             let p = o.get_cloned(name) ?? gasho.json.Value.Null
             let file = p.str_at("file") ?? "".clone()
@@ -128,6 +129,8 @@ pub fn parse_manifest(text: str, version: Option<str>) -> Manifest fails { Bad }
             }
         }
     }
+    // In the order of their names (a BTreeMap).
+    std.Vec.sort_by_key(mut platforms, |p| p.name.clone())
     Manifest { version: said, platforms: move platforms }
 }
 

@@ -80,6 +80,8 @@ struct Part {
     serial: u64
     /// What it was started with, as it stands now (version, settings, shared, permissions).
     start: Start
+    /// What it was started with, as it was then (what it set itself while starting is not in it).
+    given: Start
     revision: u32
     calls: gasho.wasm.Calls
     views: gasho.wasm.Views
@@ -175,10 +177,12 @@ pub struct Host {
     pub logs: Vec<str>
     /// The last tree drawn, as checked (the message has its fields in the protocol's order): check says it.
     pub drawn: Option<gasho.json.Value>
+    /// The last internal failure of a part, as it said it: check says it instead of what the person sees.
+    pub internal: Option<str>
 }
 
 pub fn Host.new(cache_dir: str) -> Host {
-    Host { cache_dir: cache_dir.clone(), engine: .None, turns: gasho.wasm.Turns.new(), compiles: Map.new(), next_tag: 0, world: World.new(), asked: gasho.wasm.AskedViews.new(), slots: Vec.new(), slot: Map.new(), serial: 0, parts: Map.new(), asks: Map.new(), next_token: 0, set_asks: Map.new(), daemons_asks: Map.new(), next_ask: 0, timers: Vec.new(), deferred: Vec.new(), closed: false, out: Vec.new(), logs: Vec.new(), drawn: .None }
+    Host { cache_dir: cache_dir.clone(), engine: .None, turns: gasho.wasm.Turns.new(), compiles: Map.new(), next_tag: 0, world: World.new(), asked: gasho.wasm.AskedViews.new(), slots: Vec.new(), slot: Map.new(), serial: 0, parts: Map.new(), asks: Map.new(), next_token: 0, set_asks: Map.new(), daemons_asks: Map.new(), next_ask: 0, timers: Vec.new(), deferred: Vec.new(), closed: false, out: Vec.new(), logs: Vec.new(), drawn: .None, internal: .None }
 }
 
 // ---- Telling ----------------------------------------------------------------------------------------------------------
@@ -349,8 +353,8 @@ fn Host.timed(mut h: Host, move timer: Timer) needs { gasho.wasm.Shim, gasho.was
                 let _ = h.slot.put(plugin.clone(), move slot)
             }
             if go {
-                h.launch(plugin, serial)
                 h.changed()
+                h.launch(plugin, serial)
             }
         }
         .Drain { inst } => h.stop_part(inst),
@@ -389,7 +393,9 @@ fn Host.message(mut h: Host, move m: gasho.proto.HubToPluginHost, raw: gasho.jso
         .PluginSettings(s) => h.settings(s.plugin, object_value(s.settings)),
         .PluginShared(s) => h.shared(s.plugin, s.key, s.value),
         .Daemons(d) => {
-            let changed = h.world.update(d.machines.clone(), d.sessions.clone(), d.worktrees.clone(), raw)
+            // The lists as they are read: what this does not know of them is no change.
+            let typed = gasho.proto.HubToPluginHost.write(gasho.proto.HubToPluginHost.Daemons(d.clone()))
+            let changed = h.world.update(d.machines.clone(), d.sessions.clone(), d.worktrees.clone(), typed)
             for what in changed { h.changed_all(what) }
         }
         .PluginRequest(r) => h.request(r.clone()),
@@ -440,15 +446,21 @@ pub fn Host.start(mut h: Host, move start: Start) needs { gasho.wasm.Shim, gasho
         .Some(s) => s
         .None => { return }
     }
+    let was = slot.start.clone()
     slot.start = start.clone()
     if slot.part is .Some(inst) {
         if h.parts.get_view(inst) is .Some(p) {
             if p.start.sha256 == slot.start.sha256 {
-                // Another version was starting: it does not run any more.
+                // Another version was starting: it does not run any more. `was` was for that one, not for the one that
+                // runs.
+                if slot.starting is .Some(_) {
+                    was.settings = p.start.settings.clone()
+                    was.shared = p.start.shared.clone()
+                }
                 slot.starting = .None
                 let now = slot.start.clone()
                 let _ = h.slot.put(id.clone(), move slot)
-                h.tell(inst, now)
+                h.tell(inst, was, now)
                 return
             }
         }
@@ -475,8 +487,9 @@ pub fn Host.start(mut h: Host, move start: Start) needs { gasho.wasm.Shim, gasho
     let serial = slot.serial
     h.cancel_restart(id)
     let _ = h.slot.put(id.clone(), move slot)
-    h.launch(id, serial)
+    // Told before it is launched: what fails at once is told after.
     h.changed()
+    h.launch(id, serial)
 }
 
 fn Host.cancel_restart(mut h: Host, plugin: str) {
@@ -495,19 +508,19 @@ fn Host.cancel_restart(mut h: Host, plugin: str) {
 }
 
 /// Tells a part what changed in its plugin.start: its version, its permissions, its settings, its shared values.
-fn Host.tell(mut h: Host, inst: u64, now: Start) needs { gasho.wasm.Shim, std.sys.Clock, std.mem.Arena } {
+fn Host.tell(mut h: Host, inst: u64, was: Start, now: Start) needs { gasho.wasm.Shim, std.sys.Clock, std.mem.Arena } {
     let settings_changed = false
     let shared_changes: Vec<str> = Vec.new()
     if h.parts.remove(inst) is .Some(p) {
         let part = move p
         part.start.version = now.version.clone()
         part.start.permissions = now.permissions.clone()
-        if !part.start.settings.same(now.settings) {
+        if !was.settings.same(now.settings) {
             part.start.settings = now.settings.clone()
             settings_changed = true
         }
-        shared_changes = changed_keys(part.start.shared, now.shared)
-        part.start.shared = now.shared.clone()
+        shared_changes = changed_keys(was.shared, now.shared)
+        for key in shared_changes { set_key(mut part.start.shared, key, now.shared.get(key)) }
         let _ = h.parts.put(inst, move part)
     }
     if settings_changed { h.call_changed(inst, "settings", .None) }
@@ -920,7 +933,8 @@ fn Host.instantiate(mut h: Host, plugin: str, serial: u64, component: u64, start
         inst: inst
         plugin: plugin.clone()
         serial: serial
-        start: move start
+        start: start.clone()
+        given: move start
         revision: revision
         calls: gasho.wasm.Calls.new(engine, inst)
         views: gasho.wasm.Views.new(revision)
@@ -1005,6 +1019,10 @@ fn Host.started(mut h: Host, inst: u64) needs { gasho.wasm.Shim, std.sys.Clock, 
         if n != 0 { let _ = part.whats.put(n, .Run) }
         let _ = h.parts.put(inst, move part)
     }
+    let given: Option<Start> = match h.parts.get_view(inst) {
+        .Some(p) => .Some(p.given.clone())
+        .None => Option.None
+    }
     let old: Option<u64> = .None
     let now: Option<Start> = .None
     if h.slot.remove(id.clone()) is .Some(s) {
@@ -1019,7 +1037,9 @@ fn Host.started(mut h: Host, inst: u64) needs { gasho.wasm.Shim, std.sys.Clock, 
         let _ = h.slot.put(id.clone(), move slot)
     }
     match move now {
-        .Some(start) => h.tell(inst, start)
+        .Some(start) => {
+            if given is .Some(was) { h.tell(inst, was.clone(), start) }
+        }
         .None => {
             h.stop_part(inst)
             return

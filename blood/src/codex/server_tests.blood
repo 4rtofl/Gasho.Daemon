@@ -20,7 +20,7 @@ test "the socket is read from the line of json that daemon start prints" {
     assert codex_server_of("not json").is_none()
 }
 
-priv fn started(command: Vec<str>, env: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+priv fn started(command: Vec<str>, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
     match try start_codex_server(command, env) {
         .Ok(s) => s.socket.clone()
         .Err(_) => "error".clone()

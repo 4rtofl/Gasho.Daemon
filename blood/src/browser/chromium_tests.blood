@@ -254,9 +254,9 @@ test "an archive that would write elsewhere or holds a link is refused" {
 }
 
 // Rust: a_browser_in_path_is_found_and_one_from_a_snap_is_not
+@target(os: "linux")
 test "a browser in PATH is found and one from a snap is not" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
-        if std.os.target() is .MacOs { return }
         let dir = std.test.TempDir.new_in("/tmp", "gbr")?
         defer dir.close() catch { _ => {} }
         let root = dir.path().clone()
