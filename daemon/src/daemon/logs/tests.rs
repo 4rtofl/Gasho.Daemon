@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gasho_log::{Clock, Level, Limits, Log, Options, Query, Redactor, Sweep};
 use serde_json::{Value, json};
@@ -142,6 +142,21 @@ impl Trial {
         }
     }
 
+    /// Compresses every segment but the one that is written. The programs that other tests start meanwhile have the locks of
+    /// this process for a moment, until they run: then it is done again.
+    fn sweep(&self) {
+        let until = Instant::now() + WAIT;
+        loop {
+            let swept = self.log.sweep_now();
+            let files = self.files();
+            if swept.is_ok() && files.iter().filter(|f| f.ends_with(".jsonl")).count() == 1 {
+                return;
+            }
+            assert!(Instant::now() < until, "{swept:?} {files:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The names of the files of the log, sorted.
     fn files(&self) -> Vec<String> {
         let all = std::fs::read_dir(self.dir.path().join("logs")).unwrap();
@@ -217,7 +232,7 @@ async fn the_pages_go_on_through_what_was_compressed_of_the_day_before_without_a
     t.write_numbers(0, 40);
     t.clock.add(DAY);
     t.write_numbers(40, 60);
-    t.log.sweep_now().unwrap();
+    t.sweep();
     let files = t.files();
     let days: std::collections::BTreeSet<&str> = files.iter().map(|f| &f[..8]).collect();
     assert_eq!(days.len(), 2, "{files:?}");
@@ -271,7 +286,7 @@ async fn the_pages_go_on_while_the_log_is_written_switched_and_compressed() {
     let between = |t: &Trial, pages: usize| {
         if pages < 4 {
             t.write_numbers(100 * pages, 100 * pages + 20);
-            t.log.sweep_now().unwrap();
+            t.sweep();
         }
     };
     assert_eq!(t.all(6, between).await, numbers_down_from(40));
