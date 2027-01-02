@@ -58,5 +58,49 @@
 
 - 本物の claude・codex・agy でのログインや会話、本物の systemd・launchd、本物の Chromium
 - macOS での実行
-- release=fast のバイナリでの突き合わせ
+- release=fast の全試験のうち 6 分野（下の「release=fast の追加の直し」）
 - 途中の試験と突き合わせの一部は、本物の `XDG_RUNTIME_DIR` と D-Bus の宛先を試験のプロセスに渡していた（決まりに反していた）。最後の全試験と全場面は、どちらも一時の側にして流した。終わった後、試験が残した unit とプロセスは無かった
+
+## release=fast の追加の直し（0782cabf）
+
+### 原因
+
+fast のバイナリでは、端末の中で何も起動できなかった（`gasho-terminal-host: cannot run /bin/sh`）。コンパイラの不具合ではなく、Zig 0.17.1 の標準ライブラリの型の食い違いだった。
+
+- `std.c.termios` は、Linux ではカーネルの形（44 バイト）。glibc・musl の関数は、自分の `termios`（60 バイト、速度は 52 と 56 の位置）を読み書きする
+- `cfsetospeed` が型の外に書いた `B38400`（`0xf`）が、fast の配置ではそこに置かれた子の argv のポインタを壊し、`execve` が失敗した
+- safe でも同じ所に書いていた（表に出なかっただけ）。`attach` の `tcgetattr` とモックの claude も同じ形だった
+
+### 直し
+
+- `zig/src/base/termios.zig` に C ライブラリと同じ形の型と関数の宣言を置き、3 か所（`terminal_host/pty.zig`・`session/attach.zig`・`agents/mock/claude.zig`）を置き換えた。大きさは comptime で確かめ、型の後ろを書き換えないことを見る試験を足した
+- C に渡すほかの構造体の大きさを glibc と比べた。`rusage` は Zig の側が大きい（溢れない）。`sigset_t`・`sigaction`・時刻・制限・ソケット・pthread の型は一致した
+- fork・exec の所（`base/proc.zig`・`base/util.zig`・`visual/browser/process.zig`・`system/accounts/pty.zig`・`plugins/daemon/plugin_host.zig`）は `termios` を渡していない
+
+### 流した結果
+
+- このセッション（直しを入れたバイナリ）：fast の全 331 場面は 326 が 1 回目、5 が流し直しで通り（`agents/antigravity-interrupt`・`browser/input`・`codex-sessions/222`・`control/483`・`managed/595`）、3 回とも落ちた場面は 0。1 回目に落ちた 5 件は順と時機の違い。fast・safe のビルドと `build check -Dtarget=aarch64-macos` は通った
+- 別のセッション「Daemon の Zig・Blood 再実装比較計画」の報告（0782cabf をまっさらなワークツリーで流したもの。こちらでは確かめていない）：
+  - safe は 331/331（1 回目 330）、fast は 330/331（1 回目 327。`launch/829` が 3 回とも不一致）。`launch/829` と `control/483` は Rust 版でも 5 回中 3 回・2 回、1 回目に同じ所で落ちる
+  - `zig build test`（safe）は 2,407 中 2,405 通過、skip 1、「launched within 200 ms」の 1 件が負荷のある状態で落ちた
+
+### release=fast の全試験
+
+全体を 1 つのバイナリにする形では、コンパイルが終わらなかった（50 分・90 分の上限で打ち切り）。`src/tests.zig` を一時に 1 分野ずつにして流した（流したあと元に戻した）。
+
+| 分野 | 結果 | 掛かった時間（ビルドと実行の合計） |
+|---|---|---|
+| base | 44/44 通過 | 1,080 秒 |
+| proto | 30/30 通過 | 626 秒 |
+| core | 378/378 通過 | 856 秒 |
+| repo | 145/145 通過 | 824 秒 |
+| terminal_host | 49/49 通過 | 661 秒 |
+| session・codex・agents・plugins・visual・system | 流せていない（コンパイルが 25 分で終わらない） | 各 1,500 秒で打ち切り |
+
+- codex はもう一度 90 分で流したが、テスト用バイナリのコンパイルが 70 分あまりで終わらなかった
+- コンパイル中の最大メモリ（30 秒か 2 分ごとの標本）：codex の分野で約 2.6 GB、全体を 1 つにしたときで約 3.3 GB。CPU は 1 つを使い続けていた。どの関数に時間が掛かるかは、`perf` が使えず調べていない
+- 掛かった時間には、ほかのセッションのビルドと試験が同時に動いている負荷が含まれる
+
+### fast で消える検査
+
+Zig の fast では、範囲外・あふれの検査が panic にならず、未定義の動作になる（Zig ではもともと panic を捕まえて誤りにはできないので、それに頼る処理は無い）。safe なら panic になる入力が、fast では黙って壊れる。外から入力を受ける daemon を配るなら、safe のほうが安全。
