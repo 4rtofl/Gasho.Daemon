@@ -16,6 +16,8 @@ gasho-daemon direct status   # 有効か、開いているか、開いていな�
 
 動いている gasho-daemon があれば、control socket（`direct.enable`・`direct.disable`・`direct.status`）で頼み、その場で開け閉めします。無ければ `direct.json` に書き、次の起動から使います。
 
+起動では、control socket が答えるようになってから、直接の通り道を開きます。つながるのに `direct status` が「gasho-daemon は動いていない」と答えることはありません。起動の途中に control socket へ届いた頼みは、直接の通り道の用意が終わるのを待って答えます。
+
 ## いつ開くか
 
 | gasho-hub への登録 | `direct enable` | gasho-daemon |
