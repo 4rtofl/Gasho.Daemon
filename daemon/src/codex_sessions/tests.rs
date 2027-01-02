@@ -134,6 +134,11 @@ impl Setup {
         Setup::info_of(&self.sessions)
     }
 
+    /// The status of the session; None while there is none, as until the file is read.
+    fn status_of(s: &CodexSessions) -> Option<SessionStatus> {
+        s.sessions().first().map(|s| s.status)
+    }
+
     fn named(&self, event: &str) -> Vec<HookEvent> {
         self.events
             .lock()
@@ -1878,14 +1883,47 @@ fn the_turn_is(t: &Setup, status: &'static str) {
     });
 }
 
-/// gasho-daemon ends, and the next one loads what it kept.
+/// gasho-daemon ends, and the next one loads what it kept: it has no session until the file is read.
 async fn started_again(t: &Setup, before: &Arc<CodexSessions>) -> Arc<CodexSessions> {
     before.detach_all().await;
     until("left", 5000, || t.server.clients() == 0).await;
     let again = t.make();
-    again.load().await;
-    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    let loading = again.clone();
+    tokio::spawn(async move { loading.load().await });
+    until("loaded", 5000, || Setup::status_of(&again) == Some(SessionStatus::Idle)).await;
     again
+}
+
+// 4rtofl/Gasho.Daemon#670: what the one before still had to save came between what the next one wrote, which then had a
+// file it could not read, or the turn that it had told the end of.
+#[tokio::test]
+async fn once_gasho_daemon_has_left_its_sessions_their_file_is_the_next_ones() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    the_turn_is(&t, "interrupted");
+    let again = started_again(&t, &t.sessions).await;
+    until("the failure", 5000, || !t.named("StopFailure").is_empty()).await;
+    until("kept as over", 5000, || {
+        std::fs::read_to_string(&t.file).is_ok_and(|kept| !kept.contains("\"turn\""))
+    })
+    .await;
+    let parent = |id: &str| gasho_protocol::SessionParent {
+        session_id: id.into(),
+        cwd: "/repo".into(),
+    };
+    again.set_parent(&[THREAD.to_string()], &parent("of-the-next")).await;
+    let of_the_next = std::fs::read_to_string(&t.file).unwrap();
+    assert!(of_the_next.contains("of-the-next"));
+
+    t.sessions
+        .set_parent(&[THREAD.to_string()], &parent("of-the-one-before"))
+        .await;
+    assert_eq!(std::fs::read_to_string(&t.file).unwrap(), of_the_next);
+
+    started_again(&t, &again).await;
+    pause(30).await;
+    assert_eq!(t.named("StopFailure").len(), 1);
 }
 
 // 4rtofl/Gasho.Daemon#530: a turn that stopped with gasho-daemon and the app-server left no word to the person. Codex

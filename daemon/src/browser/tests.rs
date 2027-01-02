@@ -600,6 +600,42 @@ async fn late_acknowledgements_thin_the_pictures_and_the_last_one_arrives() {
     assert_eq!(again.data, last.data);
 }
 
+/// As MOVING, each of its frames drawn for `DRAWS` ms; it goes on for a while once the mouse is pressed.
+const MOVING_ON: &str = r#"<!doctype html><title>moving</title><body style="margin: 0; height: 600px"><p id="n"></p><script>
+    let i = 0, moves = true;
+    addEventListener("mousedown", () => { document.title = "pressed"; setTimeout(() => { moves = false; }, 1500); });
+    const step = () => {
+        if (!moves) return n.remove();
+        n.textContent = `${++i} `.repeat(600);
+        for (const end = performance.now() + DRAWS; performance.now() < end;);
+        requestAnimationFrame(step);
+    };
+    step();</script>"#;
+
+// 4rtofl/Gasho.Daemon#670: Chromium drops what it draws while three of its pictures wait to be taken, and tells
+// nothing of it: the page as it was at last never came.
+#[tokio::test]
+async fn the_last_picture_arrives_though_those_before_it_were_taken_late_however_fast_the_page_is_drawn() {
+    for draws in ["0", "80"] {
+        let page = MOVING_ON.replace("DRAWS", draws);
+        let s = site(&[("/", page.as_str())]);
+        let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
+            return;
+        };
+        for _ in 0..3 {
+            rig.picture("a moving page", |p| p.data.len() > 30_000).await;
+        }
+        rig.click(400, 300);
+        rig.title("pressed").await;
+        // This test and its browsers run on this one thread: Chromium draws on, and nothing is taken from it.
+        std::thread::sleep(Duration::from_secs(3));
+        rig.picture("the page as it is at last", |p| p.data.len() < 30_000)
+            .await;
+        // It came once.
+        assert_eq!(rig.settle().await, []);
+    }
+}
+
 // 4
 #[tokio::test]
 async fn the_picture_has_the_size_and_the_fineness_asked_for() {
