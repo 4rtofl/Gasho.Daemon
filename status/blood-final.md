@@ -56,7 +56,7 @@ SPDX-License-Identifier: MPL-2.0
 ## 違うまま残したもの
 
 - Antigravity・Qwen のターンは最後に始まったものだけを持つ。`process` の `run` は出力の上限ですぐ止める。終了の文に ` (core dumped)` が無い
-- 保存ファイルの任意の欄の型が違うとき、その欄を無視する（手本はファイル全体を読み失敗にする）
+- 保存ファイルの任意の欄の型が違うとき、その欄を無視する（手本はファイル全体を読み失敗にする）。→ 直した（下の「差の仕分け」）
 - codex-acp のアカウント用プロセスは、すぐ SIGKILL する（手本は 3 秒待つ）
 - 中継の Hello の型違いと不正な UTF-8 を通す
 - `status/blood-review.md` の残り（zellij、release の manifest、OS の詳細が無いエラー文、app-server の停止など）
@@ -138,15 +138,27 @@ release の manifest の不正な platform の名前、`daemon.status` の `home
 
 | 差 | なぜ残したか |
 | --- | --- |
-| hooks の応答の `connection: close`（手本は keep-alive） | `core/listen` の接続の持ち方を作り替える必要がある |
-| orchestration の記録の読みが主スレッド（手本は `spawn_blocking`） | 同期の状態の処理から呼んでいて、作り替えが大きい |
 | 追記の読みで、手本は 1 MiB ごとに yield する | 言語に yield が無い（解析は手本も主スレッド） |
-| daemon.mjs の保存と古い版の削除が同期（手本は `tokio::fs`） | 量が小さい |
-| `make_dir_all` の失敗が「File exists」になる場合がある（手本は「Not a directory」） | 標準ライブラリーの作り |
-| 保存ファイルの任意の欄の型違いを、その欄だけ無視する | 今回は直していない |
-| codex-acp のアカウント用プロセスをすぐ SIGKILL する、中継の Hello の型違いと不正な UTF-8 を通す、Antigravity・Qwen のターンは最後のものだけ | Codex・ACP の担当の範囲 |
+| hooks の応答が 64 KiB を超えると、接続を残さず閉じる（手本は残す） | 長い返答は別スレッドで送って閉じる作り。応答に `connection: close` は付かない |
+| HTTP として壊れた hooks の要求は、応答せず閉じる（手本は 400 などを返す） | 今回の前からの差。接続を残すかどうかとは別 |
+| hook の保留中に、同じ接続で先に次の要求が届いていて client が閉じると、保留をすぐ取り下げる | Claude Code は重ねて送らないので、試していない |
+| orchestration の先読みで取れなかった記録は、主スレッドで読む | 一覧を作った後に会話が変わったときだけ |
+| `sessions.read_ahead` を使わない記録の読み（`steps_in` の会話のページ） | 手本も会話を追いかけて読む所で、今回の範囲外 |
+| `daemon.mjs` の有無の確認（`lexists`）は主スレッド | `stat` 1 回 |
+| codex-acp・中継・Antigravity・Qwen の差 | Codex・ACP の担当の範囲 |
 | 中断の 3 場面（`agents/*-interrupt`） | 代役との時間の違い（`blood-agents.md`） |
-| macOS は型の検査だけ | 実機が無い |
+| macOS は型の検査だけで、今回の直しの後は流し直していない | 実機が無い |
+
+### 今回直した（追加の直し）
+
+| 差 | 試験 | 直す前に落ちたか |
+| --- | --- | --- |
+| hooks の応答を keep-alive にする（`connection: close`、HTTP/1.0、続けての要求、分けて届く要求、途中で切れた接続、時間切れが無いこと、終了時の後始末）。制御ソケットは手本も 1 行 1 接続なので変えていない | `hooks_in_tests`（2 件） | 落ちた |
+| orchestration の記録の読みを作業スレッドで行う | `orchestration_ahead_tests`、既存の orchestration の試験 | 足した試験は、直す前には無い仕組みを使うので流していない |
+| 保存ファイルの欄の型違いで、手本と同じくファイル全体を読まない（subtasks・handoffs・automation-events・copy.json） | `orchestration_tests`・`reactions_tests`・`ask_copy/left_tests` | 落ちた |
+| `automations.json`・`automation-runs.json` の一覧が一覧でないときのログ | なし（ログだけの差） | — |
+| `daemon.mjs` の保存と古い版の削除を別スレッドで行う | `plugins_tests` | 落ちた |
+| フォルダーを作れないときの文（途中がファイルなら `Not a directory`） | `plugins_tests` | 落ちた |
 
 ### 言語の作りが違うだけで、外から見えないもの
 

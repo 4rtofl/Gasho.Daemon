@@ -13,6 +13,9 @@ pub struct State {
     pub tracked: Vec<gasho.proto.SessionInfo>
     /// Where each id is in `tracked` (the IndexMap of the Rust version). Kept by `add_tracked` and `reindex_tracked`.
     pub tracked_at: Map<str, u64>
+    /// The ends and starts of transcripts that a thread read ahead of the question the main one is answering (see
+    /// `part_of_record`).
+    pub read_ahead: Map<str, str>
     /// What was sent of the sessions on this connection.
     pub sent: gasho.sessions.sent.SentSessions
     /// Whether a refresh has ended since the start. Until then no sessions are sent.
@@ -163,6 +166,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
     State {
         tracked: Vec.new(),
         tracked_at: Map.new(),
+        read_ahead: Map.new(),
         sent: gasho.sessions.sent.new(),
         refreshed: false,
         listed_last: false,

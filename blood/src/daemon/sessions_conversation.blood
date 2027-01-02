@@ -302,6 +302,17 @@ pub fn transcript_file(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs
     look_for_transcript(mut d, i)
 }
 
+/// The same, for the list of records to read ahead of a question: a search made for it does not count, so that the
+/// question, asked right after, finds the file too.
+pub fn transcript_file_ahead(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let i = conversation(mut d, id)
+    let before = d.sessions.convs[i].searched_at
+    let found = transcript_file(mut d, id)
+    let i = conversation(mut d, id)
+    d.sessions.convs[i].searched_at = before
+    found
+}
+
 struct ReadJob {
     post: gasho.rt.Post<gasho.daemon.Event>
     session_id: str

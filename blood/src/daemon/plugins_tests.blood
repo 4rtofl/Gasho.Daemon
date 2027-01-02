@@ -810,3 +810,41 @@ test "a session told to a daemon part carries how it may be run" {
         }
     }
 }
+
+// plugins.rs fetch_code: tokio::fs writes the code, and the part starts once that is done.
+test "the code of a daemon part is written off the main loop" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        if !have_node() { return }
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let p = probe(dir, true)
+        plugins(mut p, mut l, entry("probe", V1, "{}"))
+        give(mut p, mut l, "probe", V1, fixture_code("daemon-sdk-1.32.0.mjs"))
+        // Nothing waited for the write: the part is not started yet.
+        assert p.d.plugins.procs.len() == 0u64
+        assert runs(mut p, mut l, 0u64, V1)
+        assert gasho.fsx.lexists("${p.d.cfg.plugin_cache_dir}/probe/$V1/daemon.mjs")
+        stop(mut p, mut l)
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// plugins.rs: tokio's create_dir_all says "Not a directory" when a file is on the way to the folder.
+test "a file on the way to a plugins code folder is told as not a directory" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let p = probe(dir, true)
+        try { std.sys.Fs.make_dir_all(p.d.cfg.plugin_cache_dir)? } catch { _ => { assert false } }
+        try { std.sys.write_text("${p.d.cfg.plugin_cache_dir}/probe", "a file")? } catch { _ => { assert false } }
+        plugins(mut p, mut l, entry("probe", V1, "{}"))
+        give(mut p, mut l, "probe", V1, "// code")
+        assert !next(mut p, mut l, 0u64, "plugin.status", ["\"state\":\"failed\"", "Not a directory (os error 20)"]).is_empty()
+        stop(mut p, mut l)
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}

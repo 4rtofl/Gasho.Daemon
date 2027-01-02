@@ -102,7 +102,7 @@ pub fn write_atomic(path: str, bytes: [u8]) needs { std.sys.Fs, gasho.c.C, std.m
         if b[i] == '/' { name_at = i + 1 }
     }
     let name = path[name_at..path.len()].clone()
-    match try std.sys.Fs.make_dir_all(dir) {
+    match try gasho.fsx.make_dirs(dir, 511u32) {
         .Ok(_) => {}
         .Err(e) => { fail gasho.wasm.Fail { message: "$e" } }
     }

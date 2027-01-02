@@ -41,6 +41,58 @@ pub struct Stuck {
     pub by: str
 }
 
+/// Which sessions' records a question looks at.
+pub enum Records {
+    One(str)
+    Collect { me: str, sessions: Option<Vec<str>>, known: Vec<str> }
+    Story { id: str, me: str }
+}
+
+/// The files of `what` that are Claude Code's, to be read by the thread that asks.
+priv fn record_files(mut d: gasho.daemon.Daemon, what: Records) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let ids: Vec<str> = []
+    let head: Option<str> = .None
+    match what {
+        .One(id) => ids.push(id.clone())
+        .Collect { me, sessions, known } => {
+            let by: str = match gasho.daemon.sessions.parent_at(mut d, me) { .Some(p) => p.session_id.clone(), .None => me.clone() }
+            let asked: Option<Vec<str>> = match sessions {
+                .Some(s) => {
+                    let now: Vec<str> = []
+                    for id in s { now.push(d.orchestration.reroutes.now(id)) }
+                    .Some(move now)
+                }
+                .None => .None
+            }
+            for f in subtasks_of(mut d, by) {
+                let id = f.info.session_id.clone()
+                if asked is .Some(a) { if !a.contains(id.clone()) { continue } }
+                if state_of(f.info).is_none() && !known.contains(id.clone()) { ids.push(id) }
+            }
+        }
+        .Story { id, me } => {
+            ids.push(id.clone())
+            head = .Some(id.clone())
+            for f in subtasks_of(mut d, me) { ids.push(f.info.session_id.clone()) }
+        }
+    }
+    let files: Vec<str> = []
+    for id in ids {
+        if gasho.daemon.sessions.acp_has(d, id) || gasho.daemon.codex.facts_at(d.codex, id).is_some() { continue }
+        if gasho.daemon.sessions.transcript_file_ahead(mut d, id) is .Some(file) {
+            if head is .Some(h) { if h == id { files.push("head:$file") } }
+            files.push(file.clone())
+        }
+    }
+    files
+}
+
+/// Has the records the asking thread read at hand while `d` answers it.
+priv fn keep_ahead(mut d: gasho.daemon.Daemon, move ahead: Vec<(str, str)>) {
+    d.sessions.read_ahead = Map.new()
+    for a in ahead { let _ = d.sessions.read_ahead.put(a.0.clone(), a.1.clone()) }
+}
+
 pub enum Ask {
     /// orchestration_roster's answer, with the agents whose models could not be read.
     Roster(Vec<gasho.json.Value>)
@@ -60,7 +112,9 @@ pub enum Ask {
     Reading(Vec<str>)
     Facts(str)
     /// The access that the transcript and the hooks of a session tell.
-    Noted(str)
+    Noted(str, Vec<(str, str)>)
+    /// The parts of transcripts to read before one of the questions that looks at them: a file, or "head:" and a file.
+    RecordFiles(Records)
     Pick { task: gasho.orchestration.Task, tried: Vec<gasho.proto.OrchestrationModel> }
     /// The folder of the agent's own settings.
     Home(gasho.proto.AgentKind)
@@ -73,7 +127,7 @@ pub enum Ask {
     Forget(str)
     AsStopped { id: str, turn: u64 }
     AgentEffort(str)
-    LimitHit(str)
+    LimitHit(str, Vec<(str, str)>)
     StuckFacts(str)
     /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
     /// that goes on with its work starts with the same.
@@ -84,15 +138,15 @@ pub enum Ask {
     SeenTo { id: str, turn: u64, why: Option<str> }
     /// Gives `new`, which went on with `old`, to the session that has `old`'s giver's work, if that is no longer `by`.
     GiveIfMoved { old: str, new: str, by: str }
-    CollectLook { me: str, sessions: Option<Vec<str>>, wait_any: bool, late: bool, ended: Vec<(str, SubState)> }
-    OutcomeLook(str)
+    CollectLook { me: str, sessions: Option<Vec<str>>, wait_any: bool, late: bool, ended: Vec<(str, SubState)>, ahead: Vec<(str, str)> }
+    OutcomeLook(str, Vec<(str, str)>)
     OnPlan(str)
     LimitOf { plan: Plan, offer: Offer }
     Answered { id: str, limit: gasho.proto.OrchestrationLimit }
     Successors { on: Offer, plan: Plan }
     Unlimited(Offer)
     Asked { id: str, about: Option<(gasho.proto.OrchestrationLimit, Vec<gasho.proto.OrchestrationModel>)> }
-    Story { id: str, me: str, limit: gasho.proto.OrchestrationLimit }
+    Story { id: str, me: str, limit: gasho.proto.OrchestrationLimit, ahead: Vec<(str, str)> }
     Sending { new: str, from: Option<str> }
     GiveAll { from: str, to: str }
     HandedOn { id: str, new: str, goal: Option<str>, called: str }
@@ -294,7 +348,7 @@ fn unread(mut d: gasho.daemon.Daemon, asked: bool, late: bool, codex: Option<str
 
 fn noted_access(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.managed.Access> needs { std.sys.Fs, std.sys.Clock } {
     let noted: Option<gasho.managed.Access> = match gasho.daemon.sessions.transcript_file(mut d, id) {
-        .Some(file) => match try gasho.daemon.sessions.read_tail(file, gasho.daemon.sessions.TAIL_BYTES) {
+        .Some(file) => match try gasho.daemon.sessions.part_of_record(d, file, false) {
             .Ok(text) => gasho.orchestration.access_noted_by_claude(text)
             .Err(_) => .None
         }
@@ -695,7 +749,13 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         .Facts(id) => .Facts(facts(mut d, id))
         .CodexToRead(of) => .Keys(codex_to_read(mut d, move of))
         .StartOptionsOf(id) => .Options(start_options_of(d, id))
-        .Noted(id) => .Access(noted_access(mut d, id))
+        .Noted(id, ahead) => {
+            keep_ahead(mut d, move ahead)
+            let access = noted_access(mut d, id)
+            d.sessions.read_ahead = Map.new()
+            .Access(access)
+        }
+        .RecordFiles(what) => .Keys(record_files(mut d, what))
         .Pick { task, tried } => .Picked(pick(mut d, task, tried))
         .Home(agent) => {
             let home: str = match agent {
@@ -783,7 +843,12 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         }
         .AsStopped { id, turn } => .Yes(is_as_it_stopped(mut d, id, turn))
         .AgentEffort(id) => .Text(match session_info(mut d, id) { .Some(i) => match i.agent_effort { .Some(e) => .Some(e.clone()), .None => .None }, .None => .None })
-        .LimitHit(id) => .Hit(limit_hit_now(mut d, id))
+        .LimitHit(id, ahead) => {
+            keep_ahead(mut d, move ahead)
+            let hit = limit_hit_now(mut d, id)
+            d.sessions.read_ahead = Map.new()
+            .Hit(move hit)
+        }
         .StuckFacts(id) => {
             let info = match session_info(mut d, id) { .Some(i) => move i, .None => { return .Stuck(.None) } }
             let kept = match subtask_of(d, id) { .Some(k) => move k, .None => { return .Stuck(.None) } }
@@ -827,9 +892,16 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             gasho.daemon.sessions.emit_sessions(mut d)
             .Unit
         }
-        .CollectLook { me, sessions, wait_any, late, ended } => .Looked(collect_look(mut d, me, sessions, wait_any, late, move ended))
-        .OutcomeLook(id) => {
+        .CollectLook { me, sessions, wait_any, late, ended, ahead } => {
+            keep_ahead(mut d, move ahead)
+            let looked = collect_look(mut d, me, sessions, wait_any, late, move ended)
+            d.sessions.read_ahead = Map.new()
+            .Looked(move looked)
+        }
+        .OutcomeLook(id, ahead) => {
+            keep_ahead(mut d, move ahead)
             let (again, wait) = outcome_look(mut d, id)
+            d.sessions.read_ahead = Map.new()
             if !again {
                 let _ = d.orchestration.reroutes.looking.remove(id)
                 gasho.daemon.sessions.emit_sessions(mut d)
@@ -852,7 +924,12 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             if d.orchestration.handoffs.ask(id, move about, gasho.time.now_ms()) { gasho.daemon.sessions.emit_sessions(mut d) }
             .Unit
         }
-        .Story { id, me, limit } => .Story(story(mut d, id, me, limit))
+        .Story { id, me, limit, ahead } => {
+            keep_ahead(mut d, move ahead)
+            let told = story(mut d, id, me, limit)
+            d.sessions.read_ahead = Map.new()
+            .Story(move told)
+        }
         .Sending { new, from } => {
             match move from {
                 .Some(f) => { let _ = d.orchestration.handoffs.sending.put(new.clone(), f) }

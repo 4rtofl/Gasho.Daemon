@@ -69,7 +69,7 @@ priv fn start_error(why: str) -> str {
 
 /// Starts `program` with its data in `data`. `shim` is a folder that is put first in its PATH, made here.
 pub fn start_chromium(program: str, data: str, shim: str, env: Vec<str>, name: str) -> Result<Started, str> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, gasho.c.C, std.mem.Arena } {
-    if try { std.sys.Fs.make_dir_all(data)? } is .Err(e) { return .Err(start_error(io_words(e))) }
+    if try { gasho.fsx.make_dirs(data, 511u32)? } is .Err(e) { return .Err(start_error(io_words(e))) }
     let path = match with_shim(shim, gasho.tn.env_get(env, "PATH") ?? "".clone(), name) {
         .Ok(p) => move p
         .Err(e) => { return .Err(start_error(e)) }
@@ -212,7 +212,7 @@ pub fn Chromium.kill(mut c: Chromium) needs { gasho.c.C } {
 pub fn with_shim(shim: str, path: str, name: str) -> Result<str, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let file = gasho.util.join(shim, "xdg-open")
     if !gasho.fsx.exists(file) {
-        if try { std.sys.Fs.make_dir_all(shim)? } is .Err(e) { return .Err(io_words(e)) }
+        if try { gasho.fsx.make_dirs(shim, 511u32)? } is .Err(e) { return .Err(io_words(e)) }
         // Written whole before it has its name: another session's Chromium may start now.
         let new = gasho.util.join(shim, ".xdg-open-$name")
         if try { gasho.fsx.write_new(new, std.bytes.of_str("#!/bin/sh\nexit 0\n"), 0o755u32)? } is .Err(e) { return .Err(io_words(e)) }
@@ -227,7 +227,7 @@ pub fn with_shim(shim: str, path: str, name: str) -> Result<str, str> needs { st
 /// is the one scheme it opens a program for without a question (external_protocol_handler.cc: GetBlockState); the
 /// question about the others is never answered here. The list is that of the policy URLBlocklist, which it reads from
 /// its data folder where no policy of the machine sets one (url_blocklist_manager.cc: GetPrefList). Not while it runs.
-pub fn bar_mail(data: str, name: str) -> Result<bool, str> needs { std.sys.Fs } {
+pub fn bar_mail(data: str, name: str) -> Result<bool, str> needs { gasho.c.C, std.mem.Arena, std.sys.Fs } {
     let folder = gasho.util.join(data, "Default")
     let file = gasho.util.join(folder, "Preferences")
     let all: gasho.json.Value = match try { std.sys.Fs.read(file)? } {
@@ -245,7 +245,7 @@ pub fn bar_mail(data: str, name: str) -> Result<bool, str> needs { std.sys.Fs } 
     if !gasho.json.is_object(policy) { policy = gasho.json.object_new() }
     policy.set("url_blocklist", move barred)
     all.set("policy", move policy)
-    if try { std.sys.Fs.make_dir_all(folder)? } is .Err(e) { return .Err(io_words(e)) }
+    if try { gasho.fsx.make_dirs(folder, 511u32)? } is .Err(e) { return .Err(io_words(e)) }
     match write_beside(file, gasho.json.write(all), name) {
         .Ok(_) => .Ok(true)
         .Err(e) => .Err(move e)

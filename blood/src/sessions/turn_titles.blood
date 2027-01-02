@@ -192,7 +192,8 @@ pub fn is_result(line: str) -> bool {
 /// Asks Haiku (with the default account's environment, `env`) for the title of a turn. Blocks: called on a thread, which
 /// hands the result to the main thread and then calls `gasho.sessions.plan_usage.reap`.
 pub fn haiku(claude: str, cwd: str, env: Vec<str>, prompt: str, reply: str, run_ms: u64, stopped: u64, cell: u64) -> (Asked, gasho.sessions.plan_usage.Reaper) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let made: Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(cwd)? }
+    // A thread's function cannot be given std.mem.Arena, which make_dirs takes.
+    let made: Result<(), std.sys.IoError> = provide { std.mem.Arena } { try { gasho.fsx.make_dirs(cwd, 511u32)? } }
     if made is .Err(e) {
         gasho.c.C.counter_set(cell, 0)
         return (Asked { title: .None, log: .Some("could not title a turn $e") }, gasho.sessions.plan_usage.not_run(cell, stopped))

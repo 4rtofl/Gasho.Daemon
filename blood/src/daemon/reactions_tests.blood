@@ -544,3 +544,18 @@ test "a conversation's folder that cannot be made says why as the Rust version d
         assert rx_make(file) == .Err("会話のフォルダーを作れませんでした（$file）：File exists (os error 17)")
     }
 }
+
+// automations.rs reads automation-events.json with serde: one field of another type, and it is started without.
+test "events saved with a field of another type are not read at all" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gasho-events-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        std.sys.write_text("$dir/automation-events.json", "{\"done\":{\"a k\":5},\"read\":{}}")?
+        assert gasho.automations.load_store(dir.clone()).events.done.len() == 1u64
+        for wrong in ["\"read\":{\"o/r\":\"x\"}", "\"ended\":{\"s\":{\"at\":null}}", "\"asked\":{\"s\":{\"text\":1}}", "\"ended\":[]"] {
+            std.sys.write_text("$dir/automation-events.json", "{\"done\":{\"a k\":5},$wrong}")?
+            assert gasho.automations.load_store(dir.clone()).events.done.len() == 0u64
+        }
+    }
+}

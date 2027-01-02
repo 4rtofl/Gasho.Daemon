@@ -142,7 +142,7 @@ pub fn io_words(e: std.sys.IoError) -> str {
 /// unpacked by nobody. `told` hears how many bytes have come. `name` makes the temporary folder's name its own.
 pub fn fetch(dir: str, d: Download, name: str, told: (u64) -> ()) -> Result<str, str> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     if downloaded(dir, d) is .Some(p) { return .Ok(move p) }
-    if try { std.sys.Fs.make_dir_all(dir)? } is .Err(e) { return .Err(chromium_io(e)) }
+    if try { gasho.fsx.make_dirs(dir, 511u32)? } is .Err(e) { return .Err(chromium_io(e)) }
     // A name of its own, removed with all it holds whatever happens.
     let tmp = gasho.util.join(dir, ".download-$name")
     if try { std.sys.Fs.create_dir(tmp)? } is .Err(e) { return .Err(chromium_io(e)) }
@@ -270,7 +270,7 @@ priv fn unzip_from(fd: std.os.Fd, len: u64, into: str) -> Result<bool, str> need
         }
         let to = gasho.util.join(into, inner)
         if name.ends_with("/") {
-            if try { std.sys.Fs.make_dir_all(to)? } is .Err(e) { return .Err(io_words(e)) }
+            if try { gasho.fsx.make_dirs(to, 511u32)? } is .Err(e) { return .Err(io_words(e)) }
             continue
         }
         let kind = mode & 61440u64
@@ -293,7 +293,7 @@ priv fn unzip_from(fd: std.os.Fd, len: u64, into: str) -> Result<bool, str> need
             }
         }
         if bytes.len() != unpacked { return .Err(zip_bad("大きさ")) }
-        if try { std.sys.Fs.make_dir_all(gasho.util.parent(to))? } is .Err(e) { return .Err(io_words(e)) }
+        if try { gasho.fsx.make_dirs(gasho.util.parent(to), 511u32)? } is .Err(e) { return .Err(io_words(e)) }
         let exec: u32 = if (mode & 73u64) != 0u64 { 0o755u32 } else { 0o644u32 }
         if try { gasho.fsx.write_new(to, bytes, exec)? } is .Err(e) { return .Err(io_words(e)) }
         let path = std.ffi.CStr.from_str(to) catch { _ => { return .Err(zip_bad("名前")) } }

@@ -216,6 +216,31 @@ priv fn string_at(v: gasho.json.Value, key: str) -> str fails { Unread } {
     }
 }
 
+/// An optional field: absent and null are none; another type fails the whole file, as serde does.
+priv fn optional_string(v: gasho.json.Value, key: str) -> Option<str> fails { Unread } {
+    match v.get(key) {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            .Str(s) => .Some(s.clone())
+            _ => { fail Unread { message: "invalid type for `$key`, expected a string" } }
+        }
+    }
+}
+
+priv fn optional_integer(v: gasho.json.Value, key: str) -> Option<i64> fails { Unread } {
+    match v.get(key) {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            other => match other.as_i64() {
+                .Some(n) => .Some(n)
+                .None => { fail Unread { message: "invalid type for `$key`, expected i64" } }
+            }
+        }
+    }
+}
+
 priv fn given_of(v: gasho.json.Value) -> Given fails { Unread } {
     let task_value = match v.get("task") { .Some(t) => t, .None => { fail Unread { message: "missing field `task`".clone() } } }
     let task = match try gasho.orchestration.Task.read(task_value) {
@@ -237,16 +262,19 @@ priv fn given_of(v: gasho.json.Value) -> Given fails { Unread } {
         match b.as_str() { .Some(s) => before.push(s), .None => { fail Unread { message: "not a session id".clone() } } }
     }
     let outcome: Option<gasho.proto.SessionSubtaskOutcome> = match v.get("outcome") {
-        .Some(x) => match try gasho.proto.SessionSubtaskOutcome.read(x.clone()) {
-            .Ok(o) => .Some(o)
-            .Err(_) => .None
+        .Some(x) => match x {
+            .Null => .None
+            other => match try gasho.proto.SessionSubtaskOutcome.read(other.clone()) {
+                .Ok(o) => .Some(o)
+                .Err(_) => { fail Unread { message: "invalid type for `outcome`, expected a string".clone() } }
+            }
         }
         .None => .None
     }
     let name = string_at(v, "name")?
     let cwd = string_at(v, "cwd")?
     let on = model_value(on_value)?
-    Given { task: task, name: name, cwd: cwd, branch: v.str_at("branch"), base: v.str_at("base"), on: on, tried: tried, rerouted: rerouted, before: before, refused_at: v.i64_at("refusedAt"), outcome: outcome }
+    Given { task: task, name: name, cwd: cwd, branch: optional_string(v, "branch")?, base: optional_string(v, "base")?, on: on, tried: tried, rerouted: rerouted, before: before, refused_at: optional_integer(v, "refusedAt")?, outcome: outcome }
 }
 
 pub struct Reroutes {
@@ -475,7 +503,8 @@ pub fn Handoffs.new(state_dir: str) -> Handoffs needs { std.sys.Fs, gasho.c.C, s
     kept
 }
 
-priv fn pairs_of(v: gasho.json.Value, key: str) -> Vec<(str, gasho.json.Value)> {
+/// The pairs of the object at `key`; none when it is absent. Anything else there fails the file (serde).
+priv fn pairs_of(v: gasho.json.Value, key: str) -> Result<Vec<(str, gasho.json.Value)>, str> {
     let out: Vec<(str, gasho.json.Value)> = []
     if v.get(key) is .Some(x) {
         match x {
@@ -484,23 +513,25 @@ priv fn pairs_of(v: gasho.json.Value, key: str) -> Vec<(str, gasho.json.Value)> 
                     if o.get_cloned_str(k) is .Some(item) { out.push((k.clone(), item)) }
                 }
             }
-            _ => {}
+            _ => { return .Err("invalid type for `$key`, expected a map") }
         }
     }
-    out
+    .Ok(move out)
 }
 
 priv fn read_handoffs(file: str, text: str) -> Result<Handoffs, str> {
     let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(e) => { return .Err(e.message) } }
     if !gasho.json.is_object(v) { return .Err("not an object".clone()) }
     let h = empty_handoffs(file)
-    for (k, item) in pairs_of(v, "asked") {
+    let pairs = match pairs_of(v, "asked") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, item) in pairs {
         match try asked_of(item) {
             .Ok(a) => { let _ = h.asked.insert(k.clone(), move a) }
             .Err(e) => { return .Err(e.message) }
         }
     }
-    for (k, item) in pairs_of(v, "answered") {
+    let pairs = match pairs_of(v, "answered") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, item) in pairs {
         let all: Vec<Asked> = []
         match item {
             .Arr(items) => {
@@ -515,13 +546,15 @@ priv fn read_handoffs(file: str, text: str) -> Result<Handoffs, str> {
         }
         let _ = h.answered.insert(k.clone(), move all)
     }
-    for (k, item) in pairs_of(v, "goals") {
+    let pairs = match pairs_of(v, "goals") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, item) in pairs {
         match item.as_str() {
             .Some(s) => { let _ = h.goals.insert(k.clone(), s) }
             .None => { return .Err("a goal is no text".clone()) }
         }
     }
-    for (k, item) in pairs_of(v, "next") {
+    let pairs = match pairs_of(v, "next") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, item) in pairs {
         match item.as_str() {
             .Some(s) => { let _ = h.next.insert(k.clone(), s) }
             .None => { return .Err("a session id is no text".clone()) }
