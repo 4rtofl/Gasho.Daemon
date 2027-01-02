@@ -109,6 +109,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use gasho_log::LOGS_ARGS;
+
 use crate::account_cli::{ACCOUNT_USAGE, AccountCliIo, account_command};
 use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
 use crate::config::{CODE_ENV, credentials_path, load_config, load_credentials, register, save_credentials};

@@ -20,6 +20,7 @@ const SID: &str = "s-1";
 
 fn senju(policy: SenjuPolicy) -> SenjuInfo {
     SenjuInfo {
+        can_read_logs: None,
         commands: None,
         connected: true,
         host: None,
