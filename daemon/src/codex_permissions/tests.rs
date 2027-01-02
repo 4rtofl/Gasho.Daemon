@@ -230,10 +230,125 @@ fn a_change_codex_did_not_take_is_still_to_be_made_only_when_it_narrows_the_thre
     assert_eq!(p.shown(true).current.as_deref(), Some("workspace-write"));
     p.chose(Preset::ReadOnly);
     assert_eq!((p.chosen(), p.unsettled()), (Some(Preset::ReadOnly), None));
-    // What a thread of the person's own config has cannot be told from wider: it is taken for it.
-    let mut custom = told(&json!({ "sandbox": { "type": "externalSandbox" }, "approvalPolicy": "never" }));
-    custom.refused(Preset::FullAccessAsk);
-    assert_eq!(custom.unsettled(), Some(Preset::FullAccessAsk));
+    // Whether a preset narrows what a thread of the person's own config has is not known: none is asked for again.
+    let custom = told(&json!({ "sandbox": { "type": "externalSandbox" }, "approvalPolicy": "never" }));
+    let profile = json!({ "sandbox": { "type": "dangerFullAccess" }, "approvalPolicy": "never",
+        "activePermissionProfile": { "id": "custom" } });
+    for before in [custom, told(&profile), Permission::default()] {
+        for preset in Preset::ALL {
+            let mut p = before.clone();
+            p.refused(preset);
+            assert_eq!(p, before, "{preset:?}");
+            assert_eq!((p.chosen(), p.unsettled()), (None, None), "{preset:?}");
+        }
+    }
+}
+
+#[test]
+fn a_change_codex_did_not_take_is_not_made_any_more_once_another_client_narrowed_the_thread() {
+    let full = json!({ "sandbox": { "type": "dangerFullAccess" }, "approvalPolicy": "never" });
+    let after_it = |now: Value| {
+        let mut p = told(&full);
+        p.refused(Preset::WorkspaceWrite);
+        assert_eq!(p.unsettled(), Some(Preset::WorkspaceWrite));
+        p.told_since(Settings::of(&now));
+        (p.chosen(), p.unsettled())
+    };
+    let reads = json!({ "type": "readOnly" });
+    assert_eq!(
+        after_it(json!({ "sandboxPolicy": reads, "approvalPolicy": "on-request" })),
+        (Some(Preset::ReadOnly), None)
+    );
+    assert_eq!(
+        after_it(json!({ "sandboxPolicy": reads, "approvalPolicy": "never" })),
+        (None, None)
+    );
+    // Told of something else, it is as wide as it was.
+    let chosen = Some(Preset::WorkspaceWrite);
+    assert_eq!(after_it(full.clone()), (chosen, chosen));
+}
+
+#[test]
+fn what_another_client_took_from_where_a_thread_writes_is_not_given_back() {
+    let writes = |roots: Value, network: bool, tmpdir: bool, tmp: bool| {
+        let mut settings = own();
+        settings["sandbox"] = json!({ "type": "workspaceWrite", "writableRoots": roots, "networkAccess": network,
+            "excludeTmpdirEnvVar": tmpdir, "excludeSlashTmp": tmp });
+        settings
+    };
+    let (preset, ours) = (Preset::WorkspaceWrite, own()["sandbox"].clone());
+    let policy_after = |told_since: &Value| {
+        let mut p = told(&own());
+        p.chose(preset);
+        p.told_since(Settings::of(told_since));
+        assert_eq!(p.chosen(), Some(preset), "{told_since}");
+        // So has a fork.
+        assert_eq!(p.copied().params(ID, preset), p.params(ID, preset));
+        p.params(ID, preset)["sandboxPolicy"].clone()
+    };
+    for (now, kept) in [
+        (
+            writes(json!([]), true, true, false),
+            writes(json!([]), true, true, false),
+        ),
+        (
+            writes(json!(["/data"]), false, true, false),
+            writes(json!(["/data"]), false, true, false),
+        ),
+        (
+            writes(json!(["/data"]), true, true, true),
+            writes(json!(["/data"]), true, true, true),
+        ),
+        (
+            writes(json!(["/data/in"]), true, true, false),
+            writes(json!(["/data/in"]), true, true, false),
+        ),
+        // What goes further is not taken, nor a folder that only looks to be in one of the thread's.
+        (
+            writes(json!(["/", "/more", "/database", "/data/../etc"]), false, false, false),
+            writes(json!(["/data"]), false, true, false),
+        ),
+    ] {
+        assert_eq!(policy_after(&now), kept["sandbox"], "{now}");
+    }
+    // What Codex tells of a change made here is what the thread has.
+    assert_eq!(policy_after(&own()), ours);
+
+    // Narrowed while it has another permission: the thread is not given it back when it writes again.
+    let mut p = told(&own());
+    p.chose(Preset::ReadOnly);
+    let less = writes(json!([]), false, true, true);
+    p.told_since(Settings::of(&less));
+    assert_eq!(p.chosen(), Some(Preset::ReadOnly));
+    assert_eq!(p.params(ID, preset)["sandboxPolicy"], less["sandbox"]);
+    // Nor by what is loaded again with its own config: it is given the less again.
+    p.chose(preset);
+    p.told(Settings::of(&own()));
+    assert_eq!(p.due_now(), Some(preset));
+    assert_eq!(p.params(ID, preset)["sandboxPolicy"], less["sandbox"]);
+
+    // It could write anywhere: where it may now is less, though the thread's config has it not.
+    p.chose(Preset::FullAccess);
+    let other = writes(json!(["/other"]), true, false, false);
+    p.told_since(Settings::of(&other));
+    assert_eq!((p.chosen(), p.due_now()), (Some(preset), None));
+    assert_eq!(p.params(ID, preset)["sandboxPolicy"], other["sandbox"]);
+}
+
+#[test]
+fn what_another_client_has_the_person_answer_is_not_given_back_to_codexs_reviewer() {
+    let mut p = told(&own());
+    p.chose(Preset::WorkspaceWrite);
+    let mut asks_them = own();
+    asks_them["approvalsReviewer"] = json!("user");
+    p.told_since(Settings::of(&asks_them));
+    for preset in [Preset::ReadOnly, Preset::WorkspaceWrite, Preset::FullAccess] {
+        assert_eq!(p.params(ID, preset)["approvalsReviewer"], "user", "{preset:?}");
+    }
+    // Given to Codex's reviewer elsewhere, it goes further: that is not taken.
+    p.told_since(Settings::of(&own()));
+    assert_eq!(p.due_now(), Some(Preset::WorkspaceWrite));
+    assert_eq!(p.params(ID, Preset::WorkspaceWrite)["approvalsReviewer"], "user");
 }
 
 #[test]
@@ -254,6 +369,19 @@ fn a_thread_narrowed_elsewhere_is_not_widened_again_to_what_was_chosen_in_gasho(
     p.chose(Preset::FullAccess);
     p.told_since(settings("readOnly", "never"));
     assert_eq!((p.chosen(), p.due_now()), (None, None));
+    // So is one of Codex's permission profiles, of which the sandbox does not tell what it denies.
+    let mut profile = own();
+    profile["activePermissionProfile"] = json!({ "id": "custom" });
+    for (chosen, then) in [
+        (Preset::WorkspaceWrite, None),
+        (Preset::FullAccess, None),
+        (Preset::ReadOnly, Some(Preset::ReadOnly)),
+    ] {
+        let mut p = told(&own());
+        p.chose(chosen);
+        p.told_since(Settings::of(&profile));
+        assert_eq!(p.chosen(), then, "{chosen:?}");
+    }
 }
 
 #[test]

@@ -133,6 +133,9 @@ pub(crate) struct World {
     pub mode_gate: Option<Arc<Notify>>,
     /// A conversation loaded again is in the mode a new one is in, not in the one it was last in.
     pub forgets_modes: bool,
+    /// What an option was set to is told in an update too, before the answer, as 2.18.0 does (reportSessionConfigChange);
+    /// and of a fork, what it was made with.
+    pub tells_options: bool,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -361,6 +364,15 @@ impl FakeCodexAcp {
         );
     }
 
+    /// Another client puts a conversation in `mode`: its configOptions then.
+    pub fn put_elsewhere(&self, id: &str, mode: &str) -> Value {
+        let mut w = self.world.lock().unwrap();
+        let modes = w.modes;
+        let t = w.threads.get_mut(id).unwrap();
+        t.mode = Some(mode.into());
+        config_of(&t.model, &t.effort, modes, t.mode.as_deref(), t.plan)
+    }
+
     /// A turn of the thread `id` that went on elsewhere (over the app-server, or in Codex's own client).
     pub fn said_elsewhere(&self, id: &str, user: &str, agent: &str) {
         let mut w = self.world.lock().unwrap();
@@ -541,6 +553,7 @@ impl Conn {
         if !ok {
             return self.error(id, -32602, "Invalid params");
         }
+        self.tell_options(session);
         self.result(id, json!({ "configOptions": self.config(session) }));
     }
 
@@ -581,6 +594,17 @@ impl Conn {
         }
         if let Some(t) = title {
             self.update(session, json!({ "sessionUpdate": "session_info_update", "title": t }));
+        }
+    }
+
+    /// What a session's options are now, when it tells of them by itself (World::tells_options).
+    fn tell_options(&self, session: &str) {
+        if self.world.lock().unwrap().tells_options {
+            let config = self.config(session);
+            self.update(
+                session,
+                json!({ "sessionUpdate": "config_option_update", "configOptions": config }),
+            );
         }
     }
 
@@ -865,6 +889,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 sid
             };
             conn.open.lock().unwrap().insert(sid.clone());
+            conn.tell_options(&sid);
             conn.result(&id, json!({ "sessionId": sid, "configOptions": conn.config(&sid) }));
             conn.after_setup(&sid);
         }

@@ -5684,3 +5684,129 @@ async fn an_input_waits_for_the_permissions_of_the_thread_that_are_being_changed
     assert!(!r.ok && r.error.as_deref().unwrap().starts_with(NOT_NARROWED), "{r:?}");
     assert_eq!(t.server.called("turn/start").len(), 1);
 }
+
+/// Another client of the app-server changes the thread to `settings`.
+fn changed_elsewhere(t: &Setup, settings: &Value) {
+    t.server
+        .notify("thread/settings/updated", json!({ "threadSettings": settings }));
+}
+
+// 2
+#[tokio::test]
+async fn where_another_client_had_a_thread_write_less_it_writes_no_more_once_loaded_again_nor_does_its_fork() {
+    let t = with_a_turn().await;
+    permit(&t.sessions, THREAD, "workspace-write").await;
+    let less = json!({ "type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
+        "excludeTmpdirEnvVar": false, "excludeSlashTmp": false });
+    let settings = json!({ "sandboxPolicy": less, "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" });
+    changed_elsewhere(&t, &settings);
+    until("what it has is kept", 5000, || {
+        kept(&t)[0]["permission"]["workspaceWritePolicy"] == less
+    })
+    .await;
+    assert_eq!(current(&t.sessions).as_deref(), Some("workspace-write"));
+    let given_less = |id: &str| {
+        let mut params = given(id, "workspace-write");
+        params["sandboxPolicy"] = less.clone();
+        params
+    };
+    // Codex loads it again with what the person's config gives it, which goes further.
+    t.sessions.hibernate_idle(0).await;
+    t.sessions.wake(THREAD);
+    until("given again", 5000, || t.server.called(SETTINGS).len() == 2).await;
+    assert_eq!(t.server.called(SETTINGS)[1], given_less(THREAD));
+    assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(t.server.called(SETTINGS)[2], given_less("fork-1"));
+}
+
+// 2
+#[tokio::test]
+async fn a_fork_has_none_of_the_permissions_that_could_not_be_written() {
+    let t = with_a_turn().await;
+    permit(&t.sessions, THREAD, "read-only").await;
+    t.sessions.hibernate_idle(0).await;
+    let way = in_the_way(&t).await;
+    // Written only once it may be: the thread is forked meanwhile.
+    let saving = t.sessions.saving.lock().await;
+    let sessions = t.sessions.clone();
+    let change = tokio::spawn(async move { sessions.set_permissions(THREAD, "full-access").await });
+    let permitting = t.sessions.permitting(THREAD);
+    until("being changed", 5000, || permitting.try_lock().is_err()).await;
+    let sessions = t.sessions.clone();
+    let fork = tokio::spawn(async move { sessions.fork(THREAD, "写し", None).await });
+    pause(50).await;
+    // No one sees them before they are written.
+    assert_eq!(current(&t.sessions).as_deref(), Some("read-only"));
+    assert_eq!(t.sessions.access(THREAD), Access::Read);
+    assert!(t.server.called("thread/fork").is_empty());
+    drop(saving);
+    assert!(!change.await.unwrap().ok);
+    assert_eq!(fork.await.unwrap().as_deref(), Ok("fork-1"));
+    assert_eq!(t.server.called(SETTINGS)[1..], [given("fork-1", "read-only")]);
+    for id in [THREAD, "fork-1"] {
+        assert_eq!(t.sessions.access(id), Access::Read, "{id}");
+    }
+    std::fs::remove_dir(way).unwrap();
+}
+
+// 2
+#[tokio::test]
+async fn a_hibernated_thread_goes_as_far_as_its_permissions_show_right_after_a_restart() {
+    let t = with_a_turn().await;
+    permit(&t.sessions, THREAD, "full-access").await;
+    t.sessions.hibernate_idle(0).await;
+    t.sessions.detach_all().await;
+    let again = t.make();
+    again.load().await;
+    let info = Setup::info_of(&again);
+    assert_eq!(info.hibernation, Some(SessionInfoHibernation::Hibernated));
+    let p = info.permissions.unwrap();
+    assert_eq!(
+        (p.current.as_deref(), p.access),
+        (Some("full-access"), gasho_protocol::PermissionAccess::Auto)
+    );
+    assert_eq!(again.access(THREAD), Access::Auto);
+}
+
+// 2
+#[tokio::test]
+async fn permissions_refused_to_a_thread_with_what_is_none_of_gashos_are_not_asked_for_again() {
+    let t = with_a_turn().await;
+    let settings = json!({ "sandboxPolicy": { "type": "readOnly" }, "approvalPolicy": "never" });
+    changed_elsewhere(&t, &settings);
+    until("the settings", 5000, || current(&t.sessions).is_none()).await;
+    t.server.handle(SETTINGS, |_, _| Err("no such policy".into()));
+    for permission in ["full-access", "read-only"] {
+        let why = not_permitted(&t, THREAD, permission).await;
+        assert!(why.contains("no such policy"), "{why}");
+    }
+    // Codex would take them now: they are not given to it, and the input is sent.
+    t.server.handle(SETTINGS, |_, _| Ok(json!({})));
+    went(&t.sessions.input(THREAD, said("二つめ")).await);
+    assert_eq!(t.server.called("turn/start").len(), 2);
+    assert_eq!(t.server.called(SETTINGS).len(), 2);
+    assert_eq!(current(&t.sessions), None);
+    assert_eq!(kept(&t)[0]["permission"].get("chosen"), None);
+}
+
+// 2
+#[tokio::test]
+async fn what_codex_tells_of_a_thread_as_it_is_loaded_again_is_not_taken_for_what_another_client_chose() {
+    let t = with_a_turn().await;
+    permit(&t.sessions, THREAD, "full-access").await;
+    // Loaded again on a new connection, it is told of first with what the person's config gives it.
+    t.server.handle("thread/resume", |_, fake| {
+        let own = own_settings();
+        let settings = json!({ "sandboxPolicy": own["sandbox"], "approvalPolicy": own["approvalPolicy"],
+            "approvalsReviewer": own["approvalsReviewer"] });
+        fake.notify("thread/settings/updated", json!({ "threadSettings": settings }));
+        let mut answer = own;
+        answer["thread"] = json!({ "id": THREAD, "cwd": "/work", "status": { "type": "idle" }, "name": null });
+        Ok(answer)
+    });
+    let again = started_again(&t, &t.sessions).await;
+    until("given again", 5000, || t.server.called(SETTINGS).len() == 2).await;
+    assert_eq!(t.server.called(SETTINGS)[1], given(THREAD, "full-access"));
+    until("has them", 5000, || current(&again).as_deref() == Some("full-access")).await;
+    assert_eq!(again.access(THREAD), Access::Auto);
+}
