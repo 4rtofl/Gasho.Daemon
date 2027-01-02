@@ -15,7 +15,7 @@ SPDX-License-Identifier: MPL-2.0
 | daemon への組み込み（画面と control socket からの起動・入力、会話の取得、フォーク、`session.resume`、過去の会話、プラグインからの起動、アカウント、能力の通知、利用量） | `blood/src/daemon/codex.blood`・`sessions_codex.blood` |
 | ACP の接続と中継・`acp-relay` コマンド・`codex_acp` の純粋な関数 | `blood-codex-acp.md` |
 
-試験は `tests-codex.tsv`（ported 219、skipped 1、unported 15）と `tests-codex-acp.tsv`（ported 17、unported 45）。
+試験は `tests-codex.tsv`（ported 234、skipped 1）と `tests-codex-acp.tsv`（ported 62）。
 
 ## 確かめた結果
 
@@ -37,12 +37,9 @@ SPDX-License-Identifier: MPL-2.0
 - 以前 1 回出た `deadlock in <std.rt>` は、同じ対象（`gasho.ghrefs --all-reaching`、508 件）を 4 回流しても再現せず（1 回は打ち切りで完走は 3 回）、原因は分かっていない。統合で出たら、試験の名前が出ているログを残す
 - `a panel that opens late is closed before the next input ...`：上の繰り返しで 1 回落ちた
 
-## unported（exp-blood-agents の成果を取り込んだあと、統合で移す）
+## unported
 
-- 設定 `codex-acp` が on のときの道（ACP のセッション層 AgySessions）。`codex/acp.blood` の `sessions_unported` と、`daemon/codex.blood` のコメントの 2 か所
-- `tests-codex.tsv` の daemon の `codex-acp` の試験 14 件、`tests-codex-acp.tsv` の 45 件
-- モックの app-server（`mock_agents`）を使う試験 1 件
-- `sessions_asleep_flows.blood` の、Antigravity の会話を開き直す分（`resume_antigravity`）
+- Codex の分はありません。codex-acp の道と、全体の確かめの結果は `blood-codex-acp.md`
 
 ## 次の作業が知るべきこと
 
