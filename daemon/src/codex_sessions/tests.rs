@@ -5972,7 +5972,14 @@ async fn a_sandbox_that_does_not_start_shows_with_the_session_as_bwraps_problem_
         );
         // The session's own sandbox is left as it is, and nothing of the probe is kept.
         assert!(t.server.called("thread/settings/update").is_empty());
-        assert!(!kept(&t).to_string().contains("sandbox"));
+        // Written after the problem shows. Its permissions are kept, with the sandbox it has (Permission).
+        t.sessions.save().await;
+        let saved = kept(&t);
+        assert_eq!(saved[0]["permission"]["now"]["sandbox"]["type"], sandbox);
+        assert_eq!(saved[0].get("sandboxProblem"), None);
+        let text = saved.to_string();
+        assert!(!text.contains("sandboxProblem"), "{text}");
+        assert!(!text.contains(stderr), "{text}");
     }
 }
 
