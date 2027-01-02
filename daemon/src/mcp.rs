@@ -5,10 +5,11 @@
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
 // it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures
 // of a reply (visuals.rs), set_steps for the steps of a piece of work (steps.rs), the screen tools of the Senjus
-// (senju/tools.rs), the browser tools of the session's own browser (browser/tools.rs), g2_guide and g2_check for the
-// interactive cards of a reply (g2.rs), and the orchestration tools (orchestration.rs). It reads nothing but its input
-// and keeps nothing: an agent starts it, and it ends with its input. The screen, browser and orchestration tools alone
-// reach out: each call goes to gasho-daemon over its control socket
+// (senju/tools.rs), the browser tools of the session's own browser (browser/tools.rs), html_show for the HTML in a reply
+// (reply_html/tools.rs), g2_guide and g2_check for the interactive cards of a reply (g2.rs), and the orchestration tools
+// (orchestration.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends with its input.
+// The screen, browser, HTML and orchestration tools alone reach out: each call goes to gasho-daemon over its control
+// socket
 // (senju::tools::call_daemon), which decides whether it may go.
 use std::io::{BufRead, Write};
 
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use crate::browser::tools as browser;
 use crate::daemon::DAEMON_VERSION;
 use crate::orchestration::access::Subtask;
+use crate::reply_html::tools as html;
 use crate::senju::tools as screen;
 use crate::{g2, orchestration, steps, visuals};
 
@@ -34,11 +36,11 @@ pub const SET_STEPS: &str = "set_steps";
 /// ToolSearch (https://code.claude.com/docs/en/mcp). Its start does not wait for the server because of it.
 const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
-/// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, and the
-/// browser tools. Every session is given the figures' and the steps' each time it starts (Tools::ALL, also when it
-/// starts again: Tools::again); whether it has the screen tools is decided at each start. They are told apart because
-/// `gasho-daemon mcp` serves those its `--tools` names, and a session's agent keeps the arguments it was started with:
-/// one started by an older gasho-daemon may name fewer, or none (Tools::of_args).
+/// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, the browser
+/// tools, and the tool for the HTML in a reply. Every session is given the figures' and the steps' each time it starts
+/// (Tools::ALL, also when it starts again: Tools::again); whether it has the screen tools is decided at each start. They
+/// are told apart because `gasho-daemon mcp` serves those its `--tools` names, and a session's agent keeps the arguments
+/// it was started with: one started by an older gasho-daemon may name fewer, or none (Tools::of_args).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tools {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -67,6 +69,10 @@ pub struct Tools {
     /// `browser`; 4rtofl/Gasho.Daemon#430), and kept with the session when it starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
+    /// The tool that puts HTML in a reply (reply_html/tools.rs): given only when the session's start asked for it
+    /// (session.launch's `html`; 4rtofl/Gasho.Daemon#521), and kept with the session when it starts again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub html: bool,
     /// The orchestration tools (orchestration.rs), with their paragraph of the rule. Given only when the session's
     /// start asked for them (session.launch's `orchestration`), and kept with the session when it starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -82,6 +88,8 @@ pub struct StartOptions {
     pub tables: bool,
     /// The browser tools (Tools::browser).
     pub browser: bool,
+    /// The tool that puts HTML in a reply (Tools::html).
+    pub html: bool,
     /// The interactive cards of a reply (Tools::g2rusl).
     pub g2rusl: bool,
     /// The orchestration tools (Tools::orchestration).
@@ -102,6 +110,7 @@ impl Tools {
         g2rusl: false,
         no_screen: false,
         browser: false,
+        html: false,
         orchestration: false,
     };
 
@@ -112,7 +121,7 @@ impl Tools {
 
     /// Whether gasho-daemon answers some of them: the server is then given a key that names its session.
     pub fn needs_key(self) -> bool {
-        self.screen || self.browser || self.orchestration
+        self.screen || self.browser || self.html || self.orchestration
     }
 
     /// The same, with what the start of a session asks for.
@@ -122,6 +131,7 @@ impl Tools {
             no_screen: o.no_screen,
             table: o.tables && self.visuals,
             browser: o.browser,
+            html: o.html,
             g2rusl: o.g2rusl && self.any(),
             orchestration: o.orchestration,
             ..self
@@ -138,8 +148,8 @@ impl Tools {
     }
 
     /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
-    /// would be given `now`: those of `now`, with its own tables, cards, browser and orchestration tools, without the
-    /// screen tools if it was started without them.
+    /// would be given `now`: those of `now`, with its own tables, cards, browser, HTML and orchestration tools, without
+    /// the screen tools if it was started without them.
     /// A session kept by a gasho-daemon that gave it fewer (one started before the figures' or the steps' tools were
     /// there for every session) is given them too.
     pub fn again(self, now: Tools) -> Tools {
@@ -148,6 +158,7 @@ impl Tools {
             no_screen: self.no_screen,
             table: self.table,
             browser: self.browser,
+            html: self.html,
             g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             ..now
@@ -168,6 +179,9 @@ impl Tools {
         }
         if self.browser {
             w.push("browser");
+        }
+        if self.html {
+            w.push("html");
         }
         if self.visuals && self.table {
             w.push("table");
@@ -208,6 +222,7 @@ impl Tools {
             g2rusl: has("g2rusl"),
             no_screen: false,
             browser: has("browser"),
+            html: has("html"),
             orchestration: has("orchestration"),
         }
     }
@@ -226,6 +241,9 @@ impl Tools {
         }
         if self.browser {
             n.extend(browser::NAMES);
+        }
+        if self.html {
+            n.extend(html::NAMES);
         }
         if self.g2rusl {
             n.extend([g2::GUIDE, g2::CHECK]);
@@ -264,6 +282,9 @@ impl Tools {
         if self.browser {
             r.push_str(browser::RULE_TEXT);
         }
+        if self.html {
+            r.push_str(html::RULE_TEXT);
+        }
         if self.g2rusl {
             r.push_str(g2::RULE_TEXT);
         }
@@ -293,6 +314,9 @@ fn tools(on: Tools) -> Value {
     }
     if on.browser {
         list.extend(browser::list());
+    }
+    if on.html {
+        list.extend(html::list());
     }
     if on.g2rusl {
         list.extend(g2_tools().map(always_load));
@@ -460,7 +484,9 @@ fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
                 true,
             )),
         },
-        _ if screen::NAMES.contains(&name) || browser::NAMES.contains(&name) => to_daemon(screen::CALL_OP),
+        _ if screen::NAMES.contains(&name) || browser::NAMES.contains(&name) || html::NAMES.contains(&name) => {
+            to_daemon(screen::CALL_OP)
+        }
         _ if orchestration::NAMES.contains(&name) => to_daemon(orchestration::CALL_OP),
         _ => Err((-32602, format!("Unknown tool: {name}"))),
     }
@@ -533,7 +559,7 @@ pub fn serve(on: Tools, input: impl BufRead, mut output: impl Write) -> std::io:
     Ok(())
 }
 
-/// `gasho-daemon mcp [--tools visuals,steps,screen,browser,table,g2rusl,orchestration]`.
+/// `gasho-daemon mcp [--tools visuals,steps,screen,browser,html,table,g2rusl,orchestration]`.
 pub fn main(args: &[String]) -> i32 {
     match serve(Tools::of_args(args), std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

@@ -78,6 +78,7 @@ mod plugin_host;
 mod plugin_runs;
 mod plugins;
 mod release;
+mod reply_html;
 mod repos;
 mod runlog;
 mod screen;

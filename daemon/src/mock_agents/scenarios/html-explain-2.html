@@ -1,0 +1,45 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>延滞の計算</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d2330; --soft: #5b6475; --line: #d5dae3; --back: #fff; --fill: #f2f5fa; --main: #2459c4; --on: #fff }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e7eaf0; --soft: #a3acbd; --line: #3a4252; --back: #171b23; --fill: #212733; --main: #8db1ff; --on: #10141c }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 20px; background: var(--back); color: var(--ink); font: 15px/1.7 system-ui, sans-serif }
+  h1 { margin: 0 0 4px; font-size: 20px; line-height: 1.4 }
+  h2 { margin: 24px 0 8px; font-size: 16px }
+  p { margin: 0 0 12px }
+  .soft { color: var(--soft) }
+  button, input, select { font: inherit; color: inherit; min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--back) }
+  button { cursor: pointer }
+  button.main, button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: var(--on) }
+  :focus-visible { outline: 2px solid var(--main); outline-offset: 2px }
+  label { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-bottom: 12px }
+  label span { width: 7em }
+  input { width: 8em }
+  output { display: block; padding: 16px; border-radius: 8px; background: var(--fill); font-size: 24px; font-weight: 600 }
+</style>
+<h1>延滞の計算</h1>
+<p class="soft">冊数と遅れた日数を変えると、料金が変わります。</p>
+<label><span>冊数</span><input id="books" type="number" min="1" max="5" value="2"></label>
+<label><span>遅れた日数</span><input id="days" type="number" min="0" max="60" value="6"></label>
+<output id="fee"></output>
+<p class="soft">1 冊 1 日 10 円、1 冊につき 300 円までとした例です。数は作り物です。</p>
+<p><a href="html-explain-1.html">貸し出しの流れに戻る</a></p>
+<script>
+  const count = () => {
+    const each = Math.min(300, 10 * Math.max(0, +days.value));
+    fee.textContent = `${(each * Math.max(0, +books.value)).toLocaleString("ja-JP")} 円`;
+  };
+  books.oninput = days.oninput = count;
+  count();
+</script>

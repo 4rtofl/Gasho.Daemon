@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::orchestration as giving;
 use crate::orchestration;
+use crate::reply_html::tools::HTML_SHOW;
 use crate::senju::tools::{self, KEY_ENV, SOCKET_ENV};
 
 /// What a session was given for the tools that gasho-daemon answers: its key and gasho-daemon's control socket, and
@@ -23,14 +24,17 @@ pub struct ScreenEnv {
     pub key: String,
     pub socket: String,
     pub screen: bool,
+    pub html: bool,
     pub orchestration: bool,
 }
 
 impl ScreenEnv {
-    /// Whether the session has the tool.
+    /// Whether the session was given the tool.
     pub fn has(&self, tool: &str) -> bool {
         if orchestration::NAMES.contains(&tool) {
             self.orchestration
+        } else if tool == HTML_SHOW {
+            self.html
         } else {
             self.screen
         }
@@ -42,6 +46,9 @@ impl ScreenEnv {
 pub fn no_tools_text(tool: &str, home: Option<&std::path::Path>) -> String {
     if orchestration::NAMES.contains(&tool) {
         return giving::NO_TOOLS_TEXT.into();
+    }
+    if tool == HTML_SHOW {
+        return "このセッションには、返答に HTML を置く道具がありません。道具は、アプリが HTML の表示を頼んで（session.launch の html）起動したセッションにだけ渡ります。Beta 機能を On にした Gasho.GPUI から新しいセッションを起動して、もう一度選んでください。ここで止めます。".into();
     }
     match home.and_then(super::senju::missing_reason) {
         Some(why) => format!(
@@ -64,7 +71,7 @@ pub fn refused_text(tool: &str) -> &'static str {
     }
 }
 
-/// A server's entry with the screen tools or the orchestration tools: its `--tools` has `screen` or `orchestration`,
+/// A server's entry with the screen, HTML or orchestration tools: its `--tools` has `screen`, `html` or `orchestration`,
 /// and its environment the key and the socket (`env` as an object, as Claude Code and Codex take it, or as ACP's list
 /// of names and values).
 pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
@@ -75,8 +82,8 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
         .nth(1)
         .and_then(Value::as_str)?;
     let on = |word: &str| tools.split(',').any(|t| t.trim() == word);
-    let (screen, orchestration) = (on("screen"), on("orchestration"));
-    if !screen && !orchestration {
+    let (screen, html, orchestration) = (on("screen"), on("html"), on("orchestration"));
+    if !screen && !html && !orchestration {
         return None;
     }
     let var = |name: &str| -> Option<String> {
@@ -95,6 +102,7 @@ pub fn of_server(entry: &Value) -> Option<ScreenEnv> {
         key: var(KEY_ENV).filter(|k| !k.is_empty())?,
         socket: var(SOCKET_ENV).filter(|s| !s.is_empty())?,
         screen,
+        html,
         orchestration,
     })
 }
@@ -293,6 +301,7 @@ pub mod testing {
                 key: "key-1".into(),
                 socket: socket.to_string_lossy().into_owned(),
                 screen: true,
+                html: true,
                 orchestration: true,
             },
             _dir: dir,

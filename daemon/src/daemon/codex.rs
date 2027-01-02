@@ -534,6 +534,7 @@ impl Daemon {
                     "forked Codex's thread {session_id} as \"{}\" ({fork_id})",
                     aside(&checked)
                 );
+                self.reply_htmls.fork(session_id, &fork_id);
                 CommandResult {
                     session_id: Some(fork_id),
                     ..result(true)
@@ -577,6 +578,7 @@ impl Daemon {
                     "forked Codex's session {session_id} over codex-acp as \"{}\" ({fork_id})",
                     aside(&checked)
                 );
+                self.reply_htmls.fork(session_id, &fork_id);
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(fork_id),

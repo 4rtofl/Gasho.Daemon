@@ -193,6 +193,7 @@ mod tests {
             role,
             blocks: vec![TranscriptBlock::Text {
                 cards: None,
+                html: None,
                 text: text.into(),
             }],
             is_sidechain: Some(false),

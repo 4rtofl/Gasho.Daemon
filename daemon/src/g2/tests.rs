@@ -52,6 +52,7 @@ fn text(s: &str) -> TranscriptBlock {
     TranscriptBlock::Text {
         text: s.into(),
         cards: None,
+        html: None,
     }
 }
 

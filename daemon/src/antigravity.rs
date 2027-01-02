@@ -820,7 +820,11 @@ impl Session {
                 }
                 r.writing = true;
                 r.message.clone_from(&self.chunk_id);
-                let blocks = vec![TranscriptBlock::Text { text, cards: None }];
+                let blocks = vec![TranscriptBlock::Text {
+                    text,
+                    cards: None,
+                    html: None,
+                }];
                 saved.entries.push(entry_now(role, blocks, false));
             }
         }
@@ -889,7 +893,11 @@ impl Session {
     fn record_error(&mut self, text: String) -> Option<TranscriptEntry> {
         let mut entry = entry_now(
             TranscriptEntryRole::System,
-            vec![TranscriptBlock::Text { text, cards: None }],
+            vec![TranscriptBlock::Text {
+                text,
+                cards: None,
+                html: None,
+            }],
             false,
         );
         entry.uuid += TURN_ERROR;
@@ -953,7 +961,15 @@ impl Session {
         if role == TranscriptEntryRole::Assistant {
             self.last_said = Some(text.clone());
         }
-        self.record(role, vec![TranscriptBlock::Text { cards: None, text }], false)
+        self.record(
+            role,
+            vec![TranscriptBlock::Text {
+                cards: None,
+                html: None,
+                text,
+            }],
+            false,
+        )
     }
 
     /// Takes configOptions: the model (its id), and the thinking level, also as Gasho's effort level. `remember`: the
@@ -1009,6 +1025,7 @@ impl Session {
             TranscriptEntryRole::System,
             vec![TranscriptBlock::Text {
                 cards: None,
+                html: None,
                 text: "Conversation compacted".into(),
             }],
             false,
@@ -2154,6 +2171,7 @@ impl AgySessions {
                         vec![TranscriptBlock::Text {
                             text: why.clone(),
                             cards: None,
+                            html: None,
                         }],
                         true,
                     );
@@ -2322,6 +2340,7 @@ impl AgySessions {
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
                             cards: None,
+                            html: None,
                             text: RELAY_GAP.into(),
                         }],
                         false,
@@ -2379,6 +2398,7 @@ impl AgySessions {
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
                             cards: None,
+                            html: None,
                             text: RELAY_READ_AGAIN.into(),
                         }],
                         false,
@@ -2403,6 +2423,7 @@ impl AgySessions {
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
                             cards: None,
+                            html: None,
                             text: RELAY_GAP.into(),
                         }],
                         false,
@@ -2512,6 +2533,11 @@ impl AgySessions {
     /// Whether the session `id` was started with the browser tools (Tools::browser).
     pub fn has_browser(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
+    /// Whether the session `id` was started with the tool for the HTML in a reply (Tools::html).
+    pub fn has_html(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.html)
     }
 
     /// Whether the session `id` was started with the interactive cards of a reply (Tools::g2rusl).
@@ -3662,6 +3688,7 @@ impl AgySessions {
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
                     cards: None,
+                    html: None,
                     text: format!("<bash-input>{command}</bash-input>"),
                 }],
                 false,
@@ -3700,6 +3727,7 @@ impl AgySessions {
                         TranscriptEntryRole::User,
                         vec![TranscriptBlock::Text {
                             cards: None,
+                            html: None,
                             text: said.clone(),
                         }],
                         stopped,
@@ -3769,6 +3797,7 @@ impl AgySessions {
                 TranscriptEntryRole::System,
                 vec![TranscriptBlock::Text {
                     cards: None,
+                    html: None,
                     text: why.into(),
                 }],
                 false,
@@ -3810,7 +3839,14 @@ impl AgySessions {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        shown.insert(0, TranscriptBlock::Text { cards: None, text });
+        shown.insert(
+            0,
+            TranscriptBlock::Text {
+                cards: None,
+                html: None,
+                text,
+            },
+        );
         // The agent's own commands after "/" are read from the whole of what is sent: nothing is told with one.
         let command = input.text.starts_with('/');
         let (appended, cwd, named, ran, simplify, gassho_mode, due) = {
@@ -3921,6 +3957,7 @@ impl AgySessions {
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text {
                             cards: None,
+                            html: None,
                             text: "割り込まれました".into(),
                         }],
                         true,

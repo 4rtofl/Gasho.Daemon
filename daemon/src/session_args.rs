@@ -447,6 +447,7 @@ impl GashoMcp {
         let tools = Tools {
             screen: tools.screen && env.is_some(),
             browser: tools.browser && env.is_some(),
+            html: tools.html && env.is_some(),
             orchestration: tools.orchestration && env.is_some(),
             ..tools
         };

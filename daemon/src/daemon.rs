@@ -27,6 +27,7 @@ pub(crate) mod pins;
 pub(crate) mod plugin_work;
 mod reactions;
 mod reads;
+mod reply_html;
 mod said;
 pub(crate) mod scheduled;
 pub(crate) mod screen;
@@ -316,6 +317,8 @@ pub struct Daemon {
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
     pub(crate) browsers: Arc<crate::browser::Browsers>,
+    /// The HTML in the sessions' replies (reply_html.rs, 4rtofl/Gasho.Epic#1787).
+    pub(crate) reply_htmls: Arc<crate::reply_html::ReplyHtmls>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The installations of the agents, Git and the GitHub CLI asked for from Gasho (daemon/tools.rs).
@@ -564,6 +567,7 @@ impl Daemon {
             },
         );
         let browsers = browser::browsers(&cfg, &hub, &me);
+        let reply_htmls = reply_html::reply_htmls(&cfg, &hub);
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
@@ -604,6 +608,7 @@ impl Daemon {
             exiting: AtomicBool::new(false),
             shells,
             browsers,
+            reply_htmls,
             accounts,
             tools: tools::Tools::default(),
             monitor: monitor::Monitor::new(mocked),
@@ -693,6 +698,11 @@ impl Daemon {
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
         every(&d, browser::BROWSERS_SWEEP, |d| async move { d.sweep_browsers().await });
+        every(
+            &d,
+            browser::BROWSERS_SWEEP,
+            |d| async move { d.sweep_reply_htmls().await },
+        );
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
         every(&d, REGISTERED_REFRESH, |d| async move {
@@ -923,6 +933,7 @@ impl Daemon {
         // Together: launchd kills what has not ended 20 s after it was asked to.
         tokio::join!(
             self.browsers.stop_all(),
+            self.reply_htmls.stop_all(),
             self.monitor.end(),
             self.codex.detach_all(),
             self.antigravity.detach_all(),
@@ -1010,6 +1021,7 @@ impl Daemon {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
         self.browsers.close_views();
+        self.reply_htmls.close_views();
         // So did whoever looked at the hardware monitor: the Gasho server says again whether someone does.
         self.monitor.stop();
         self.launch_on_ready();
@@ -1937,6 +1949,9 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_launch_browser: Some(true),
+            // No Chromium draws on Windows yet (docs/windows.md).
+            can_html: cfg!(unix).then_some(true),
+            can_launch_html: cfg!(unix).then_some(true),
             can_monitor: Some(true),
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
@@ -1979,6 +1994,7 @@ impl Daemon {
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
         let Some(m) = self.on_browser_message(m) else { return };
+        let Some(m) = self.on_html_message(m) else { return };
         // Whether someone looks at the hardware monitor (monitor.rs).
         let Some(m) = self.on_monitor_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
@@ -2182,6 +2198,20 @@ impl Daemon {
             | H::BrowserControl { .. }
             | H::BrowserInstall { .. }
             | H::BrowserRefused { .. } => return,
+            // Answered by on_html_message.
+            H::HtmlOpen { .. }
+            | H::HtmlClose { .. }
+            | H::HtmlShow { .. }
+            | H::HtmlLayout { .. }
+            | H::HtmlPageSelect { .. }
+            | H::HtmlReload { .. }
+            | H::HtmlTheme { .. }
+            | H::HtmlInput { .. }
+            | H::HtmlFrameAck { .. }
+            | H::HtmlSelectionGet { .. }
+            | H::HtmlSelectChoose { .. }
+            | H::HtmlSourceGet { .. }
+            | H::HtmlRefused { .. } => return,
             // Answered by on_monitor_message.
             H::MonitorSet { .. } => return,
             // Answered by on_view_message.

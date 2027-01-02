@@ -194,6 +194,10 @@ pub struct ManagedSession {
     /// opened again or forked (mcp::Tools::browser).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
+    /// Started with the tool for the HTML in a reply (session.launch's `html`; 4rtofl/Gasho.Daemon#521): kept as the
+    /// browser tools are (mcp::Tools::html).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub html: bool,
     /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500), or given them
     /// since with an input: kept as `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -324,6 +328,7 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             browser: false,
+            html: false,
             g2rusl: false,
             orchestration: false,
             switched: Switched::default(),
@@ -340,6 +345,7 @@ impl ManagedSession {
             no_screen: self.no_screen,
             tables: self.tables,
             browser: self.browser,
+            html: self.html,
             g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
@@ -353,6 +359,7 @@ impl ManagedSession {
             no_screen,
             tables,
             browser,
+            html,
             g2rusl,
             orchestration,
             subtask,
@@ -361,6 +368,7 @@ impl ManagedSession {
         self.no_screen = no_screen;
         self.tables = tables;
         self.browser = browser;
+        self.html = html;
         self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;

@@ -133,8 +133,13 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 | `/mock:switches` | いまの切り替え | （「/」からだけ） | このセッションの Plan・Fast・ゴールと、オーケストレーションの道具の有無を、モックに届いているとおりに答える（下の「入力からの切り替え」） |
 | `/mock:leave-plan` | Plan を自分で抜ける | （「/」からだけ） | エージェントが自分で Plan を抜けて続け、いまの切り替えを答える（下の「入力からの切り替え」） |
+| `/mock:html` | 返答の HTML（解説） | （「/」からだけ） | 3 ページの解説（フォルダーと `views.json`）を、返答の中に置く。値を変えると図が変わる |
+| `/mock:html-plan` | 返答の HTML（画面の案） | （「/」からだけ） | 1 つの HTML で、画面の案を置く。明暗に合わせて変わり、押す・打つ・選ぶができる |
+| `/mock:html-blocked` | 返答の HTML（止めた通信） | （「/」からだけ） | 外の画像・スクリプト・`fetch` などを使うページを置く。どれも止まり、件数と宛先が出る |
+| `/mock:html-making` | 返答の HTML（作っている途中） | （「/」からだけ） | HTML を渡す道具の呼び出しを、既定で 15 秒続ける |
+| `/mock:html-lost` | 返答の HTML（開けない） | （「/」からだけ） | 札を出したあとに写しを消し、「写しが残っていません」を出す |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 7 つ・利用枠が残りわずか・古いページの失敗・いまの切り替え・Plan を自分で抜けるは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 7 つ・利用枠が残りわずか・古いページの失敗・いまの切り替え・Plan を自分で抜ける・返答の HTML の 5 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -199,12 +204,13 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `html` | `files`・`hold`・`lose` | `scenarios/` の `.html`（`files`。名前の並び）を、セッションのフォルダーの `html` の場所（相対パス）に書き、`html_show` で渡す。場所が `.html` で終わればその 1 つのファイルに、ほかはフォルダーにして、`files` の順の `views.json` も書く。後の `text` の `{html}` が、返った札（`[html:…]`）になる。`hold`（無くてよい）は、呼び出しを `GASHO_MOCK_AGENTS_DELAY_MS` の何倍続けるか。`lose`（`true`）は、写しを消して開けなくする。道具が無いセッションでは、わけを返して止める |
 | `plan_mode` | | `true` なら Plan のモードに入り、`false` なら抜ける。エージェントが自分で変えたときと同じ口で伝える（下の「入力からの切り替え」） |
 | `auto_mode` | | `true` だけ。セッションを auto モードにする（別のフォルダーの作業を任せられるモード）。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `limit` | | `near` なら、いま動いているモデルの利用枠を残りわずかにする。`reached` なら、使い切ったことにして、そのエージェントの本物と同じ形でターンを止める。ほかのモデルの利用枠を使い切った印があれば、止めずに続ける（下の「利用枠の上限」） |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は `question` より後の、`{card}` は `card` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`plan_mode`・`auto_mode`・`limit` と、`{switches}` のある `text` は、`sample` のあるシナリオには置けません。
+`{answer}` は `question` より後の、`{card}` は `card` より後の、`{html}` は `html` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`html`・`older_page_error`・`plan_mode`・`auto_mode`・`limit` と、`{switches}` のある `text` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -285,7 +291,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG と、`older_page_error` の歩みの印のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` と、`orchestration` の歩みが送る `orchestration.call` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG と、`html` の歩みの HTML と、`older_page_error` の歩みの印のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` と `html` の歩みが送る `screen.call` と、`orchestration` の歩みが送る `orchestration.call` だけです。
 
 ### 古いページの失敗
 
@@ -365,6 +371,8 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 #### 呼び方
 
 `screen` の歩みは、本物のエージェントと同じ道で呼びます。gasho-daemon は、画面の道具を渡すセッションに、Gasho の MCP のサーバー（`gasho-daemon mcp --tools …,screen`）を、セッションを見分ける鍵と control socket を環境変数（`GASHO_SCREEN_KEY`・`GASHO_SCREEN_SOCKET`）に入れて渡します（`daemon/src/session_args.rs`）。モックは、それを渡された所から読みます（`daemon/src/mock_agents/screen.rs`）。
+
+`html` の歩みも、同じ道で `html_show` を呼びます（`--tools …,html`）。写しも札も、開いたときの画面も、本物のセッションと同じに gasho-daemon が作ります。使うには、working server に Chrome 152 以上が要ります（[docs/reply-html.md](reply-html.md)）。道具は、Beta 機能 `reply-html`（4rtofl/Gasho.Epic#1787）を On にしたアプリから起動したセッションにだけ渡ります。
 
 | エージェント | 読む所 | 呼び出しの見せ方 |
 |---|---|---|
@@ -518,7 +526,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 ### 書く場所
 
-モックが書くのは、state のフォルダーの `mock-agents/` の下（モックで足したアカウントのフォルダーと、自動処理も、ここにある）と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
+モックが書くのは、state のフォルダーの `mock-agents/` の下（モックで足したアカウントのフォルダーと、自動処理も、ここにある）と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）、返答の HTML のシナリオの HTML（同じく `gasho-mock-html/`）だけです。`/mock:html-lost` は、gasho-daemon が作ったその札の写し（state のフォルダーの `html/tickets/<札>/`）を消します。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
 
 | 場所 | 中身 |
 |---|---|

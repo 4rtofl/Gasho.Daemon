@@ -242,7 +242,11 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { cards: None, text }
+    TranscriptBlock::Text {
+        cards: None,
+        html: None,
+        text,
+    }
 }
 
 fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {

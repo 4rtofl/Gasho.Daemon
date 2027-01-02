@@ -512,6 +512,31 @@ async fn the_new_session_has_the_browser_tools_only_if_the_one_before_had_them()
     }
 }
 
+// 4rtofl/Gasho.Daemon#521: the app asked for it, and shows what the new session puts in its replies too. A subtask is given
+// none.
+#[tokio::test]
+async fn the_new_session_has_the_tool_for_html_only_if_the_one_before_had_it() {
+    for html in [true, false] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity",
+            "orchestration": true, "html": html });
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        let old = r["sessionId"].as_str().unwrap();
+        assert_eq!(d.has_html(old), html);
+        agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+        let h = asked_after(&d, &mut sent, old, "続けて").await.unwrap();
+        let (new, _) = handed_on(&f, &d, &mut sent, old, &h).await;
+        assert_eq!(d.has_html(&new), html);
+        let server = f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0].clone();
+        assert_eq!(server["args"][2].as_str().unwrap().contains("html"), html);
+        let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
+        let t = delegated(&d, &server["env"][0]["value"], task).await;
+        assert!(!d.has_html(t[0]["session"].as_str().unwrap()));
+    }
+}
+
 /// The session claude-1 (claude_giver), near the 5 hours of its plan, with a conversation; no other model of Claude
 /// Code is to be used either.
 async fn claude_commander(f: &Fixture, d: &Arc<Daemon>) {

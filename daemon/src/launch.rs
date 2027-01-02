@@ -709,6 +709,7 @@ impl Daemon {
                 account,
                 tables,
                 browser,
+                html,
                 g2rusl,
                 orchestration,
                 gassho_mode,
@@ -717,6 +718,7 @@ impl Daemon {
                 let options = StartOptions {
                     tables: tables == Some(true),
                     browser: browser == Some(true),
+                    html: html == Some(true),
                     g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
                     gassho_mode: gassho_mode == Some(true),
@@ -1045,8 +1047,9 @@ impl Daemon {
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
-    /// interactive cards of a reply (`launched_by`) has them too; the orchestration and the browser tools are only given
-    /// when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration, the browser and the HTML's tools
+    /// are only given when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that
+    /// gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -1110,6 +1113,7 @@ impl Daemon {
         }
         // Not a chat's, as start_claude gives it.
         options.browser &= !chat;
+        options.html &= !chat;
         // An agent this version does not know is not started as Claude Code.
         if agent == Some(AgentKind::Unrecognized) {
             return error("この gasho-daemon は、そのエージェントを起動できません。gasho-daemon を更新してください。");
@@ -1220,6 +1224,15 @@ impl Daemon {
             || self.codex_acp.has_browser(id)
     }
 
+    /// Whether the session `id` (one Gasho started, of any agent) was started with the tool for the HTML in a reply.
+    pub(crate) fn has_html(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.html)
+            || self.codex.has_html(id)
+            || self.antigravity.has_html(id)
+            || self.qwen.has_html(id)
+            || self.codex_acp.has_html(id)
+    }
+
     /// Whether it was started with the interactive cards of a reply, as has_tables.
     fn has_g2rusl(&self, id: &str) -> bool {
         self.managed().find(id).is_some_and(|m| m.g2rusl)
@@ -1238,6 +1251,7 @@ impl Daemon {
                 || acp.is_some_and(|a| a.has_no_screen(id)),
             tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
             browser: self.has_browser(id),
+            html: self.has_html(id),
             g2rusl: self.has_g2rusl(id) || acp.is_some_and(|a| a.has_g2rusl(id)),
             ..StartOptions::default()
         }
@@ -1245,7 +1259,7 @@ impl Daemon {
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
     /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, the
-    /// orchestration tools nor the browser tools: only a start that asks for them gives them (Tools::asked).
+    /// orchestration, the browser nor the HTML's tools: only a start that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1407,6 +1421,7 @@ impl Daemon {
         let mut tools = self.mcp_tools().asked(&o.options);
         if o.chat || reaction.is_some() {
             tools.browser = false;
+            tools.html = false;
             tools = tools.without_screen();
             tools.orchestration = false;
         }
@@ -3226,7 +3241,7 @@ impl Daemon {
         let r = self.remove_session(session_id).await;
         if r.ok {
             self.l().pins.set(session_id, false);
-            self.browsers.remove(session_id).await;
+            tokio::join!(self.browsers.remove(session_id), self.reply_htmls.remove(session_id));
         }
         r
     }
@@ -3445,6 +3460,7 @@ impl Daemon {
             }
             self.l().pins.rekey(&from, &to);
             self.browsers.rekey(&from, &to);
+            self.reply_htmls.rekey(&from, &to);
             self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {

@@ -59,6 +59,7 @@ HTTP/1.1 と WebSocket で、gasho-hub と同じ形です（型は `protocol/sch
 次のものは使えません。頼まれたら、わけを添えて断ります。
 
 - プラグイン、Senju
+- 返答の中の HTML（`html.*`）。`canHtml`・`canLaunchHtml` を画面に伝えない
 - Web Push（画面が開いているあいだの通知は届く）
 - gasho-hub の更新
 

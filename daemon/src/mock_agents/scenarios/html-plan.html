@@ -1,0 +1,71 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>貸し出しの一覧の案</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d2330; --soft: #5b6475; --line: #d5dae3; --back: #fff; --fill: #f2f5fa; --main: #2459c4; --on: #fff }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e7eaf0; --soft: #a3acbd; --line: #3a4252; --back: #171b23; --fill: #212733; --main: #8db1ff; --on: #10141c }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 20px; background: var(--back); color: var(--ink); font: 15px/1.7 system-ui, sans-serif }
+  h1 { margin: 0 0 4px; font-size: 20px; line-height: 1.4 }
+  h2 { margin: 24px 0 8px; font-size: 16px }
+  p { margin: 0 0 12px }
+  .soft { color: var(--soft) }
+  button, input, select { font: inherit; color: inherit; min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--back) }
+  button { cursor: pointer }
+  button.main, button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: var(--on) }
+  :focus-visible { outline: 2px solid var(--main); outline-offset: 2px }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
+  .tools input { flex: 1 1 10em; min-width: 0 }
+  table { width: 100%; border-collapse: collapse }
+  th, td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+  th { color: var(--soft); font-weight: 500 }
+  .late { color: #c0392b; font-weight: 600 }
+  @media (prefers-color-scheme: dark) { .late { color: #ff9d8f } }
+  .cards thead { display: none }
+  .cards tr { display: block; margin-bottom: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px }
+  .cards td { display: block; padding: 2px 8px; border: 0 }
+</style>
+<h1>貸し出しの一覧</h1>
+<p><button id="a" aria-pressed="true">案 A：表</button> <button id="b" aria-pressed="false">案 B：カード</button></p>
+<div class="tools">
+  <input id="words" type="search" placeholder="書名か名前" aria-label="絞り込み">
+  <select id="which" aria-label="状態"><option value="">すべての状態</option><option>貸し出し中</option><option>延滞</option></select>
+</div>
+<table id="list"><thead><tr><th>書名<th>借りた人<th>返す日<th>状態</thead><tbody id="rows"></tbody></table>
+<p id="none" class="soft" hidden>当てはまる貸し出しはありません。</p>
+<script>
+  const loans = [
+    ["やさしい統計", "佐藤", "6 月 3 日", "延滞"], ["海辺の植物", "鈴木", "6 月 12 日", "貸し出し中"],
+    ["木工のはじめ", "高橋", "6 月 14 日", "貸し出し中"], ["星図の読み方", "田中", "5 月 30 日", "延滞"],
+    ["パンの科学", "伊藤", "6 月 18 日", "貸し出し中"], ["町の地図帳", "渡辺", "6 月 20 日", "貸し出し中"],
+    ["雨の日の工作", "山本", "6 月 21 日", "貸し出し中"], ["鉄道の一世紀", "中村", "6 月 1 日", "延滞"],
+  ];
+  const draw = () => {
+    const left = loans.filter((l) => (l[0] + l[1]).includes(words.value.trim()) && (!which.value || l[3] === which.value));
+    rows.replaceChildren(...left.map((l) => {
+      const r = document.createElement("tr");
+      l.forEach((t) => { r.insertCell().textContent = t; });
+      r.lastChild.className = l[3] === "延滞" ? "late" : "";
+      return r;
+    }));
+    none.hidden = left.length > 0;
+  };
+  const as = (cards) => {
+    list.className = cards ? "cards" : "";
+    a.ariaPressed = String(!cards);
+    b.ariaPressed = String(cards);
+  };
+  words.oninput = which.onchange = draw;
+  a.onclick = () => as(false);
+  b.onclick = () => as(true);
+  draw();
+</script>

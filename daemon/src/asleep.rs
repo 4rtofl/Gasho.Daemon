@@ -1237,6 +1237,7 @@ impl Daemon {
         };
         let (fork_id, terminal, pid) = (started.session_id.clone(), started.terminal.clone(), started.pid);
         self.remember_fork(&fork_id, forked_at);
+        self.reply_htmls.fork(session_id, &fork_id);
         self.save_token_days();
         let mut warnings: Vec<String> = Vec::new();
         if started.mcp_declined {

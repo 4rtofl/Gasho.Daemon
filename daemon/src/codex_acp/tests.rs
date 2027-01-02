@@ -1239,6 +1239,7 @@ fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
     TranscriptEntry {
         blocks: vec![TranscriptBlock::Text {
             cards: None,
+            html: None,
             text: text.into(),
         }],
         compaction: None,
@@ -1529,6 +1530,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
         page[0].blocks,
         vec![TranscriptBlock::Text {
             cards: None,
+            html: None,
             text: "一つめ".into()
         }]
     );
@@ -1551,6 +1553,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
         latest.last().unwrap().blocks,
         vec![TranscriptBlock::Text {
             cards: None,
+            html: None,
             text: format!("答え{}", max - 1)
         }]
     );
@@ -1562,10 +1565,12 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
         vec![
             TranscriptBlock::Text {
                 cards: None,
+                html: None,
                 text: "質問0".into()
             },
             TranscriptBlock::Text {
                 cards: None,
+                html: None,
                 text: "答え0".into()
             },
         ]
@@ -1600,6 +1605,7 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
                     cards: None,
+                    html: None,
                     text: "一つめ".into()
                 }]
             ),
@@ -1607,6 +1613,7 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
                 TranscriptEntryRole::Assistant,
                 vec![TranscriptBlock::Text {
                     cards: None,
+                    html: None,
                     text: "応答：一つめ（text）".into()
                 }]
             ),

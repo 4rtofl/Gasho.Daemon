@@ -162,7 +162,7 @@ impl Placed {
         let mut left = MAX_SENT;
         for e in entries.iter_mut().rev().filter(|e| is_the_agents(e)) {
             for b in &mut e.blocks {
-                let TranscriptBlock::Text { text, cards } = b else {
+                let TranscriptBlock::Text { text, cards, .. } = b else {
                     continue;
                 };
                 let mut found = Vec::new();

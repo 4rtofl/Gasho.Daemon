@@ -270,6 +270,21 @@ fn only_a_gasho_daemon_that_can_monitor_is_asked_to() {
     assert_eq!(snapshot["machines"][0].get("canMonitor"), None);
 }
 
+// 4rtofl/Gasho.Epic#1787: html.* is passed on by the Gasho server alone.
+#[test]
+fn the_screens_are_not_told_of_the_html_in_a_reply() {
+    let mut r = Between::that_monitors();
+    r.says(json!({ "type": "capabilities", "canLaunch": true, "canHtml": true, "canLaunchHtml": true }));
+    let (_, mut to) = r.screen();
+    let Ok(Out::Text(snapshot)) = to.try_recv() else {
+        panic!("no snapshot")
+    };
+    let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+    let machine = &snapshot["machines"][0];
+    assert_eq!(machine["canLaunch"], true);
+    assert_eq!((machine.get("canHtml"), machine.get("canLaunchHtml")), (None, None));
+}
+
 #[test]
 fn as_the_direct_way_closes_the_monitor_ends_and_the_screens_that_show_it_are_told() {
     let mut r = Between::that_monitors();

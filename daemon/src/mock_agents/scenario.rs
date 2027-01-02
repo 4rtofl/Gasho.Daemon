@@ -107,6 +107,9 @@ pub enum Step {
         input: Value,
         may_refuse: bool,
     },
+    /// Sample pages written in the session's folder and handed over with html_show (mock_agents/html.rs), called as a
+    /// step Screen calls its tool. The texts after it have html::LINE replaced with the line for the reply.
+    Html(super::html::Pages),
     /// The session's next read of an older page of its conversation (transcript.get with before) fails with this
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
@@ -168,13 +171,14 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 20] = [
+const KINDS: [(&str, &[&str]); 21] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
     ("card", &["refused"]),
     ("screen", &["input", "may_refuse"]),
+    ("html", &["files", "hold", "lose"]),
     ("orchestration", &["input"]),
     ("wait", &["then"]),
     ("automation", &[]),
@@ -240,12 +244,13 @@ pub fn wait_output(session_id: &str, waits_for: &str, then: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A text after a question, with what was answered to it.
-pub fn answered(text: &str, answer: Option<&str>) -> String {
-    match answer {
-        Some(a) => text.replace(ANSWER, a),
-        None => text.to_string(),
-    }
+/// A text after a question, with what was answered to it, and after a step Html, with the line that it gave (`html`).
+pub fn answered(text: &str, answer: Option<&str>, html: Option<&str>) -> String {
+    let put = |text: String, mark: &str, with: Option<&str>| match with {
+        Some(w) => text.replace(mark, w),
+        None => text,
+    };
+    put(put(text.to_string(), ANSWER, answer), super::html::LINE, html)
 }
 
 /// What is switched on in a session of a mock, by the inputs or by itself.
@@ -476,6 +481,19 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
                 may_refuse: flag("may_refuse")?,
             }
         }
+        "html" => {
+            let names = step.get("files").cloned().unwrap_or_default();
+            let hold = step.get("hold").map_or(Some(0), Value::as_u64);
+            let pages = super::html::Pages {
+                path: text("html")?,
+                files: serde_json::from_value(names)
+                    .map_err(|_| "html の files は、scenarios/ のファイルの名前の並びです".to_string())?,
+                hold: hold.ok_or("html の hold は、0 以上の整数です")?,
+                lose: flag("lose")?,
+            };
+            pages.check(files)?;
+            Step::Html(pages)
+        }
         "orchestration" => {
             let tool = text("orchestration")?;
             let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
@@ -583,6 +601,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Tool { .. } => "tool",
         Step::Call { tool, .. } if gives(tool) => "orchestration",
         Step::Call { .. } => "screen",
+        Step::Html(_) => "html",
         Step::Wait { .. } => "wait",
         Step::Automation(_) => "automation",
         Step::Question(_) => "question",
@@ -663,6 +682,16 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
             "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
         ));
     }
+    let shown = steps.iter().position(|s| matches!(s, Step::Html(_)));
+    let named = |s: &Step| matches!(s, Step::Text(t) if t.contains(super::html::LINE));
+    if let Some(i) = steps.iter().position(named)
+        && shown.is_none_or(|h| h > i)
+    {
+        return Err(format!(
+            "{} は、html の歩みより後の文にだけ書けます（steps[{i}]）",
+            super::html::LINE
+        ));
+    }
     let called = steps
         .iter()
         .position(|s| matches!(s, Step::Call { tool, .. } if gives(tool)));
@@ -698,6 +727,7 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Subagent(_)
                 | Step::Image(_)
                 | Step::Call { .. }
+                | Step::Html(_)
                 | Step::OlderPageError(_)
                 | Step::PlanMode(_)
                 | Step::AutoMode
@@ -706,7 +736,7 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・plan_mode・auto_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・html・older_page_error・plan_mode・auto_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -1090,7 +1120,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
         match step {
             Step::Text(text) => events.push(Event::Text {
                 id,
-                text: answered(&text, answer.as_deref()),
+                text: answered(&text, answer.as_deref(), None),
             }),
             Step::Wait { waits_for, then } => events.push(Event::Command {
                 id: id.clone(),
@@ -1113,6 +1143,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Subagent(_)
             | Step::Image(_)
             | Step::Call { .. }
+            | Step::Html(_)
             | Step::Automation(_)
             | Step::OlderPageError(_)
             | Step::PlanMode(_)
@@ -1302,7 +1333,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 40] = [
+    const IDS: [&str; 45] = [
         "plain",
         "handoff",
         "ask",
@@ -1343,6 +1374,11 @@ mod tests {
         "limit-near",
         "switches",
         "leave-plan",
+        "html",
+        "html-plan",
+        "html-blocked",
+        "html-making",
+        "html-lost",
     ];
 
     fn figures() -> &'static str {
@@ -1382,9 +1418,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions, the older page that fails and the folders not trusted only in
         // Claude Code; the work in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 40);
-        assert_eq!(all().offered(Agent::Codex).count(), 34);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 33);
+        assert_eq!(all().offered(Agent::Claude).count(), 45);
+        assert_eq!(all().offered(Agent::Codex).count(), 39);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 38);
         for id in [
             "plan",
             "files",
@@ -1480,6 +1516,16 @@ mod tests {
                 "sample",
             ),
             (one("x", r#", "steps": [{ "image": "/tmp/a.png" }]"#), "image"),
+            (one("x", r#", "steps": [{ "html": "a" }]"#), "files"),
+            (one("x", r#", "steps": [{ "html": "../a", "files": ["html-plan.html"] }]"#), "相対パス"),
+            (
+                one("x", r#", "steps": [{ "html": "a", "files": ["html-plan.html"], "hold": "1" }]"#),
+                "hold",
+            ),
+            (
+                one("x", r#", "steps": [{ "text": "{html}" }, { "html": "a", "files": ["html-plan.html"] }]"#),
+                "{html}",
+            ),
             (one("x", r#", "steps": [{ "image": "../a.png" }]"#), "image"),
             (one("x", r#", "steps": [{ "image": "a//b.png" }]"#), "image"),
             (one("x", r#", "steps": [{ "image": "a.txt" }]"#), "image"),
@@ -1683,6 +1729,7 @@ mod tests {
                 input,
                 may_refuse,
             } => json!({ "call": tool, "input": input, "may_refuse": may_refuse }),
+            Step::Html(p) => json!({ "html": p.path, "files": p.files, "hold": p.hold, "lose": p.lose }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),
@@ -1924,6 +1971,7 @@ mod tests {
                 let block = gasho_protocol::TranscriptBlock::Text {
                     text: said.clone(),
                     cards: None,
+                    html: None,
                 };
                 let mut entries = vec![crate::g2::cards::assistant_for_tests(vec![block])];
                 cards.attach(&mut entries);
@@ -1974,7 +2022,7 @@ mod tests {
             for s in &steps[at + 1..] {
                 if let Step::Text(t) = s {
                     assert!(t.contains(ANSWER), "{t}");
-                    assert!(answered(t, Some("表")).contains("「表」"), "{t}");
+                    assert!(answered(t, Some("表"), None).contains("「表」"), "{t}");
                 }
             }
         }

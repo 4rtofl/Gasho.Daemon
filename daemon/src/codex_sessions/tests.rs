@@ -4019,11 +4019,12 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     assert_eq!(t.server.called("thread/start")[0], expected);
 }
 
-// 4rtofl/Gasho.Daemon#430, 10
+// 4rtofl/Gasho.Daemon#430, 10, and #521, 16: html_show is given as they are
 #[tokio::test]
 async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
     let asked = |browser| StartOptions {
         browser,
+        html: browser,
         ..StartOptions::default()
     };
     for (chat, browser, given) in [(false, true, true), (false, false, false), (true, true, false)] {
@@ -4035,8 +4036,9 @@ async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them()
         assert!(launched.is_ok());
         let start = t.server.called("thread/start")[0].clone();
         let words = &start["config"]["mcp_servers.gasho"]["args"][2];
-        assert_eq!(*words == json!("browser"), given, "{start}");
+        assert_eq!(*words == json!("browser,html"), given, "{start}");
         assert_eq!(t.sessions.has_browser(THREAD), given);
+        assert_eq!(t.sessions.has_html(THREAD), given);
         if chat {
             continue;
         }
@@ -4051,10 +4053,11 @@ async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them()
         until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
         assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
         assert_eq!(again.has_browser("fork-1"), given);
+        assert_eq!(again.has_html("fork-1"), given);
         for call in ["thread/resume", "thread/fork"] {
             let params = t.server.called(call)[0].clone();
             let words = &params["config"]["mcp_servers.gasho"]["args"][2];
-            assert_eq!(*words == json!("browser"), given, "{call}: {params}");
+            assert_eq!(*words == json!("browser,html"), given, "{call}: {params}");
         }
     }
 }
@@ -4428,6 +4431,7 @@ async fn what_a_thread_appends_waits_for_what_it_appended_before() {
     let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
         text: "あとの文".into(),
         cards: None,
+        html: None,
     }]);
     let sent = || {
         let all = t.appended.lock().unwrap();

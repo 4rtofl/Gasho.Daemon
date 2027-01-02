@@ -132,8 +132,8 @@ jobs:
             run: cargo clippy --workspace --all-targets --locked -- -D warnings
           - command: test
             run: |
-              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-              cargo test --workspace --locked browser::tests:: -- --test-threads=4
+              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
+              cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
     steps:
       - if: needs.changes.outputs.light != 'true' || matrix.command == 'test'
         uses: actions/checkout@v4
@@ -234,8 +234,8 @@ jobs:
         name: test
         timeout-minutes: 40
         run: |
-          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-          cargo test --workspace --locked browser::tests:: -- --test-threads=4
+          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip reply_html::tests::
+          cargo test --workspace --locked -- --test-threads=4 browser::tests:: reply_html::tests::
       # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
       - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
         uses: actions/setup-node@v4

@@ -37,6 +37,7 @@ mod commands;
 #[cfg(windows)]
 #[path = "mock_agents/commands_windows.rs"]
 mod commands;
+pub mod html;
 pub mod limits;
 pub mod login;
 pub mod monitor;

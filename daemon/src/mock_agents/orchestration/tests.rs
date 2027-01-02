@@ -120,6 +120,7 @@ fn a_session_calls_only_the_tools_it_was_given() {
         key: "k".into(),
         socket: "/s/none.sock".into(),
         screen,
+        html: false,
         orchestration,
     };
     assert_eq!(of("visuals,steps"), None);

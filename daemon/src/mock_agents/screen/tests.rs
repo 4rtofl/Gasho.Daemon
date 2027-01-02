@@ -23,6 +23,7 @@ fn env() -> ScreenEnv {
         key: "key-1".into(),
         socket: "/s/control.sock".into(),
         screen: true,
+        html: false,
         orchestration: false,
     }
 }

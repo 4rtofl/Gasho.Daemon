@@ -2765,16 +2765,17 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     assert!(s.info(&id).hibernation.is_none());
 }
 
-// 4rtofl/Gasho.Daemon#430, 10
+// 4rtofl/Gasho.Daemon#430, 10, and #521, 16: html_show is given as they are
 #[tokio::test]
 async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
     let mut s = Setup::new();
-    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser"],
+    let server = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "browser,html"],
         "env": [{ "name": "GASHO_SCREEN_KEY", "value": "k" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/s" }] }]);
     let mut ids = Vec::new();
     for (at, (chat, browser)) in [(false, true), (false, false), (true, true)].into_iter().enumerate() {
         let options = StartOptions {
             browser,
+            html: browser,
             ..StartOptions::default()
         };
         let started = s
@@ -2786,6 +2787,7 @@ async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_
         let want = if given { server.clone() } else { json!([]) };
         assert_eq!(s.agy.received("session/new")[at]["params"]["mcpServers"], want);
         assert_eq!(s.sessions.has_browser(&id), given);
+        assert_eq!(s.sessions.has_html(&id), given);
         ids.push((id, want));
     }
     s.sessions.hibernate_idle(0).await;
@@ -3059,6 +3061,7 @@ async fn what_a_session_appends_waits_for_what_it_appended_before() {
     let entry = crate::g2::cards::assistant_for_tests(vec![TranscriptBlock::Text {
         text: "あとの文".into(),
         cards: None,
+        html: None,
     }]);
     let sent = || {
         let all = s.appended.lock().unwrap();

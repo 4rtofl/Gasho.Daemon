@@ -67,8 +67,16 @@ const DEFAULT_MODEL: &str = "default_model";
 const HOME_KINDS: &str = "home_notification_kinds";
 const ORCHESTRATION: &str = "orchestration_settings";
 
-/// What of the capabilities the screens are not told: what they do without here.
-const NOT_TOLD: [&str; 4] = ["type", "canFollowHub", "canSenju", "canTakePluginCaller"];
+/// What of the capabilities the screens are not told: what they do without here. The HTML in a reply is passed on by the
+/// Gasho server alone (html.*).
+const NOT_TOLD: [&str; 6] = [
+    "type",
+    "canFollowHub",
+    "canHtml",
+    "canLaunchHtml",
+    "canSenju",
+    "canTakePluginCaller",
+];
 
 /// What a screen is sent.
 pub enum Out {

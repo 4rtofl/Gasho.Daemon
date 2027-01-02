@@ -917,7 +917,11 @@ fn entry(
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { cards: None, text }
+    TranscriptBlock::Text {
+        cards: None,
+        html: None,
+        text,
+    }
 }
 
 fn s<'a>(rec: &'a Value, key: &str) -> Option<&'a str> {
