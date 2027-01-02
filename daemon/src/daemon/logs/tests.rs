@@ -4,6 +4,7 @@
 
 // The numbers of the tests are those of the conditions of 4rtofl/Gasho.Daemon#638; 6 is in daemon/tests/logs.rs, and 7 in
 // log/tests/files/write.rs.
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
@@ -102,17 +103,8 @@ impl Trial {
         id
     }
 
-    /// The next log.page, as it was sent.
     async fn page(&mut self) -> String {
-        let found = async {
-            loop {
-                let m = self.sent.recv().await.unwrap();
-                if m.starts_with(r#"{"type":"log.page""#) {
-                    return m;
-                }
-            }
-        };
-        tokio::time::timeout(WAIT, found).await.expect("no log.page")
+        next_page(&mut self.sent).await
     }
 
     async fn ask(&mut self, q: Value) -> Value {
@@ -148,6 +140,29 @@ impl Trial {
         all.sort();
         all
     }
+}
+
+/// The next log.page, as it was sent.
+async fn next_page(sent: &mut UnboundedReceiver<String>) -> String {
+    let found = async {
+        loop {
+            let m = sent.recv().await.unwrap();
+            if m.starts_with(r#"{"type":"log.page""#) {
+                return m;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, found).await.expect("no log.page")
+}
+
+/// What a gasho-daemon answers whose log is in `logs`, where it has written nothing.
+async fn page_in(logs: &Path) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, mut sent) = make(dir.path());
+    d.logs.read_with(logs.into(), Redactor::new());
+    let ask = json!({ "type": "log.get", "requestId": "r1", "limit": 1 });
+    d.on_hub_message(serde_json::from_value(ask).unwrap());
+    serde_json::from_str(&next_page(&mut sent).await).unwrap()
 }
 
 fn texts(page: &Value) -> Vec<String> {
@@ -289,12 +304,15 @@ fn assert_refused(page: &Value, reason: &str) {
 }
 
 #[tokio::test]
-async fn what_cannot_be_asked_for_is_refused_and_a_folder_that_is_not_there_yet_is_an_empty_page() {
-    let mut t = Trial::new();
-    let page = t.ask(json!({})).await;
-    assert_eq!(page["lines"], json!([]));
-    assert!(page.get("reason").is_none() && page.get("cursor").is_none(), "{page}");
+async fn a_folder_that_is_not_there_yet_is_an_empty_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = page_in(&dir.path().join("none")).await;
+    assert_eq!(page, json!({ "type": "log.page", "requestId": "r1", "lines": [] }));
+}
 
+#[tokio::test]
+async fn what_cannot_be_asked_for_is_refused() {
+    let mut t = Trial::new();
     t.write(Level::Info, "one");
     for wrong in [
         json!({ "cursor": "elsewhere" }),
@@ -318,12 +336,13 @@ async fn a_gasho_daemon_that_keeps_no_log_says_so() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_log_that_cannot_be_read_is_told_of_without_where_it_is() {
-    let mut t = Trial::new();
-    std::fs::write(t.dir.path().join("logs"), "a file where the folder would be").unwrap();
-    let page = t.ask(json!({})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    std::fs::write(&logs, "a file where the folder would be").unwrap();
+    let page = page_in(&logs).await;
     assert_refused(&page, "unreadable");
     let error = page["error"].as_str().unwrap();
-    assert!(!error.contains(t.dir.path().to_str().unwrap()), "{error}");
+    assert!(!error.contains(dir.path().to_str().unwrap()), "{error}");
 }
 
 #[tokio::test]
