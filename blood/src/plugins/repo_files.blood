@@ -259,14 +259,46 @@ pub fn RepoFiles.read_folder(f: RepoFiles, path: str) -> Result<Vec<FolderItem>,
 }
 
 /// The text of a file; what is no UTF-8 in it is U+FFFD.
-pub fn RepoFiles.read_text(f: RepoFiles, path: str) -> Result<str, str> needs { std.sys.Fs } {
+pub fn RepoFiles.read_text(f: RepoFiles, path: str) -> Result<str, str> needs { std.os.Libc, std.sys.Fs } {
     let (real, m) = repo_real_in(f, path)?
     if m.kind != .File { return .Err(FILES_NOT_A_FILE.clone()) }
     if m.len > FILES_MAX_TEXT { return .Err(FILES_TOO_LARGE.clone()) }
-    match try std.sys.Fs.read(real) {
-        // A file that grew meanwhile.
-        .Ok(bytes) => if bytes.len() > FILES_MAX_TEXT { .Err(FILES_TOO_LARGE.clone()) } else { .Ok(std.text.from_utf8_lossy(bytes)) }
-        .Err(e) => .Err(repo_why(e))
+    let fd = match repo_open(real) {
+        .Ok(fd) => move fd
+        .Err(e) => { return .Err(e) }
+    }
+    let bytes = std.bytes.Bytes.new()
+    // One byte more than allowed tells a file that is larger, or that grew meanwhile.
+    let failed = false
+    while bytes.len() <= FILES_MAX_TEXT {
+        match try std.sys.Fs.read_at(fd, bytes.len(), FILES_MAX_TEXT + 1 - bytes.len(), mut bytes) {
+            .Ok(n) => if n == 0 { break },
+            .Err(_) => {
+                failed = true
+                break
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if failed { return .Err(FILES_FAILED.clone()) }
+    if bytes.len() > FILES_MAX_TEXT { return .Err(FILES_TOO_LARGE.clone()) }
+    .Ok(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// Opens a file to read it: never waiting for one that is no ordinary file, and not one that became a link since its
+/// links were followed.
+priv fn repo_open(path: str) -> Result<std.os.Fd, str> needs { std.os.Libc, std.sys.Fs } {
+    let dir = match try std.os.DirFd.open_dir(repo_parent_of(path) ?? "/".clone()) {
+        .Ok(d) => move d
+        .Err(_) => { return .Err(FILES_FAILED.clone()) }
+    }
+    let b = std.bytes.of_str(path)
+    let name = (std.bytes.rfind_byte(b, '/') ?? 0) + 1
+    let opened = try dir.open_at_bytes(b[name..b.len()], std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0u32)
+    dir.close_quiet()
+    match move opened {
+        .Ok(fd) => .Ok(move fd)
+        .Err(_) => .Err(FILES_FAILED.clone())
     }
 }
 

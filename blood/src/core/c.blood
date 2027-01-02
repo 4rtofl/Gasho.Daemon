@@ -60,6 +60,7 @@ pub shareable extern service C {
     fn spawn_cdp(spec: [u8], wire: i32, stderr: i32) -> i64 = "gn_spawn_cdp"
     fn getpgid(pid: i32) -> i32 = "getpgid"
     fn waitpid(pid: i32, hang: u8) -> i64 = "gn_waitpid"
+    fn waitpid_core(pid: i32, hang: u8) -> i64 = "gn_waitpid_core"
     fn reap_later(pid: i32) = "gn_reap_later"
     fn signal_pipe(mask: u64) -> i64 = "gn_signal_pipe"
     fn signal_number(name: [u8]) -> i32 = "gn_signal_number"

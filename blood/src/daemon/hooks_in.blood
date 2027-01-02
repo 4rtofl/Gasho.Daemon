@@ -55,8 +55,9 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
                 ways.push(.Socket)
             }
             .Err(e) => {
-                socket_error = .Some("$e")
-                gasho.util.log("no hook will arrive: cannot listen on $path: $e")
+                let why = gasho.fsx.rust_error(e.kind)
+                socket_error = .Some(why.clone())
+                gasho.util.log("no hook will arrive: cannot listen on $path: $why")
             }
         }
     }
@@ -67,8 +68,9 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
             ways.push(.Port)
         }
         .Err(e) => {
-            port_error = .Some("$e")
-            gasho.util.log("cannot listen on 127.0.0.1:${cfg.hook_port}: $e; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do")
+            let why = gasho.fsx.rust_error(e.kind)
+            port_error = .Some(why.clone())
+            gasho.util.log("cannot listen on 127.0.0.1:${cfg.hook_port}: $why; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do")
         }
     }
     .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64, socket_error: socket_error, port_error: port_error })
@@ -77,7 +79,7 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's. Why not, if not.
 priv fn own_folder(dir: str) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena, gasho.wasm.Sys } {
     let m = gasho.wasm.Sys.owner_mode(std.bytes.of_str(dir))
-    if m < 0 { return .Some("$dir: os error ${-m}") }
+    if m < 0 { return .Some("$dir: ${gasho.tn.os_error(m)}") }
     if (m >> 32) != gasho.c.C.getuid().to_i64() { return .Some("$dir belongs to another user") }
     let mode = (m & 0o777i64).to_u64()
     if (mode & 0o077) != 0 {
@@ -117,14 +119,14 @@ priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.dae
         }
     }
     let answer = match gasho.hooks.judge(via, d.cfg.hook_secret, req) {
-        .NotFound => gasho.hooks.answer(404u16, false, "")
+        .NotFound => gasho.hooks.answer(404u16, false, "", gasho.time.now_ms())
         .Refused { status, why } => {
             let now = std.sys.Clock.now()
             if rejected_at == 0 || now - rejected_at > 60000000000 {
                 rejected_at = now
                 gasho.util.log("rejected a hook $why")
             }
-            gasho.hooks.answer(status, false, "")
+            gasho.hooks.answer(status, false, "", gasho.time.now_ms())
         }
         .Take { kind, payload, note } => {
             if note != "" { gasho.util.log(note) }
@@ -141,16 +143,16 @@ priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.dae
                     .Prompt => body = gasho.daemon.sessions.on_prompt(mut d, mut l, p),
                 }
             }
-            gasho.hooks.answer(200u16, true, body)
+            gasho.hooks.answer(200u16, true, body, gasho.time.now_ms())
         }
     }
     s.answer(mut l, news.id, answer.view_of())
 }
 
 /// Sends the answers of held hooks and control requests.
-pub fn flush_replies(mut h: HookListeners, mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon) needs { std.sys.Net, std.sys.Poll } {
+pub fn flush_replies(mut h: HookListeners, mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon) needs { std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Clock } {
     for r in d.hook_replies {
-        let answer = gasho.hooks.answer(200u16, true, r.body)
+        let answer = gasho.hooks.answer(200u16, true, r.body, gasho.time.now_ms())
         for i in 0..h.listeners.len() {
             h.listeners[i].answer(mut l, r.id, answer.view_of())
         }

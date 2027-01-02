@@ -59,7 +59,7 @@ priv fn mk_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// Has `d` follow s1, a session in `cwd`, and waits for the first read of its transcript.
 priv fn mk_follow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
-    d.sessions.tracked.push(new_session("s1", cwd))
+    gasho.daemon.sessions.add_tracked(mut d, new_session("s1", cwd))
     follow(mut d, mut l, "s1", gasho.sessions.transcript.ClaudeState {})
     for _ in 0..600u64 {
         if !first_reading(d, "s1") { return }
@@ -296,7 +296,7 @@ test "the mocks samples of a stop reach the screens and run when a session asks 
         assert gasho.json.write(kept).contains("\"kind\":\"session\"")
 
         lt_add(mut d, "m1", "t-m1", lt_own_pid(), folder, "m1 の題")
-        d.sessions.tracked.push(new_session("m1", folder))
+        gasho.daemon.sessions.add_tracked(mut d, new_session("m1", folder))
         lt_registry(f, lt_own_pid(), "{\"pid\":${lt_own_pid()},\"status\":\"waiting\"}")
         assert hold_hook(mut d, 1u64, lt_value("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"m1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"どの形でまとめますか？\",\"header\":\"形\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"multiSelect\":false}]}}"))
         let from = mk_mark(d)

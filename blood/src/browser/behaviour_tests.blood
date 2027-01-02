@@ -624,3 +624,22 @@ test "a chromium is spoken to over descriptors and listens on no port" {
         for a in chromium_args() { assert !a.starts_with("--remote-debugging-port") }
     }
 }
+
+// run.rs: Target.createTarget is sent by a task of its own, after what the message that asked for the tab tells at once.
+test "a new tab's target is asked for after the tab before it stops its pictures" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let r = fake_rig(dir.path())
+        r.open("v", "s", "http://localhost/a")
+        assert r.until(ready)
+        assert r.until(pictured)
+        r.ask("v", "tab.add", ",\"url\":\"http://localhost/b\"")
+        r.run(500u64)
+        let log = r.log()
+        assert count_of(log, "Target.createTarget") == 2
+        let before_second = std.text.split(log, "Target.createTarget")[1].clone()
+        assert before_second.contains("Page.stopScreencast")
+        r.close()
+    }
+}

@@ -36,28 +36,28 @@ priv fn repo_make_home(home: str) needs { std.sys.Fs } {
     repo_write("$home/private/key", "key")
 }
 
-priv fn repo_read_ok(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_read_ok(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.read_text(p) {
         .Ok(t) => t
         .Err(e) => "error: $e"
     }
 }
 
-priv fn repo_read_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_read_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.read_text(p) {
         .Ok(_) => "read".clone()
         .Err(e) => e
     }
 }
 
-priv fn repo_folder_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_folder_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.read_folder(p) {
         .Ok(_) => "read".clone()
         .Err(e) => e
     }
 }
 
-priv fn repo_real_of(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_real_of(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.real_path(p) {
         .Ok(t) => t
         .Err(e) => e
@@ -65,7 +65,7 @@ priv fn repo_real_of(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
 }
 
 /// The kind told of `p`; "none" where nothing is; else the words of the refusal.
-priv fn repo_told(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_told(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.stat(p) {
         .Ok(found) => match found {
             .Some(i) => match i.kind {
@@ -80,7 +80,7 @@ priv fn repo_told(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn repo_stamp(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+priv fn repo_stamp(f: RepoFiles, p: str) -> str needs { std.sys.Fs, std.os.Libc } {
     match f.stat(p) {
         .Ok(found) => match found { .Some(i) => i.stamp.clone(), .None => "".clone() }
         .Err(e) => e
@@ -88,7 +88,7 @@ priv fn repo_stamp(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
 }
 
 /// That `p` is refused in every way, with words that say nothing of it.
-priv fn repo_refused(f: RepoFiles, p: str) -> bool needs { std.sys.Fs } {
+priv fn repo_refused(f: RepoFiles, p: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     repo_read_err(f, p) == FILES_OUTSIDE && repo_folder_err(f, p) == FILES_OUTSIDE && repo_real_of(f, p) == FILES_OUTSIDE
 }
 
@@ -222,7 +222,7 @@ test "a folder named .git that is no git folder makes no repository" {
 
 // Rust: a_file_larger_than_1_mb_and_what_is_no_file_are_not_read
 test "a file larger than 1 MB and what is no file are not read" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
         defer dir.close() catch { _ => {} }
         let home = "${gasho.fsx.canonical(dir.path())?}/home"

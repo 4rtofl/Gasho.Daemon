@@ -63,7 +63,7 @@ priv fn user_agent() -> str {
 priv fn get_text(url: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
     let request = gasho.http.Request { url: url.clone(), headers: [gasho.http.Header { name: "User-Agent".clone(), value: user_agent() }], timeout_ms: JSON_TIMEOUT_MS, max_body: JSON_LIMIT }
     let res = try { gasho.http.request(request)? } catch {
-        gasho.net.Bad { message } => { fail Bad { message: "$url を読めませんでした：$message" } }
+        gasho.net.Bad { message } => { fail Bad { message: "$url を読めませんでした：${gasho.config.fetch_error(message)}" } }
     }
     if res.status == 404 { return .None }
     if res.status != 200 { fail Bad { message: "$url を読めませんでした：HTTP ${res.status}" } }
@@ -186,10 +186,10 @@ pub fn download_telling(url: str, asset: Asset, to: str, told: (u64) -> ()) need
     let hops: u64 = 0
     loop {
         let u = try { gasho.http.parse_url(at)? } catch {
-            gasho.net.Bad { message } => { fail failed(url, message) }
+            gasho.net.Bad { message } => { fail failed(url, gasho.config.fetch_error(message)) }
         }
         let conn = try { gasho.http.open(u, deadline)? } catch {
-            gasho.net.Bad { message } => { fail failed(url, message) }
+            gasho.net.Bad { message } => { fail failed(url, gasho.config.fetch_error(message)) }
         }
         let next = fetch(mut conn, u, url, asset, to, deadline, told)
         conn.close()

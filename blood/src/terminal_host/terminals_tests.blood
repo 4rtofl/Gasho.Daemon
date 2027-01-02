@@ -452,3 +452,11 @@ test "a terminals environment reaches its program through a file only its owner 
         t.kill_terminal("gasho-api-0009")
     }
 }
+
+// terminal.rs start_sized: what could not be made is the system's own words.
+test "a terminal whose folder cannot be made says the system's words" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = Terminals.new("/dev/null/gasho", own_clean_env(), native_host(), false)
+        assert refusal_of_start(t, sh("gasho-none", "true")) == "Not a directory (os error 20)"
+    }
+}

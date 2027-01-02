@@ -135,13 +135,7 @@ priv fn chromium_io(e: std.sys.IoError) -> str {
 
 /// An io error in the words of std::io::Error, for the ones that can happen here.
 pub fn io_words(e: std.sys.IoError) -> str {
-    match e.kind {
-        .NotFound => "No such file or directory (os error 2)".clone()
-        .Denied => "Permission denied (os error 13)".clone()
-        .Exists => "File exists (os error 17)".clone()
-        .Other { code } => "os error $code"
-        _ => "the file system failed".clone()
-    }
+    gasho.fsx.rust_error(e.kind)
 }
 
 /// Downloads `d` into `dir`, and removes the versions before it. What does not match its size and SHA-256 is removed,

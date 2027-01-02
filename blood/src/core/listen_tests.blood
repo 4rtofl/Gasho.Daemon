@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.listen
+
+const LONG: u64 = 4194304
+
+struct Reader {
+    post: gasho.rt.Post<str>
+    fd: std.os.Fd
+}
+
+/// Reads what comes, only after 2 s.
+priv fn read_late(move job: Reader) needs { std.sys.Net, std.sys.Clock, gasho.c.C } {
+    let Reader { post, fd } = move job
+    std.sys.Clock.sleep(std.time.millis(2000i64))
+    let all = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut all, 65536) {
+            .Ok(n) => if n == 0 { break }
+            .Err(_) => break,
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let _ = gasho.rt.send(post, "${all.len()}", { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn reader_lost(move job: Reader) needs { std.sys.Net } {
+    let Reader { post, fd } = move job
+    std.sys.Net.close_quiet(move fd)
+    gasho.rt.done(move post)
+}
+
+priv fn answered_long(move listening: std.os.Fd, move client: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+    match try std.sys.Net.send(client, std.bytes.of_str("x\n")) {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+    match try gasho.rt.open(Vec.new()) {
+        .Err(_) => {
+            std.sys.Net.close_quiet(move listening)
+            std.sys.Net.close_quiet(move client)
+            assert false
+        }
+        .Ok(opened) => {
+            let l: gasho.rt.Loop<str> = move opened
+            let s = serve(mut l, move listening)
+            let id: u64 = 0
+            while id == 0 {
+                match gasho.rt.next(mut l) {
+                    .Ready(t) => if s.ready(mut l, t) is .Some(news) { id = news.id },
+                    _ => {}
+                }
+            }
+            assert gasho.rt.spawn(mut l, Reader { post: gasho.rt.post(l), fd: client }, read_late, reader_lost)
+            let answer = "a".repeat(LONG)
+            let from = std.sys.Clock.now()
+            s.answer(mut l, id, std.bytes.of_str(answer))
+            assert std.sys.Clock.now() - from < 1000000000u64
+            loop {
+                match gasho.rt.next(mut l) {
+                    .Event(n) => {
+                        assert n == "$LONG"
+                        break
+                    }
+                    _ => {}
+                }
+            }
+            s.close(mut l)
+            gasho.rt.close(move l, { move e => let _ = e })
+        }
+    }
+}
+
+// control.rs and hooks.rs write their answers with tokio: one that is not read yet holds no other request.
+test "a long answer to a connection that does not read yet does not hold the loop" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gl")?
+        defer tmp.close() catch { _ => {} }
+        let path = "${tmp.path()}/s"
+        match try std.sys.Unix.listen(path, 8) {
+            .Err(_) => assert false
+            .Ok(listening) => match try std.sys.Unix.connect(path) {
+                .Err(_) => {
+                    std.sys.Net.close_quiet(move listening)
+                    assert false
+                }
+                .Ok(client) => answered_long(move listening, move client)
+            }
+        }
+    }
+}

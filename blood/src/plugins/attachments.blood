@@ -71,7 +71,7 @@ priv fn att_http_get(https_only: bool, url: str, token: Option<str>, timeout_ms:
         }
         headers.push(gasho.http.Header { name: "Authorization".clone(), value: "token $t" })
     }
-    let request = gasho.http.Request { url: url.clone(), headers: move headers, timeout_ms: timeout_ms, max_redirects: 0u64, max_body: ATT_IMAGE_BYTES }
+    let request = gasho.http.Request { url: url.clone(), headers: move headers, timeout_ms: timeout_ms, max_redirects: 0u64, max_body: ATT_IMAGE_BYTES, only_ok_body: true }
     // Not the client's own words, which may have the URL.
     match try { gasho.http.request(request)? } {
         .Ok(res) => .Ok(AttReply { status: res.status, location: res.header("location"), media_type: res.header("content-type"), body: if res.status == 200 { res.body.clone() } else { Vec.new() } })

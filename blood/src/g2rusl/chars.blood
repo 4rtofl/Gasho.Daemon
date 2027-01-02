@@ -109,18 +109,6 @@ pub fn is_alnum(c: u32) -> bool {
     false
 }
 
-/// The lower case of a letter. Beyond ASCII, only the Latin-1, Greek, Cyrillic and full-width capitals: this is only
-/// for finding the name a wrong one may mean.
-pub fn lower_of(c: u32) -> u32 {
-    if (c >= 'A' && c <= 'Z') || (c >= 192 && c <= 222 && c != 215) || (c >= 913 && c <= 939 && c != 930) || (c >= 1040 && c <= 1071) || (c >= 65313 && c <= 65338) {
-        return c + 32
-    }
-    if c >= 1024 && c <= 1039 {
-        return c + 80
-    }
-    c
-}
-
 /// `str::trim_start`.
 pub fn trim_left(s: str) -> str {
     let i: u64 = 0

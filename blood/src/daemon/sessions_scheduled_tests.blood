@@ -202,7 +202,7 @@ test "a session of home runs claude code with gasho daemons environment cleaned"
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
         let d = lt_daemon(f)
-        d.sessions.tracked.push(new_session("s1", "/w"))
+        gasho.daemon.sessions.add_tracked(mut d, new_session("s1", "/w"))
         lt_add(mut d, "s1", "t", 1i64, "/w", "s1")
         let wire = plugin_run_wire(mut d, "s1")
         assert wire.ok && wire.reason.is_none()

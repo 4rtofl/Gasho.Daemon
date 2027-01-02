@@ -101,11 +101,7 @@ pub fn read_config(file: str) -> Config needs { std.sys.Fs } fails { Bad } {
 }
 
 priv fn io_text(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "No such file or directory (os error 2)".clone()
-        .Denied => "Permission denied (os error 13)".clone()
-        _ => "cannot be read".clone()
-    }
+    gasho.fsx.rust_error(kind)
 }
 
 struct Conn {

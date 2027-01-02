@@ -107,6 +107,7 @@ pub enum Shape {
 enum Kind {
     Github { write: bool, copies: Vec<str> }
     Attachment
+    Files
     Command { shape: Shape, note: Option<gasho.proto.DaemonToHubPluginOperation> }
     CanAsk
     Messages { most: u64 }
@@ -636,8 +637,19 @@ fn Host.files_import(mut h: Host, move r: gasho.wasm.Request) needs { gasho.wasm
         h.reply(inst, req, gasho.wasm.err_user(GIVEN_TOO_MUCH))
         return
     }
-    let files = gasho.plugins.repo_files(h.world.home)
-    let answer: Result<gasho.json.Value, str> = match r.func {
+    match r.func {
+        "stat" | "read-folder" | "read-text" | "real-path" => {
+            h.wait_for(inst, req, .Files)
+            h.wants.push(Want.Files { req: req, home: h.world.home.clone(), func: r.func.clone(), path: path.clone() })
+        }
+        _ => h.trap(inst, req, "unknown function ${r.func}")
+    }
+}
+
+/// What a `files` function (`func`, one of those four) of the repositories under `home` answers for `path`.
+pub fn files_answer(home: str, func: str, path: str) -> Result<gasho.json.Value, str> needs { std.sys.Fs, std.os.Libc, std.mem.Arena, gasho.c.C } {
+    let files = gasho.plugins.repo_files(home)
+    match func {
         "stat" => match files.stat(path) {
             .Ok(found) => .Ok(match found {
                 .Some(s) => {
@@ -673,11 +685,17 @@ fn Host.files_import(mut h: Host, move r: gasho.wasm.Request) needs { gasho.wasm
             .Ok(t) => .Ok(gasho.json.Value.Str(move t))
             .Err(e) => .Err(e)
         }
-        _ => {
-            h.trap(inst, req, "unknown function ${r.func}")
-            return
-        }
+        _ => .Err("unknown function $func")
     }
+}
+
+/// The read of a `files` function ended.
+pub fn Host.files_read(mut h: Host, req: u64, move answer: Result<gasho.json.Value, str>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let w = match h.take_import(req) {
+        .Some(w) => move w
+        .None => { return }
+    }
+    let Import { inst, kind: _ } = move w
     match move answer {
         .Ok(v) => h.reply(inst, req, gasho.wasm.ok_value(move v))
         .Err(e) => h.reply(inst, req, gasho.wasm.err_user(e))

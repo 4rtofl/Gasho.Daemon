@@ -37,7 +37,7 @@ pub fn new_temp_dir(prefix: str) -> str needs { Sys } fails { gasho.wasm.Fail } 
 pub fn make_private_dir(dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
     match try gasho.fsx.make_dirs(dir, 448u32) {
         .Ok(_) => {}
-        .Err(e) => { fail gasho.wasm.Fail { message: "$dir: $e" } }
+        .Err(e) => { fail gasho.wasm.Fail { message: "$dir: ${gasho.fsx.rust_error(e.kind)}" } }
     }
 }
 

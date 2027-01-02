@@ -20,7 +20,7 @@ priv fn sc_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
 priv fn sc_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, policy: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     sc_message(mut d, mut l, sc_senju(policy, ""))
     gasho.daemon.sessions.lt_add(mut d, SC_SID, "t-1", 1i64, "/work", "作業")
-    d.sessions.tracked.push(gasho.daemon.sessions.new_session(SC_SID, "/work"))
+    gasho.daemon.sessions.add_tracked(mut d, gasho.daemon.sessions.new_session(SC_SID, "/work"))
     bind_screen_key(mut d, "k", SC_SID)
 }
 
@@ -366,7 +366,7 @@ test "the screen tools are there once the gasho server tells of a senju" {
         sc_message(mut d, mut l, sc_senju("ask", ""))
         assert screen_ready(d)
         gasho.daemon.sessions.lt_add(mut d, SC_SID, "t-1", 1i64, "/work", "作業")
-        d.sessions.tracked.push(gasho.daemon.sessions.new_session(SC_SID, "/work"))
+        gasho.daemon.sessions.add_tracked(mut d, gasho.daemon.sessions.new_session(SC_SID, "/work"))
         bind_screen_key(mut d, "k", SC_SID)
         assert sc_call(mut d, mut l, 1u64, "screen_screenshot", "{}").is_none()
         assert sc_question(d) != ""

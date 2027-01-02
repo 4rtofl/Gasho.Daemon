@@ -886,7 +886,75 @@ priv fn say(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Stdio } {
     for m in out { d.hub.send(m.clone()) }
 }
 
-/// Answers a plugin's sessions.messages.
+struct FilesJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    req: u64
+    home: str
+    func: str
+    path: str
+}
+
+// wasm_plugins/files.rs reads on a thread of its own (spawn_blocking).
+priv fn files_thread(move job: FilesJob) needs { std.sys.Fs, std.os.Libc, gasho.c.C } {
+    let FilesJob { post, req, home, func, path } = move job
+    let event: Event = provide { std.mem.Arena } {
+        Event.FilesRead { req: req, answer: gasho.daemon.components.files_answer(home, func, path) }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn files_lost(move job: FilesJob) {
+    let FilesJob { post, req: _, home: _, func: _, path: _ } = move job
+    gasho.rt.done(move post)
+}
+
+struct SaidJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    req: u64
+    most: u64
+    file: str
+}
+
+priv fn said_thread(move job: SaidJob) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let SaidJob { post, req, most, file } = move job
+    let event: Event = provide { std.mem.Arena } {
+        Event.Said { req: req, most: most, said: gasho.daemon.sessions.said_in_file(file) }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn said_lost(move job: SaidJob) {
+    let SaidJob { post, req: _, most: _, file: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// A session of Claude Code's messages were read: the component that asked is told the newest.
+fn messages_read(mut d: gasho.daemon.Daemon, req: u64, most: u64, move said: Result<Vec<gasho.daemon.sessions.Said>, str>) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let newest = match move said {
+        .Ok(s) => Result<Vec<gasho.daemon.sessions.Said>, str>.Ok(gasho.plugins.msg_newest(s.clone(), most))
+        .Err(e) => Result<Vec<gasho.daemon.sessions.Said>, str>.Err(e.clone())
+    }
+    d.plugins.wasm.messages(req, move newest)
+}
+
+/// A plugin's sessions.messages of a session of Claude Code: its transcript is read on a thread.
+priv fn read_messages(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, session: str, max: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Threads, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let most = gasho.plugins.msg_limit(max)
+    match gasho.daemon.sessions.said_file(mut d, session) {
+        .Ok(found) => match move found {
+            .Some(file) => {
+                let job = SaidJob { post: gasho.rt.post(l), req: req, most: most, file: file }
+                if !gasho.rt.spawn(mut l, move job, said_thread, said_lost) { messages_read(mut d, req, most, .Err("thread".clone())) }
+            }
+            .None => messages_read(mut d, req, most, .Ok(Vec.new()))
+        }
+        .Err(e) => messages_read(mut d, req, most, .Err(e.clone()))
+    }
+}
+
+/// Answers a plugin's sessions.messages of a session of Codex or an ACP agent, whose pages are in memory.
 priv fn tell_messages(mut d: gasho.daemon.Daemon, req: u64, session: str, max: u32) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let most = gasho.plugins.msg_limit(max)
     let said = match gasho.daemon.sessions.said_in(mut d, session, most) {
@@ -912,6 +980,12 @@ priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             }
         }
         .Github { req, write, ask } => ask_gh(mut d, mut l, req.to_i64(), write, ask)
+        .Files { req, home, func, path } => {
+            let job = FilesJob { post: gasho.rt.post(l), req: req, home: home.clone(), func: func.clone(), path: path.clone() }
+            if !gasho.rt.spawn(mut l, move job, files_thread, files_lost) {
+                d.plugins.wasm.files_read(req, .Err("thread".clone()))
+            }
+        }
         .Attachment { req, url } => {
             let now = std.sys.Clock.now()
             match gasho.plugins.att_begin(mut d.plugins.attach, url, now) {
@@ -942,8 +1016,10 @@ priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         .Messages { req, session, max } => {
             if gasho.daemon.sessions.codex_has(d, session) {
                 gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.PluginMessages { req: req, session: session, max: max })
-            } else {
+            } else if gasho.daemon.sessions.acp_has(d, session) {
                 tell_messages(mut d, req, session, max)
+            } else {
+                read_messages(mut d, mut l, req, session, max)
             }
         }
     }

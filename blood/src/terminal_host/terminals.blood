@@ -363,11 +363,7 @@ pub fn Terminals.start_terminal(t: Terminals, o: TerminalStart) -> i64 needs { g
 }
 
 priv fn io_message(e: std.sys.IoError) -> str {
-    match e.kind {
-        .NotFound => "No such file or directory (os error 2)".clone()
-        .Denied => "Permission denied (os error 13)".clone()
-        _ => "the folder of the terminals cannot be made".clone()
-    }
+    gasho.fsx.rust_error(e.kind)
 }
 
 priv fn open_for(path: str, append: bool) -> i32 needs { gasho.c.C } fails { Failed } {

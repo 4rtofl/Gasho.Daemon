@@ -165,3 +165,30 @@ test "http and websocket clients against a local server" {
         }
     }
 }
+
+// A signal stops a wait of the system before its time; the connection goes on waiting until the time it was given.
+test "a wait a signal stopped goes on until its time" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C } {
+        let signals = std.sys.Signals.open([std.sys.Signal.Usr1])?
+        defer std.sys.Signals.close(move signals) catch { _ => {} }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        try {
+            let c = gasho.net.connect("127.0.0.1", port, false, gasho.net.after_ms(5000))?
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            std.sys.arg(mut cmd, "(sleep 0.3; kill -USR1 $$PPID) >/dev/null 2>&1 &")
+            let _ = std.sys.Process.run_status(cmd)?
+            let began = std.sys.Clock.now()
+            let got = c.recv(mut std.bytes.Bytes.new(), gasho.net.after_ms(1500))?
+            assert got == gasho.net.Got.Timeout
+            let waited = (std.sys.Clock.now() - began) / 1000000u64
+            assert waited >= 1500u64
+            c.close()
+        } catch {
+            gasho.net.Bad { .. } => { assert false }
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}

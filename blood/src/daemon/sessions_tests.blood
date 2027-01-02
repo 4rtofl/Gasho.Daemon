@@ -171,7 +171,7 @@ priv fn user_line(uuid: str) -> str {
 }
 
 priv fn track(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
-    d.sessions.tracked.push(new_session(id, cwd))
+    gasho.daemon.sessions.add_tracked(mut d, new_session(id, cwd))
 }
 
 priv fn manage(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
@@ -1233,7 +1233,10 @@ test "gasho daemon sends what changed on a connection whose gasho server said it
         let from = mark(d)
         emit_sessions(mut d)
         assert lists(d, from) == "sessions.changed [\"a\",\"b\"] \"a\""
-        if tracked_index(d, "b") is .Some(i) { let _ = try d.sessions.tracked.remove(i) }
+        if tracked_index(d, "b") is .Some(i) {
+            let _ = try d.sessions.tracked.remove(i)
+            gasho.daemon.sessions.reindex_tracked(mut d)
+        }
         let from = mark(d)
         emit_sessions(mut d)
         assert lists(d, from) == "sessions.changed [\"a\"] "
@@ -1425,5 +1428,37 @@ test "a reply with a ticket its session passed is sent with the whole text also 
         let got = cards_sent(page, "e1")
         assert got.len() == 1 && got[0] == whole
         assert cards_sent(page, "o1").is_empty()
+    }
+}
+
+// launch.rs read_left_behind reads with tokio::fs while the daemon goes on: what the earlier conversation says is read
+// with the list of the sessions, by its thread.
+test "what the earlier conversation of a session says is read away from the main loop" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let projects = "$dir/claude/projects/p"
+        make_dirs(projects)
+        let old = "$projects/old.jsonl"
+        write_text(old, "${printed("e1", "Set effort level to high")}\n")?
+        let pid = gasho.c.C.getpid().to_i64()
+        let claude = "$dir/claude-bin"
+        program(claude, "#!/bin/sh\necho '[{\"pid\":$pid,\"sessionId\":\"new\",\"cwd\":\"$dir\",\"kind\":\"interactive\",\"startedAt\":0}]'\n")?
+        let l = open_loop()?
+        defer close_loop(move l)
+        let d = daemon(dir, claude)
+        d.sessions.launch.manual = true
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "old".clone(), cwd: dir.clone(), name: "t".clone(), pid: pid })
+        start_refresh(mut d, mut l)
+        // The list is read by its thread; the main loop has not taken it yet.
+        std.sys.Clock.sleep(std.time.millis(1500i64))
+        std.sys.Fs.remove(old)?
+        for _ in 0..200u64 {
+            if d.sessions.managed.find("new").is_some() { break }
+            pump(mut d, mut l, 20u64)
+        }
+        let k = match d.sessions.managed.find("new") { .Some(k) => k, .None => { assert false; return } }
+        assert d.sessions.managed.list[k].effort() == .Some("high".clone())
     }
 }

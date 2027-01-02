@@ -713,3 +713,13 @@ test "the dialog's text tells which of the calls without a result it is about, o
         assert shown_id([hosts_read], agent_reading).is_none()
     }
 }
+
+// permissions.rs shows_text: `Regex::new(..).is_ok_and(..)`, so lines too long to compile match nothing.
+test "lines too long to make a pattern of show nothing, and nothing stops" {
+    let long = std.bytes.Bytes.new()
+    for _ in 0u64..400000u64 { long.push_str("abcdefghij ") }
+    let line = std.text.from_utf8_lossy(long.view_of())
+    provide { gasho.c.C } {
+        assert !shows_text([line], "abcdefghij", false)
+    }
+}
