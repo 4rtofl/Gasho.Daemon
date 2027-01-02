@@ -1,0 +1,38 @@
+2027-01-02T15:59:56.0155080Z ────────────
+2027-01-02T15:59:56.0155622Z  Nextest run ID f42fd775-d6c9-4270-9f32-501dde83511a with nextest profile: default
+2027-01-02T15:59:56.0156104Z     Starting 1181 tests across 44 binaries (1 test skipped)
+2027-01-02T15:59:56.0335012Z         PASS [   0.017s] (   1/1181) g2rusl types::rules::tests::what_asks_for_work
+2027-01-02T15:59:56.0380735Z         PASS [   0.019s] (   2/1181) g2rusl tree::tests::colors_are_read_and_written
+2027-01-02T15:59:56.0381467Z         PASS [   0.019s] (   3/1181) g2rusl types::rules::tests::paths
+2027-01-02T16:01:23.4946626Z         PASS [  85.451s] ( 101/1181) gasho-daemon::windows a_registered_machine_connects_at_each_start_and_its_registration_is_this_users_alone
+2027-01-02T16:01:23.5005763Z         PASS [  85.329s] ( 102/1181) gasho-daemon::windows a_screen_connected_directly_is_told_the_newer_version_and_its_update_reaches_gasho_daemon
+2027-01-02T16:01:23.5367377Z         FAIL [  84.963s] ( 103/1181) gasho-daemon::windows a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-02T16:01:23.5566932Z   stdout ───
+2027-01-02T16:01:23.5598745Z 
+2027-01-02T16:01:23.5622584Z     running 1 test
+2027-01-02T16:01:23.5710955Z     2027-01-02T16:00:02.233Z [gasho-daemon] gasho-daemon 1.27.2 started (pid 1052, windows-x64, built from a clone)
+2027-01-02T16:01:23.8115574Z 
+2027-01-02T16:01:23.8228041Z     test a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese has been running for over 60 seconds
+2027-01-02T16:01:23.8320659Z     test a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese ... FAILED
+2027-01-02T16:01:23.8401505Z 
+2027-01-02T16:01:23.8586883Z     failures:
+2027-01-02T16:01:23.8684395Z 
+2027-01-02T16:01:23.8889953Z     failures:
+2027-01-02T16:01:23.8984678Z         a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-02T16:01:23.9159282Z 
+2027-01-02T16:01:23.9482413Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 84.90s
+2027-01-02T16:01:23.9625294Z 
+2027-01-02T16:01:23.9655321Z   stderr ───
+2027-01-02T16:01:23.9762819Z 
+2027-01-02T16:01:23.9852406Z     thread 'a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese' (6864) panicked at daemon\tests\windows.rs:215:9:
+2027-01-02T16:01:24.0013649Z     assertion `left == right` failed: {"type":"session.launch","agent":"codex","cwd":"C:\\Users\\runneradmin\\AppData\\Local\\Temp\\gasho 窓 7068 codex\\作業 フォルダー","name":"窓 codex","trust":true}: {"error":"Codex のセッションを起動できませんでした：Command failed: C:\\Users\\runneradmin\\AppData\\Local\\Temp\\gasho 窓 7068 codex\\.config\\gasho\\mock-agents\\bin\\codex.exe app-server daemon start\nthe mock app-server did not open C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\gasho-mock-codex-dc1abb6c289e345f\\app-server-control.sock\n","ok":false}
+2027-01-02T16:01:24.0037295Z       left: Bool(false)
+2027-01-02T16:01:24.0059098Z      right: true
+2027-01-02T16:03:37.7125631Z         PASS [ 106.928s] (1180/1181) gasho-daemon::bin/gasho-daemon daemon::tools::windows_tests::why_an_installer_failed_is_told
+2027-01-02T16:03:45.3299511Z         PASS [ 114.568s] (1181/1181) gasho-daemon::bin/gasho-daemon daemon::tools::windows_tests::the_agents_are_installed_and_found_without_a_restart
+2027-01-02T16:03:45.3300460Z ────────────
+2027-01-02T16:03:45.3300740Z      Summary [ 229.332s] 1181 tests run: 1180 passed (9 slow), 1 failed, 1 skipped
+2027-01-02T16:03:45.3301267Z         FAIL [  84.963s] ( 103/1181) gasho-daemon::windows a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-02T16:03:45.4965963Z error: test run failed
+2027-01-02T16:03:45.5182287Z ##[error]Process completed with exit code 100.
+2027-01-02T16:03:45.8378992Z Post job cleanup.

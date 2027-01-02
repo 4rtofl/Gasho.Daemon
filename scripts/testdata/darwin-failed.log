@@ -1,0 +1,20 @@
+2027-01-02T15:01:33.0739820Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2027-01-02T15:01:33.0767960Z running 0 tests
+2027-01-02T15:01:33.0769300Z      Running unittests src/main.rs (target/debug/build/gasho-daemon/56b9d841c23b95c9/out/gasho_daemon-56b9d841c23b95c9)
+2027-01-02T15:01:33.0771100Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+2027-01-02T15:01:33.0948690Z running 52 tests
+2027-01-02T15:04:07.1743340Z test browser::tests::late_acknowledgements_thin_the_pictures_and_the_last_one_arrives ... FAILED
+2027-01-02T15:04:07.1872520Z 
+2027-01-02T15:04:07.1979680Z error: test failed, to rerun pass `-p gasho-daemon --bin gasho-daemon`
+2027-01-02T15:04:07.1980940Z failures:
+2027-01-02T15:04:07.2077710Z 
+2027-01-02T15:04:07.2176400Z 
+2027-01-02T15:04:07.2178290Z failures:
+2027-01-02T15:04:07.2178790Z     browser::tests::late_acknowledgements_thin_the_pictures_and_the_last_one_arrives
+2027-01-02T15:04:07.2179830Z 
+2027-01-02T15:04:07.2180830Z test result: FAILED. 51 passed; 1 failed; 0 ignored; 0 measured; 2342 filtered out; finished in 154.00s
+2027-01-02T15:04:07.2181840Z 
+2027-01-02T15:04:07.2315300Z ##[error]Process completed with exit code 101.
+2027-01-02T15:04:07.3156290Z Post job cleanup.
+2027-01-02T15:04:07.8795970Z [command]/opt/homebrew/bin/git version
+2027-01-02T15:04:07.8939360Z git version 2.56.1

@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# Keeps what failed in CI and passed when it was run again, so that the failure is not lost behind the green check
+# (4rtofl/Gasho.Epic#2316): which jobs, which tests and where (scripts/reruns.ts), in the summary of this workflow's run
+# and in its artifact `reruns`, for 90 days. It runs nothing again itself, writes to no issue and no pull request, and is
+# no required check. How to look at it: CONTRIBUTING.md.
+#
+# It runs when an attempt of CI ends, from main (GitHub takes a workflow_run's workflow, and what it checks out, from the
+# default branch), with a token that only reads: nothing of the pull request runs here, and what it names is text.
+name: Reruns
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # For a run of before, or one this missed: every attempt of it.
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The ID of a run of CI
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  reruns:
+    name: reruns
+    # The first attempt has none before it.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.run_attempt > 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: reruns
+        run: node scripts/reruns.ts reruns.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      - if: steps.reruns.outputs.kept == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: reruns
+          path: reruns.json
+          if-no-files-found: error
+          retention-days: 90

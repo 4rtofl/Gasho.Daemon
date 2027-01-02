@@ -130,10 +130,12 @@ jobs:
         include:
           - command: clippy
             run: cargo clippy --workspace --all-targets --locked -- -D warnings
+          # By how many run at once: see the job darwin.
           - command: test
             run: |
-              cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-              cargo test --workspace --locked browser::tests:: -- --test-threads=4
+              node scripts/run-tests.ts "the tests that mostly wait" cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip wasm_plugins:: --skip wasm_parts::
+              node scripts/run-tests.ts "the tests of WebAssembly plugins" cargo test --workspace --locked -- --test-threads=4 wasm_plugins:: wasm_parts::
+              node scripts/run-tests.ts "the tests with a browser" cargo test --workspace --locked browser::tests:: -- --test-threads=2
     steps:
       - if: needs.changes.outputs.light != 'true' || matrix.command == 'test'
         uses: actions/checkout@v4
@@ -150,14 +152,14 @@ jobs:
       - if: needs.changes.outputs.light != 'true' && matrix.command == 'test'
         name: the tests' components
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
+      - if: matrix.command == 'test'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - if: needs.changes.outputs.light != 'true'
         run: ${{ matrix.run }}
       # Light: the tests of the scripts and of the workflows, which the jobs darwin and install run otherwise. Here, as
       # this check is required, and runs in a draft too.
-      - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
         run: node --test scripts/*.test.ts
 
@@ -227,20 +229,27 @@ jobs:
       - if: needs.changes.outputs.light != 'true'
         name: the tests' components
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
+      # Node.js for the scripts: run-tests.ts here, and in a pull request native.ts, next-release.ts, sign.ts, pack.ts and
+      # the checks.
+      - if: needs.changes.outputs.light != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
-      # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
+      # cores. Those that compute go after them, a few at once, as they slow each other and all that runs beside them,
+      # which then fail for the time they took (4rtofl/Gasho.Epic#2316): those of WebAssembly plugins, which compile them
+      # (147 tests took 2008 s in all with 16 at once on Linux, and 541 s with 4; the others took the same), and those with
+      # a real Chromium (53 took 542 s in all with 4 at once on macOS's 3 cores, and 313 s with 2, in as long a step). What
+      # one line skips, another runs (scripts/run-tests.test.ts). scripts/run-tests.ts writes how many there were, how they
+      # ended and their time into the summary.
       # Tests that hang fail here: a job that its own timeout ends is cancelled, and has not failed.
       - if: needs.changes.outputs.light != 'true'
         name: test
         timeout-minutes: 40
         run: |
-          cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
-          cargo test --workspace --locked browser::tests:: -- --test-threads=4
-      # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
-      - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
+          node scripts/run-tests.ts "the tests that mostly wait" cargo test --workspace --locked -- --test-threads=16 --skip browser::tests:: --skip wasm_plugins:: --skip wasm_parts::
+          node scripts/run-tests.ts "the tests of WebAssembly plugins" cargo test --workspace --locked -- --test-threads=4 wasm_plugins:: wasm_parts::
+          node scripts/run-tests.ts "the tests with a browser" cargo test --workspace --locked browser::tests:: -- --test-threads=2
       # The tests of install.sh and of how a release fills it in (scripts/*.test.ts), with macOS's sh.
       - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
         name: scripts
@@ -443,9 +452,13 @@ jobs:
           tar -xzf "$file" -C ~/.cargo/bin
           rm "$file"
       - if: ${{ !cancelled() }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: ${{ !cancelled() }}
         name: test
         timeout-minutes: 25
-        run: cargo nextest run --workspace --locked --no-fail-fast
+        run: node scripts/run-tests.ts "the tests" cargo nextest run --workspace --locked --no-fail-fast
 
   # The release's files for Windows, built as darwin-arm64's are in the job darwin (the profile ci), with the next version
   # the update updates to; then what a working server does with them (scripts/check-windows.ps1): install.ps1, what starts

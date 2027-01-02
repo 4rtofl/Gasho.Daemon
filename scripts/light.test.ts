@@ -303,7 +303,7 @@ test("4. the judgement fails, is cancelled or says nothing: everything runs, and
 });
 
 test("5. on main and started by hand, everything runs, whatever the judgement would be", () => {
-  const before = { clippy: 3, test: 4, darwin: 5 };
+  const before = { clippy: 3, test: 5, darwin: 6 };
   for (const event of ["push", "workflow_dispatch"]) {
     const ran = simulate({ event });
     assert.ok(!("changes" in ran), "nothing is judged");
@@ -311,7 +311,7 @@ test("5. on main and started by hand, everything runs, whatever the judgement wo
     assert.equal(ran.darwin.runner, "macos-15");
     for (const name of [...HEAVY, ...ALWAYS]) assert.ok(name in ran, name);
     // As before the judgement: of macOS, the lints and the tests alone.
-    assert.deepEqual(ran.darwin.steps.slice(2), ["clippy", "the tests' components", "test"]);
+    assert.deepEqual(ran.darwin.steps.slice(2), ["clippy", "the tests' components", "actions/setup-node@v4", "test"]);
     for (const [name, count] of Object.entries(before)) assert.equal(ran[name].steps.length, count, name);
   }
   // The judgement is of a pull request's merge commit, with its parent, by main's script.
