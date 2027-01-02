@@ -1296,3 +1296,22 @@ fn a_screen_connected_directly_is_told_the_newer_version_and_its_update_reaches_
     let refused = screen.ask(json!({ "type": "daemon.update", "version": "latest" }));
     assert_eq!(refused["result"]["error"], "版の指定が正しくありません。", "{refused}");
 }
+
+/// For a run of the CI alone, taken out before the merge (4rtofl/Gasho.Daemon#671): the same tests many times.
+mod again {
+    macro_rules! again {
+        ($($n:ident)*) => {$(
+            mod $n {
+                #[test]
+                fn direct() {
+                    super::super::the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server();
+                }
+                #[test]
+                fn restart() {
+                    super::super::sessions_go_on_while_gasho_daemon_is_started_again();
+                }
+            }
+        )*};
+    }
+    again!(a01 a02 a03 a04 a05 a06 a07 a08 a09 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30);
+}
