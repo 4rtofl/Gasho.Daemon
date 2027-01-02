@@ -17,6 +17,10 @@ serde_json = "1"
 # Compresses a segment that nothing writes any more, and reads it again.
 flate2 = "1"
 
+# How a file is opened that may be a link or a named pipe by then, on the phones too, which gasho-os is not built for.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Where a person has a terminal (`logs_command`): the local time; and on Windows, folders that only they may open.
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 gasho-os = { path = "../os" }

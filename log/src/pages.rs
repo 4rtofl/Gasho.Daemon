@@ -93,3 +93,52 @@ fn hide(mut page: Page, redactor: &Redactor) -> Page {
     }
     page
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::step::{Dir, at, tempdir};
+    use crate::{Level, Log, Options, Sweep};
+
+    fn written() -> (Dir, Pages) {
+        let tmp = tempdir();
+        let log = Log::open(Options {
+            sweep: Sweep::Off,
+            ..Options::new(tmp.path())
+        });
+        log.write(Level::Info, "x", "one");
+        let pages = Pages::new(tmp.path(), Redactor::new());
+        (tmp, pages)
+    }
+
+    /// How many lines a page has.
+    fn read(pages: &Pages) -> io::Result<usize> {
+        let (says, said) = channel();
+        assert!(pages.ask(Query::default(), move |p| says.send(p).unwrap()));
+        let page = said.recv_timeout(Duration::from_secs(60)).unwrap();
+        page.map(|p| p.lines.len())
+    }
+
+    // Each more often than may wait: what is done counts no more, however it ended.
+    #[test]
+    fn a_page_that_cannot_be_read_for_a_panic_is_answered_and_the_next_is_read() {
+        let (_tmp, pages) = written();
+        for _ in 0..WAITING + 2 {
+            // In the thread that reads, the next time that it does.
+            assert!(pages.ask(Query::default(), |_| at("listing", || panic!(
+                "a mistake in the program"
+            ))));
+            assert!(read(&pages).is_err());
+            assert_eq!(read(&pages).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn a_panic_of_who_is_answered_does_not_keep_the_next_page_from_being_read() {
+        let (_tmp, pages) = written();
+        for _ in 0..WAITING + 2 {
+            assert!(pages.ask(Query::default(), |_| panic!("a mistake in the program")));
+            assert_eq!(read(&pages).unwrap(), 1);
+        }
+    }
+}

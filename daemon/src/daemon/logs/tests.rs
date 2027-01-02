@@ -382,4 +382,9 @@ async fn a_secret_that_was_told_after_a_line_was_written_is_not_sent() {
     t.write(Level::Info, "asked by contoso-7 again");
     t.log.redactor().add_secret("contoso-7");
     assert_eq!(texts(&t.ask(json!({})).await), ["asked by … again"]);
+    // Nor is it told by what is found: who may ask could else find it out a letter at a time.
+    for part in ["contoso-7", "by c", "7 again"] {
+        assert!(texts(&t.ask(json!({ "text": part })).await).is_empty(), "{part}");
+    }
+    assert_eq!(texts(&t.ask(json!({ "text": "by … again" })).await).len(), 1);
 }

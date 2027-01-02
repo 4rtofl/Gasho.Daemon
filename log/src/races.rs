@@ -421,3 +421,82 @@ fn a_sweep_asked_for_while_one_runs_is_run_after_it() {
         ["20270101-000.jsonl.gz", "20270101-001.jsonl.gz", "20270102-000.jsonl"]
     );
 }
+
+/// Has `does` work on a log's folder with the segment `name`, which at `place`, after it was seen to be a file, becomes a
+/// link to what is elsewhere, and then a named pipe, which who opens or reads it may wait for for ever.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn with_another_in_its_place(place: &'static str, name: &'static str, does: fn(&Path)) {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let bytes = |text: &str| {
+        let line = Line {
+            at: iso(NOW),
+            level: Level::Info,
+            from: "x".into(),
+            text: text.into(),
+        };
+        let line = line.to_json() + "\n";
+        if !name.ends_with(".gz") {
+            return line.into_bytes();
+        }
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(line.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    };
+    for pipe in [false, true] {
+        let (tmp, other) = (tempdir(), tempfile::tempdir().unwrap());
+        let [elsewhere, new] = ["elsewhere", "new"].map(|n| other.path().join(n));
+        std::fs::write(&elsewhere, bytes("elsewhere")).unwrap();
+        if pipe {
+            let c = std::ffi::CString::new(new.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a text that ends with a NUL.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        } else {
+            symlink(&elsewhere, &new).unwrap();
+        }
+        let dir = tmp.path().to_path_buf();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes("one")).unwrap();
+        let (says, said) = std::sync::mpsc::channel();
+        // Not in this thread, for it may not come back.
+        std::thread::spawn(move || {
+            at(place, move || std::fs::rename(new, path).unwrap());
+            does(&dir);
+            let _ = says.send(forget());
+        });
+        let left = said.recv_timeout(Duration::from_secs(60));
+        assert_eq!(left, Ok(0), "{name}, a pipe: {pipe}");
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), bytes("elsewhere"), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_neither_follows_a_link_nor_waits_for_a_pipe_that_took_the_place_of_a_segment() {
+    for name in ["20270102-000.jsonl", "20270102-000.jsonl.gz"] {
+        with_another_in_its_place("looked", name, |dir| {
+            let page = Reader::new(dir).page(&Query::default()).unwrap();
+            assert_eq!((page.lines.len(), page.skipped), (0, 1));
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sweep_does_not_compress_what_a_link_or_a_pipe_in_the_place_of_a_segment_leads_to() {
+    with_another_in_its_place("looked", "20270102-000.jsonl", |dir| {
+        assert!(swept(dir).is_err());
+        assert_eq!(names(dir), ["20270102-000.jsonl"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_log_does_not_go_on_with_a_link_or_a_pipe_in_the_place_of_a_segment() {
+    with_another_in_its_place("listed", "20270102-000.jsonl", |dir| {
+        let log = open(dir, &At::now());
+        log.write(Level::Info, "x", "after");
+        assert_eq!(log.dropped(), 0);
+        assert_eq!(held(dir), ["after"]);
+    });
+}

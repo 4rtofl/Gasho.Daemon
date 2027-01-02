@@ -688,6 +688,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "gasho-os",
+ "libc",
  "serde_json",
  "tempfile",
 ]
