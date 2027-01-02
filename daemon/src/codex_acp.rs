@@ -19,6 +19,9 @@ use crate::util::clip;
 const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 200;
 
+/// The most text kept of one tool call until it ends, for the card of a permission asked about it.
+pub(crate) const MAX_KEPT: usize = 32_000;
+
 /// Codex's reasoning efforts, lowest first.
 const LEVELS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
@@ -138,6 +141,11 @@ pub(crate) fn is_web_search(update: &Value) -> bool {
     let raw = update.get("rawInput").filter(|r| r.is_object());
     raw.and_then(|r| str_at(r, "type")) == Some("webSearch")
         || (str_at(update, "kind") == Some("search") && raw.is_some_and(|r| r.get("action").is_some()))
+}
+
+/// What is kept of a tool call until it ends: what was kept of it before, with this update laid over.
+pub(crate) fn keep_call(_kept: Option<Value>, _update: &Value) -> Value {
+    todo!()
 }
 
 /// A tool call as the conversation shows it.
