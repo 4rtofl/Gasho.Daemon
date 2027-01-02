@@ -530,9 +530,9 @@ priv fn fork_source(c: Ctx, session_id: str, source: gasho.managed.ManagedSessio
 /// Opens a conversation that no Claude Code has open again, in its folder, as a session started from Gasho.
 pub fn resume_flow(c: Ctx, session_id: str, move account: Option<str>, open: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let file = gasho.sessions.transcript.find_transcript(c.claude_dir, session_id)
-    if file.is_none() && !open {
-        // unported: resume_antigravity (blood-agents): a conversation Claude Code has no transcript for is looked for
-        // among Codex's threads.
+    if file.is_none() && !open && yes(Ask.CodexUsable) {
+        // The agents over ACP and Codex over codex-acp take such a resume before it gets here (antigravity.blood
+        // intercept): it can only be a thread of Codex's app-server.
         return codex_call(.Resume { thread_id: session_id.clone(), account: move account })
     }
     if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }

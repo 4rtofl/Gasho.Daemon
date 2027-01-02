@@ -297,6 +297,8 @@ pub enum Ask {
     CodexHas(str)
     /// Whether the session is one of the agents' over ACP.
     AcpHas(str)
+    /// Whether Codex is installed and usable here.
+    CodexUsable
     /// A ticket that an answer over ACP is taken by (CodexDone).
     NewCall
     Acp(gasho.daemon.antigravity.Request)

@@ -172,3 +172,14 @@ pub fn FkHost.close(move h: FkHost) -> std.sys.Thread<()> {
     hosting.release()
     move thread
 }
+
+/// What the agent of the session `id` is writing, not an entry yet (for the daemon's tests).
+pub fn fk_written_of(s: Sessions, id: str) -> str {
+    let out = ""
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            if i.sessions[k].chunk is .Some(c) { out = c.1.clone() }
+        }
+    }
+    out
+}

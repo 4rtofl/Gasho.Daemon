@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Subtasks given another folder than that of the session that gives them (daemon/antigravity/tests/elsewhere.rs;
+// 4rtofl/Gasho.Daemon#551).
+namespace gasho.daemon.antigravity
+
+/// A session of Claude Code in the repository `work`, in the permission mode `mode`, and another repository beside it,
+/// "other". The subtasks are Qwen Code's. Gives the server's key and that other folder.
+priv fn ag_two(mut f: AgFix, mode: str) -> (str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    ag_repository(f)
+    let other = "${f.dir.path()}/other"
+    ag_repository_in(other.clone())
+    ag_qwen_found(mut f)
+    let key = ag_claude(mut f)
+    gasho.daemon.sessions.note_permission_mode(mut f.d, ag_value("{\"session_id\":\"claude-1\",\"permission_mode\":\"$mode\"}"))
+    (key, other)
+}
+
+priv fn ag_away(isolation: str, more: str) -> str {
+    "{\"prompt\":\"進める\",\"isolation\":\"$isolation\",\"name\":\"fix\",\"agent\":\"qwen\",\"model\":\"$AG_CARBON\"$more}"
+}
+
+priv fn ag_in(folder: str) -> str { ",\"folder\":${ag_quoted(folder)}" }
+
+// Rust: daemon::antigravity::tests::elsewhere::a_subtask_that_changes_files_in_another_repository_has_its_worktree_and_branch_there
+test "a subtask that changes files in another repository has its worktree and branch there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        // Through ".." and a link: it is the folder they lead to.
+        let _ = ag_git(f.folder.clone(), "ln -s '$other' ../link")
+        let told = ag_task(ag_delegate(mut f, key, "[${ag_away("worktree", ag_in("${f.dir.path()}/cloned/../link"))}]"), 0u64)
+        assert ag_str(told, "status") == "started"
+        let folder = ag_str(told, "folder")
+        let branch = ag_str(told, "branch")
+        assert folder == "${other}-worktrees/$branch"
+        assert ag_cwd(f, ag_str(told, "session")) == folder
+        assert ag_worktrees(other.clone()) == 2u64
+        assert ag_worktrees(f.folder.clone()) == 1u64
+        assert ag_first(mut f, ag_str(told, "session")).contains("ブランチ $branch")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::a_subtask_in_another_repository_is_told_with_the_uncommitted_changes_of_that_one
+test "a subtask in another repository is told with the uncommitted changes of that one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        gasho.daemon.sessions.lt_write("${f.folder}/here.txt", "")
+        let there = "[${ag_away("worktree", ag_in(other))}]"
+        let told = ag_task(ag_delegate(mut f, key, there), 0u64)
+        assert ag_str(told, "status") == "started" && ag_at(told, "warning") == "null" && ag_at(told, "notIncluded") == "null"
+        gasho.daemon.sessions.lt_write("$other/there.txt", "")
+        let told = ag_task(ag_delegate(mut f, key, there), 0u64)
+        assert ag_str(told, "warning").contains("入っていません")
+        assert ag_at(told, "notIncluded") == "[\"?? there.txt\"]"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::what_a_subtask_changed_over_the_uncommitted_changes_of_another_repository_is_taken_there
+test "what a subtask changed over the uncommitted changes of another repository is taken there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        let _ = ag_git(f.folder.clone(), "printf 'a\\n' > a.txt; git add a.txt; git commit -q -m a; printf 'own\\n' > a.txt")
+        let _ = ag_git(other.clone(), "printf 'a\\n' > a.txt; git add a.txt; git commit -q -m a; printf 'other\\n' > a.txt")
+        let told = ag_task(ag_delegate(mut f, key, "[${ag_away("worktree", "${ag_in(other)},\"includeUncommitted\":true")}]"), 0u64)
+        let made = ag_str(told, "folder")
+        assert ag_read(made, "a.txt") == "other\n"
+        gasho.daemon.sessions.lt_write("$made/a.txt", "other\nfixed\n")
+        gasho.daemon.sessions.lt_write("$made/new.txt", "")
+        ag_take(told, other.clone(), "${f.dir.path()}/patch")
+        assert ag_read(f.folder, "a.txt") == "own\n" && ag_read(other, "a.txt") == "other\nfixed\n"
+        assert !gasho.fsx.exists("${f.folder}/new.txt") && gasho.fsx.exists("$other/new.txt")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::a_subtask_that_changes_nothing_works_in_the_other_folder_itself
+test "a subtask that changes nothing works in the other folder itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        let told = ag_task(ag_delegate(mut f, key, "[${ag_away("read", ag_in(other))}]"), 0u64)
+        assert ag_str(told, "status") == "started" && ag_str(told, "folder") == other && ag_at(told, "branch") == "null"
+        assert ag_cwd(f, ag_str(told, "session")) == other
+        assert ag_worktrees(other.clone()) == 1u64 && ag_worktrees(f.folder.clone()) == 1u64
+        let said = ag_first(mut f, ag_str(told, "session"))
+        assert said.contains("ファイルは変えないでください") && !said.contains("任せた側と同じフォルダー")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::without_a_folder_or_with_the_givers_own_a_subtask_works_where_it_always_did
+test "without a folder, or with the giver's own, a subtask works where it always did" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        // Also for one that may give no other folder.
+        let (key, other) = ag_two(mut f, "acceptEdits")
+        let _ = ag_git(f.folder.clone(), "ln -s '${f.folder}' ../link")
+        for more in ["".clone(), ag_in("${f.dir.path()}/link")] {
+            let told = ag_delegate(mut f, key, "[${ag_away("read", more)},${ag_away("worktree", more)}]")
+            let a = ag_str(told, "tasks.0.session")
+            assert ag_cwd(f, a) == f.folder
+            assert ag_at(told, "tasks.0.folder") == "null"
+            assert ag_first(mut f, a).contains("任せた側と同じフォルダー")
+            let folder = ag_str(told, "tasks.1.folder")
+            assert folder.contains("/cloned-worktrees/fix-")
+            assert ag_cwd(f, ag_str(told, "tasks.1.session")) == folder
+        }
+        assert ag_worktrees(f.folder.clone()) == 3u64 && ag_worktrees(other) == 1u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::a_subtask_whose_folder_cannot_be_used_does_not_start_and_the_others_do
+test "a subtask whose folder cannot be used does not start, and the others do" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        let plain = "${f.dir.path()}/plain"
+        gasho.daemon.sessions.lt_mkdirs(plain)
+        gasho.daemon.sessions.lt_write("${f.dir.path()}/file", "")
+        let tasks: Vec<str> = [ag_away("read", ag_in("${f.dir.path()}/gone")), ag_away("worktree", ag_in(plain)), ag_away("read", ag_in("${f.dir.path()}/file")), ag_away("read", ag_in("../other")), ag_away("read", ag_in(plain)), ag_away("worktree", ag_in(other))]
+        let told = ag_delegate(mut f, key, "[${std.text.join(tasks, ",")}]")
+        let whys: Vec<str> = ["フォルダーがありません".clone(), "git のリポジトリではない".clone(), "フォルダーがありません".clone(), "絶対パス".clone()]
+        for i in 0..4u64 {
+            let t = ag_task(told, i)
+            assert ag_str(t, "status") == "failed" && ag_str(t, "error").contains(whys[i])
+        }
+        assert ag_str(told, "tasks.4.status") == "started" && ag_str(told, "tasks.5.status") == "started"
+        assert f.a.qwen.sessions().len() == 2u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::a_session_that_asks_before_it_leaves_its_folder_gives_no_other_one
+test "a session that asks before it leaves its folder gives no other one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        for mode in ["acceptEdits", "default", "plan"] {
+            let f = ag_build(.Some(.Available), true)?
+            let (key, other) = ag_two(mut f, mode)
+            // Inside of its own it is another one too, with settings of its own.
+            let tasks: Vec<str> = [ag_away("worktree", ag_in(other)), ag_away("read", ag_in(other)), ag_away("read", ag_in("${f.folder}/.git")), ag_away("read", "")]
+            let told = ag_delegate(mut f, key, "[${std.text.join(tasks, ",")}]")
+            for i in 0..3u64 {
+                let why = ag_str(ag_task(told, i), "error")
+                assert why.contains("フォルダーの外") && why.contains("利用者")
+            }
+            assert ag_str(told, "tasks.3.status") == "started"
+            assert ag_worktrees(other) == 1u64
+            ag_close(move f)
+        }
+        // Antigravity asks before it writes outside of its folder in its auto mode too.
+        let f = ag_build(.Some(.Available), true)?
+        ag_qwen_found(mut f)
+        let (_, key) = ag_giving(mut f)
+        let told = ag_delegate(mut f, key, "[${ag_away("read", ag_in(f.dir.path()))}]")
+        assert ag_str(told, "tasks.0.error").contains("フォルダーの外")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::an_agent_that_may_go_by_the_settings_of_the_other_folder_is_not_given_it
+test "an agent that may go by the settings of the other folder is not given it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        // What agy does in a folder that the person has not trusted is not known.
+        let told = ag_delegate(mut f, key, "[{\"prompt\":\"進める\",\"isolation\":\"read\",\"name\":\"fix\",\"agent\":\"antigravity\",\"model\":\"$AG_CARBON\"${ag_in(other)}}]")
+        assert ag_str(told, "tasks.0.error").contains("Antigravity")
+        // A role goes on to its next candidate.
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"設計\",\"candidates\":[{\"agent\":\"antigravity\",\"model\":\"$AG_CARBON\"},{\"agent\":\"qwen\",\"model\":\"$AG_CARBON\"}]}]}}")
+        let role = "{\"prompt\":\"進める\",\"isolation\":\"read\",\"role\":\"設計\"}"
+        let away = "{\"prompt\":\"進める\",\"isolation\":\"read\",\"role\":\"設計\"${ag_in(other)}}"
+        let told = ag_delegate(mut f, key, "[$away,$role]")
+        assert ag_str(told, "tasks.0.agent") == "qwen" && ag_str(told, "tasks.1.agent") == "antigravity"
+        gasho.daemon.sessions.lt_mkdirs("$other/.qwen")
+        gasho.daemon.sessions.lt_write("$other/.qwen/settings.json", "{}")
+        let told = ag_delegate(mut f, key, "[${ag_away("read", ag_in(other))},$away]")
+        for i in 0..2u64 { assert ag_str(ag_task(told, i), "error").contains(".qwen/settings.json") }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::elsewhere::what_a_subtask_changed_in_another_repository_is_collected_with_its_reply
+test "what a subtask changed in another repository is collected with its reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (key, other) = ag_two(mut f, "auto")
+        let task = "{\"prompt\":\"区切り：直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"agent\":\"qwen\",\"model\":\"$AG_CARBON\"${ag_in(other)}}"
+        let started = ag_task(ag_delegate(mut f, key, "[$task]"), 0u64)
+        let folder = ag_str(started, "folder")
+        let _ = ag_git(folder, "printf 'a\\n' > a.txt; git add a.txt; git commit -q -m 'a を足す'; printf 'b\\n' > b.txt")
+        f.fk.let_go()
+        let t = ag_only(mut f, key)
+        assert ag_str(t, "status") == "done" && ag_str(t, "reply").contains("書きおわり。")
+        assert ag_str(t, "changes.branch") == ag_str(started, "branch")
+        assert ag_str(t, "changes.commits.0").ends_with("a を足す")
+        assert ag_str(t, "changes.diffStat.0").contains("a.txt")
+        assert ag_at(t, "changes.uncommitted") == "[\"?? b.txt\"]"
+        ag_close(move f)
+    }
+}

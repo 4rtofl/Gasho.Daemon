@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Subtasks whose worktrees are made with the uncommitted changes of the session that gives them
+// (daemon/antigravity/tests/carried.rs; 4rtofl/Gasho.Daemon#570).
+namespace gasho.daemon.antigravity
+
+/// A repository with one file changed, one staged and then changed again, one deleted, a new one, an ignored one, and
+/// something in its stash.
+priv fn ag_changed(f: AgFix) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    ag_repository(f)
+    let _ = ag_git(f.folder.clone(), "printf 'a\\n' > a.txt; printf 'b\\n' > b.txt; : > gone.txt; printf 'ignored/\\n' > .gitignore; git add --all; git commit -q -m files; printf 'stashed\\n' > a.txt; git stash -q; printf 'staged\\n' > b.txt; git add b.txt; printf 'after\\n' > b.txt; printf 'A\\n' > a.txt; rm gone.txt; mkdir -p 新しい ignored; printf 'c\\n' > 新しい/c.txt; printf 'd\\n' > ignored/d.txt")
+}
+
+/// What giving a subtask leaves as it is: the index, the branch, the stash and the files.
+priv fn ag_state(folder: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    ag_git(folder, "export GIT_OPTIONAL_LOCKS=0; sha1sum .git/index; git symbolic-ref HEAD; git rev-parse HEAD; git stash list --format=%H; git status --porcelain --untracked-files=all; for f in a.txt b.txt gone.txt 新しい/c.txt ignored/d.txt; do echo \"== $$f\"; cat \"$$f\" 2>/dev/null || echo none; done")
+}
+
+priv fn ag_line(folder: str, body: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } { ag_git(folder, body).trim().clone() }
+
+priv fn ag_read(folder: str, name: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } { gasho.fsx.read_text("$folder/$name") ?? "none".clone() }
+
+/// Takes what the subtask `started` changed itself to the repository `into`, as RULE_TEXT says to.
+priv fn ag_take(started: gasho.json.Value, into: str, patch: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let base = ag_str(started, "base")
+    let _ = ag_git(ag_str(started, "folder"), "git add -A; git diff --cached --binary --output='$patch' $base")
+    let _ = ag_git(into, "git apply '$patch'")
+}
+
+priv fn ag_carry(more: str) -> str { "[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"role\":\"実装\"$more}]" }
+
+const AG_WITH: str = ",\"includeUncommitted\":true"
+
+/// Whether the subtask `told` started and was told of nothing left out of its worktree.
+priv fn ag_all_included(told: gasho.json.Value) -> bool {
+    ag_str(told, "status") == "started" && ag_at(told, "warning") == "null" && ag_at(told, "notIncluded") == "null"
+}
+
+// Rust: daemon::antigravity::tests::carried::a_subtask_asked_for_with_the_uncommitted_changes_has_them_and_they_stay_where_they_are
+test "a subtask asked for with the uncommitted changes has them, and they stay where they are" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_changed(f)
+        let (_, key) = ag_giving(mut f)
+        let before = ag_state(f.folder.clone())
+        let told = ag_task(ag_delegate(mut f, key, ag_carry(AG_WITH)), 0u64)
+        assert ag_all_included(told)
+        assert ag_state(f.folder.clone()) == before
+        let folder = ag_str(told, "folder")
+        assert ag_read(folder, "a.txt") == "A\n" && ag_read(folder, "b.txt") == "after\n" && ag_read(folder, "gone.txt") == "none"
+        assert ag_read(folder, "新しい/c.txt") == "c\n" && ag_read(folder, "ignored/d.txt") == "none"
+        // They are one commit on the one checked out where the work is given, from which the subtask starts.
+        assert ag_line(folder.clone(), "git rev-parse HEAD") == ag_str(told, "base")
+        assert ag_line(folder.clone(), "git rev-parse HEAD^") == ag_line(f.folder.clone(), "git rev-parse HEAD")
+        assert ag_line(folder.clone(), "git status --porcelain") == ""
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::a_subtask_starts_at_the_commit_checked_out_unless_there_are_changes_that_it_is_asked_for_with
+test "a subtask starts at the commit checked out unless there are changes that it is asked for with" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_changed(f)
+        let (_, key) = ag_giving(mut f)
+        let head = ag_line(f.folder.clone(), "git rev-parse HEAD")
+        let plain = "[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"role\":\"実装\"}]"
+        for asked in [plain.clone(), ag_carry(",\"includeUncommitted\":false")] {
+            let told = ag_task(ag_delegate(mut f, key, asked), 0u64)
+            let folder = ag_str(told, "folder")
+            assert ag_line(folder.clone(), "git rev-parse HEAD") == head
+            assert ag_read(folder, "a.txt") == "a\n"
+            assert ag_at(told, "base") == "null"
+        }
+        // Asked for, with nothing to include.
+        let _ = ag_git(f.folder.clone(), "git add --all; git commit -q -m all")
+        let told = ag_task(ag_delegate(mut f, key, ag_carry(AG_WITH)), 0u64)
+        assert ag_str(told, "base") == ag_line(f.folder.clone(), "git rev-parse HEAD")
+        assert ag_all_included(told)
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::only_what_a_subtask_changed_itself_is_collected_and_can_be_taken_over_the_changes_it_was_given
+test "only what a subtask changed itself is collected, and can be taken over the changes it was given" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_changed(f)
+        let (_, key) = ag_giving(mut f)
+        let more = "[{\"prompt\":\"区切り：直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"role\":\"実装\",\"includeUncommitted\":true}]"
+        let started = ag_task(ag_delegate(mut f, key, more), 0u64)
+        let folder = ag_str(started, "folder")
+        // One of the files that it was given changed.
+        let _ = ag_git(folder.clone(), "printf 'A\\nmore\\n' > a.txt; git commit -q --all -m 'a を直す'; printf 'e\\n' > e.txt")
+        f.fk.let_go()
+        let t = ag_only(mut f, key)
+        assert ag_str(t, "status") == "done"
+        assert ag_str(t, "changes.commits.0").ends_with("a を直す") && ag_at(t, "changes.commits.1") == "null"
+        assert ag_str(t, "changes.diffStat.0").contains("a.txt")
+        assert ag_at(t, "changes.diffStat.1") != "null" && ag_at(t, "changes.diffStat.2") == "null"
+        assert ag_at(t, "changes.uncommitted") == "[\"?? e.txt\"]"
+        ag_take(started, f.folder.clone(), "${f.dir.path()}/patch")
+        assert ag_read(f.folder, "a.txt") == "A\nmore\n" && ag_read(f.folder, "b.txt") == "after\n" && ag_read(f.folder, "e.txt") == "e\n"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::a_subtask_in_the_folder_itself_does_not_start_when_it_is_asked_for_with_the_uncommitted_changes
+test "a subtask in the folder itself does not start when it is asked for with the uncommitted changes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_changed(f)
+        let (id, key) = ag_giving(mut f)
+        let told = ag_task(ag_delegate(mut f, key, "[{\"prompt\":\"直す\",\"isolation\":\"read\",\"name\":\"fix\",\"role\":\"実装\",\"includeUncommitted\":true}]"), 0u64)
+        assert ag_str(told, "status") == "failed" && ag_str(told, "error").contains("includeUncommitted")
+        assert ag_started_by(f, id).is_empty()
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::a_subtask_whose_uncommitted_changes_cannot_be_included_does_not_start_and_leaves_nothing
+test "a subtask whose uncommitted changes cannot be included does not start and leaves nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_repository(f)
+        // git reads no change with it, and would make a worktree all the same.
+        gasho.daemon.sessions.lt_write("${f.folder}/.git/index", "broken")
+        let (id, key) = ag_giving(mut f)
+        let told = ag_task(ag_delegate(mut f, key, ag_carry(AG_WITH)), 0u64)
+        assert ag_str(told, "status") == "failed"
+        assert ag_str(told, "error").contains("持ち込めなかった") && ag_str(told, "error").contains("index")
+        assert ag_started_by(f, id).is_empty()
+        assert ag_worktrees(f.folder.clone()) == 1u64
+        assert ag_line(f.folder.clone(), "git branch --format='%(refname:short)'") == "main"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::the_changes_in_submodules_and_in_other_repositories_inside_are_told_as_not_included
+test "the changes in submodules and in other repositories inside are told as not included" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_repository(f)
+        let other = "${f.dir.path()}/other"
+        ag_repository_in(other.clone())
+        let _ = ag_git(other.clone(), "printf 's\\n' > s.txt; git add s.txt; git commit -q -m s")
+        let _ = ag_git(f.folder.clone(), "git -c protocol.file.allow=always submodule --quiet add '$other' sub; git commit -q -m sub; printf 'changed\\n' > sub/s.txt")
+        ag_repository_in("${f.folder}/inner")
+        gasho.daemon.sessions.lt_write("${f.folder}/a.txt", "a\n")
+        let (_, key) = ag_giving(mut f)
+        let told = ag_task(ag_delegate(mut f, key, ag_carry(AG_WITH)), 0u64)
+        assert ag_str(told, "status") == "started"
+        assert ag_str(told, "warning").contains("持ち込めませんでした")
+        assert ag_at(told, "notIncluded") == "[\" M sub\",\"?? inner/\"]"
+        assert ag_read(ag_str(told, "folder"), "a.txt") == "a\n"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::carried::a_subtask_given_the_uncommitted_changes_goes_on_from_the_same_commit_on_the_next_model_of_its_role
+test "a subtask given the uncommitted changes goes on from the same commit on the next model of its role" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_changed(f)
+        ag_spent(mut f, AG_CARBON, AG_QUOTA)
+        let (parent, key) = ag_giving(mut f)
+        let more = "[{\"prompt\":\"区切り：直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"role\":\"実装\",\"includeUncommitted\":true}]"
+        let first = ag_task(ag_delegate(mut f, key, more), 0u64)
+        assert ag_str(first, "model") == AG_CARBON
+        let first_id = ag_str(first, "session")
+        let folder = ag_str(first, "folder")
+        gasho.daemon.sessions.lt_write("$folder/half.txt", "半分\n")
+        f.fk.let_go()
+        assert ag_until(mut f, { x => ag_started_by(x, parent).len() == 2u64 })
+        let next = ""
+        for s in ag_started_by(f, parent) { if s != first_id { next = s.clone() } }
+        let _ = ag_first(mut f, next)
+        assert ag_cwd(f, next) == folder
+        assert ag_line(folder.clone(), "git rev-parse HEAD") == ag_str(first, "base")
+        f.fk.let_go()
+        let t = ag_only(mut f, key)
+        assert ag_str(t, "session") == next && ag_str(t, "status") == "done"
+        // What it was given is no change of its own.
+        assert ag_at(t, "changes.commits") == "[]" && ag_at(t, "changes.diffStat") == "[]"
+        assert ag_at(t, "changes.uncommitted") == "[\"?? half.txt\"]"
+        assert ag_worktrees(f.folder.clone()) == 2u64
+        ag_close(move f)
+    }
+}

@@ -4,8 +4,7 @@
 
 // This machine (machine.rs): its memory, what the agents' commands print, whether a program and a pseudo-terminal are
 // there.
-// unported: detect_claude, detect_codex, detect_antigravity, detect_qwen, detect_codex_acp, read_models (they belong to
-// the parts of those agents and accounts).
+// detect_claude, detect_codex, detect_antigravity, detect_qwen and detect_codex_acp are in the parts of those agents.
 
 namespace gasho.machine
 

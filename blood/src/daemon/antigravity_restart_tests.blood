@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Antigravity across restarts of gasho-daemon, with and without the relay, and its accounts
+// (daemon/antigravity/tests.rs; 4rtofl/Gasho.Daemon#529).
+namespace gasho.daemon.antigravity
+
+/// A daemon where nothing is set about the relay: agy runs in one.
+priv fn ag_relayed() -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } { ag_set_up(.Some(.Available), false, true)? }
+
+priv fn ag_status(mut f: AgFix, id: str) -> str needs { std.sys.Clock } { ag_str(ag_shown(mut f, id), "status") }
+
+priv fn ag_replies(mut f: AgFix, id: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = ""
+    match gasho.daemon.sessions.said_in(mut f.d, id, 50u64) {
+        .Ok(said) => for m in said { if m.role == "assistant" { out = "$out${m.text}" } }
+        .Err(_) => {}
+    }
+    out
+}
+
+priv fn ag_conv_said(f: AgFix, id: str, part: str) -> bool {
+    let found = false
+    match f.fk.conv(id) { .Some(c) => for m in c.said { if m.1.contains(part) { found = true } }, .None => {} }
+    found
+}
+
+/// The index of the first message the server was sent that `is` picks, from `from` on.
+priv fn ag_place(f: AgFix, from: u64, kind: str, event: str) -> u64 {
+    let all = gasho.hub.outbox_of(f.d.hub)
+    for i in from..all.len() {
+        let v = ag_value(all[i])
+        if ag_str(v, "type") == kind && (event.is_empty() || ag_str(v, "event.event") == event) { return i }
+    }
+    all.len()
+}
+
+const AG_ACCOUNT_A: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+const AG_ACCOUNT_B: str = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+/// The HOME agy was started with last, or "" with the person's own.
+priv fn ag_last_home(f: AgFix) -> str {
+    let all = f.fk.starts()
+    if all.is_empty() { return "none".clone() }
+    let out = ""
+    for a in all[all.len() - 1u64].env { if a.starts_with("HOME=") { out = a["HOME=".len()..a.len()].clone() } }
+    out
+}
+
+priv fn ag_launch_with(mut f: AgFix, account: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let rid = "launch-${f.next}"
+    let more: str = if account.is_empty() { "".clone() } else { ",\"account\":\"$account\"" }
+    ag_ask(mut f, rid, "{\"type\":\"session.launch\",\"requestId\":\"$rid\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\"$more}")
+}
+
+priv fn ag_account_of(mut f: AgFix, id: str) -> str needs { std.sys.Clock } { ag_str(ag_shown(mut f, id), "account") }
+
+// Rust: daemon::antigravity::tests::with_nothing_set_a_turn_of_antigravity_goes_on_while_gasho_daemon_starts_again_and_is_told_to_its_end
+test "with nothing set a turn of Antigravity goes on while gasho-daemon starts again, and is told to its end" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_relayed()?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "区切りて")
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        assert ag_status(mut f, id) == "busy"
+        f.fk.let_go()
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        let said = ag_replies(mut f, id)
+        assert said.contains("書きはじめ。") && said.contains("書きおわり。")
+        // The same process of agy all along.
+        assert f.fk.started() == 1u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::with_nothing_set_a_reply_that_ended_while_gasho_daemon_was_away_is_told_whole_once_it_is_connected
+test "with nothing set a reply that ended while gasho-daemon was away is told whole once it is connected" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // The relay gives what agy said meanwhile as gasho-daemon starts, before it is connected to the Gasho server.
+        let f = ag_relayed()?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "区切りて")
+        let f = ag_end_daemon(move f)?
+        f.fk.let_go()
+        f.d.hub = gasho.hub.new()
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        ag_load(mut f)
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        f.d.hub.on_event(.Ready, std.sys.Clock.now())
+        gasho.daemon.on_part_ready(mut f.d, mut f.l)
+        f.d.hub.flush_queued()
+        ag_pump(mut f, 100u64)
+        let told = gasho.daemon.sessions.lt_since(f.d, from, "transcript.append")
+        assert told.len() == 1u64
+        assert ag_str(told[0], "sessionId") == id
+        assert ag_at(told[0], "entries.1") == "null"
+        assert ag_at(told[0], "entries.0.blocks") == "[{\"type\":\"text\",\"text\":\"書きはじめ。書きおわり。応答：区切りて（text）\"}]"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::with_nothing_set_a_permission_agy_waits_for_is_still_asked_after_gasho_daemon_starts_again_and_is_answered
+test "with nothing set a permission agy waits for is still asked after gasho-daemon starts again, and is answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_relayed()?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "権限を試す")
+        assert ag_until(mut f, { x => ag_asked(x, id) != "" })
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        assert ag_until(mut f, { x => ag_asked(x, id) != "" })
+        let permission = ag_asked(f, id)
+        let r = ag_ask(mut f, "allow", "{\"type\":\"permission.answer\",\"requestId\":\"allow\",\"sessionId\":\"$id\",\"permissionId\":\"$permission\",\"decision\":\"allow\"}")
+        assert ag_at(r, "ok") == "true"
+        assert ag_until(mut f, { x => ag_conv_said(x, id, "許可を受けました") })
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::with_the_relay_turned_off_agy_is_gasho_daemons_child_and_its_session_hibernates_as_gasho_daemon_starts_again
+test "with the relay turned off agy is gasho-daemon's child, and its session hibernates as gasho-daemon starts again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "やあ")
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        assert ag_at(ag_shown(mut f, id), "hibernation") != "null"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::where_no_relay_can_be_started_agy_runs_as_gasho_daemons_child
+test "where no relay can be started agy runs as gasho-daemon's child" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_relayed()?
+        // No folder can be made for the relays.
+        let relays = "${f.d.cfg.state_dir}/acp-relays"
+        assert !gasho.fsx.exists(relays)
+        gasho.daemon.sessions.lt_write(relays, "")
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "やあ")
+        assert ag_until(mut f, { x => ag_said_count(x, id) == 2u64 })
+        assert (gasho.fsx.read_text(relays) ?? "gone".clone()) == ""
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_turn_found_cut_before_the_first_connection_is_told_in_the_conversation_once_connected
+test "a turn found cut before the first connection is told in the conversation once connected" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#530
+        let f = ag_build(.Some(.Available), true)?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_send(mut f, id, "区切りて")
+        let f = ag_end_daemon(move f)?
+        f.d.hub = gasho.hub.new()
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        ag_load(mut f)
+        f.d.hub.on_event(.Ready, std.sys.Clock.now())
+        gasho.daemon.on_part_ready(mut f.d, mut f.l)
+        f.d.hub.flush_queued()
+        ag_pump(mut f, 100u64)
+        let told = gasho.daemon.sessions.lt_since(f.d, from, "transcript.append")
+        assert told.len() == 1u64
+        assert ag_str(told[0], "sessionId") == id
+        assert ag_at(told[0], "entries.0.interrupted") == "true"
+        // After the session it is of, and before the hook event of its end.
+        let row = ag_place(f, from, "transcript.append", "")
+        assert ag_place(f, from, "sessions", "") < row
+        assert row < ag_place(f, from, "hook", "StopFailure")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it
+test "a new session of Antigravity starts with the default account, and keeps it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#231
+        let f = ag_build(.Some(.Available), true)?
+        let own = "${f.d.cfg.agy_home}/.gemini/antigravity-cli"
+        gasho.daemon.sessions.lt_mkdirs("$own/conversations")
+        gasho.daemon.sessions.lt_write("$own/antigravity-oauth-token", "home's")
+        let accounts = "${f.d.cfg.state_dir}/accounts/antigravity"
+        for a in [AG_ACCOUNT_A, AG_ACCOUNT_B] {
+            gasho.daemon.sessions.lt_mkdirs("$accounts/$a/.gemini/antigravity-cli")
+            gasho.daemon.sessions.lt_write("$accounts/$a/.gemini/antigravity-cli/antigravity-oauth-token", a)
+        }
+        gasho.daemon.sessions.lt_write("${f.d.cfg.state_dir}/accounts.json", "{\"antigravity\":{\"default\":\"home\",\"accounts\":[\"$AG_ACCOUNT_A\",\"$AG_ACCOUNT_B\"]}}")
+        let f = ag_restart(move f)?
+        gasho.daemon.accounts.start(mut f.d)
+        f.d.antigravity.agy_info = .Some(ag_info(.Available))
+
+        let r = ag_launch_with(mut f, "")
+        assert ag_at(r, "ok") == "true"
+        assert ag_last_home(f) == ""
+        let first = ag_str(r, "sessionId")
+
+        // The default switches to B: the next session starts in its HOME, linked to home's conversations.
+        let r = ag_ask(mut f, "use", "{\"type\":\"account.default.set\",\"requestId\":\"use\",\"agent\":\"antigravity\",\"account\":\"$AG_ACCOUNT_B\"}")
+        assert ag_at(r, "ok") == "true"
+        let r = ag_launch_with(mut f, "")
+        assert ag_at(r, "ok") == "true"
+        let b = "$accounts/$AG_ACCOUNT_B"
+        assert ag_last_home(f) == b
+        assert ag_git(b, "readlink .gemini/antigravity-cli/conversations").trim() == "$own/conversations"
+        let second = ag_str(r, "sessionId")
+        // …and one asked for starts with it.
+        let r = ag_launch_with(mut f, AG_ACCOUNT_A)
+        assert ag_at(r, "ok") == "true"
+        assert ag_last_home(f) == "$accounts/$AG_ACCOUNT_A"
+
+        // Each session says its account, and keeps it.
+        assert ag_account_of(mut f, first) == "home" && ag_account_of(mut f, second) == AG_ACCOUNT_B
+        assert f.a.agy.sessions().len() == 3u64
+
+        // One that runs with an account is not logged out without `force`.
+        let r = ag_ask(mut f, "out", "{\"type\":\"account.logout\",\"requestId\":\"out\",\"agent\":\"antigravity\",\"account\":\"$AG_ACCOUNT_B\"}")
+        assert ag_at(r, "ok") == "false"
+        assert ag_at(r, "inUse") == "[\"$second\"]"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_folder_a_session_of_antigravity_starts_in_is_told_to_have_a_session_starting
+test "the folder a session of Antigravity starts in is told to have a session starting" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#475, 14: a worktree is used while a session starts in it (worktrees.remove-unused).
+        let f = ag_build(.Some(.Available), true)?
+        f.d.sessions.listed_last = true
+        // Connected long enough that the screens' questions would have come.
+        f.d.hub.on_event(.Ready, std.sys.Clock.now() - 31000000000u64)
+        let top = f.folder.clone()
+        assert !((gasho.daemon.plugins.worktree_in_use(mut f.d, top, 0u64) ?? "".clone()).contains("起動している途中"))
+        f.fk.hold("session/new")
+        f.next += 1
+        let conn = f.next
+        let _ = gasho.daemon.on_control(mut f.d, mut f.l, conn, "{\"op\":\"session.launch\",\"cwd\":\"$top\",\"agent\":\"antigravity\"}")
+        assert ag_until(mut f, { x => x.fk.count("session/new") == 1u64 })
+        assert (gasho.daemon.plugins.worktree_in_use(mut f.d, top, 0u64) ?? "".clone()).contains("起動している途中")
+        f.fk.release_held("session/new")
+        assert ag_until(mut f, { x => x.a.agy.sessions().len() == 1u64 })
+        ag_pump(mut f, 200u64)
+        assert !((gasho.daemon.plugins.worktree_in_use(mut f.d, top, 0u64) ?? "".clone()).contains("起動している途中"))
+        ag_close(move f)
+    }
+}
+
+priv fn ag_resume(mut f: AgFix, id: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let rid = "resume-${f.next}"
+    ag_ask(mut f, rid, "{\"type\":\"session.resume\",\"requestId\":\"$rid\",\"sessionId\":\"$id\"}")
+}
+
+// asleep.rs resume: a conversation Claude Code has no transcript for is looked for among those of the other agents.
+test "a past conversation of Antigravity is opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_build(.Some(.Available), true)?
+        f.fk.keep("past-1", f.folder, "前の会話", [("user".clone(), "やあ".clone())])
+        // Listed first, as a screen does before it opens one.
+        assert f.a.agy.history(f.folder, false).len() == 1u64
+        let r = ag_resume(mut f, "past-1")
+        assert ag_at(r, "ok") == "true" && ag_str(r, "sessionId") == "past-1"
+        assert f.a.agy.has("past-1")
+        ag_close(move f)
+    }
+}
+
+test "with codex-acp on, a past thread of Codex is opened again over codex-acp" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_build(.None, true)?
+        let bin = "${f.dir.path()}/codex-acp"
+        gasho.daemon.sessions.lt_write(bin, "#!/bin/sh\necho 'codex-acp 0.16.0'\n")
+        let _ = ag_git("${f.dir.path()}", "chmod +x codex-acp")
+        f.d.cfg.codex_acp_bin = bin.clone()
+        let set = try { gasho.settings.set(f.d.cfg.state_dir, gasho.settings.CODEX_ACP, true)? }
+        assert set is .Ok(_)
+        f.d.codex.info = .Some(ag_info(.Available))
+        f.fk.keep("thread-1", f.folder, "前の会話", [("user".clone(), "やあ".clone())])
+        let r = ag_resume(mut f, "thread-1")
+        assert ag_at(r, "ok") == "true" && ag_str(r, "sessionId") == "thread-1"
+        assert f.a.codex.has("thread-1")
+        ag_close(move f)
+    }
+}

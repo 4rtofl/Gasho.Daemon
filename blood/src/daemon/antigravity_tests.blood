@@ -104,9 +104,15 @@ priv linear struct AgFix {
     a: Acps
     folder: str
     next: u64
+    /// What hosts the relays, of a fixture whose agents run in them (the setting acp-relay is on).
+    hosts: Vec<gasho.antigravity.FkHost>
+    relayed: bool
+    mcp: bool
+    /// The control socket, once served (the mock of agy reaches the daemon over it).
+    control: Vec<gasho.listen.Listener>
 }
 
-priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, who: Who, mcp: bool) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, who: Who, mcp: bool, hosts: Vec<gasho.antigravity.FkHost>) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let rules: gasho.antigravity.Rules = .Marked
     let host = gasho.antigravity.Host {
         file: gasho.util.join(state, match who { .Agy => "antigravity-sessions.json", .Qwen => "qwen-sessions.json", .Codex => "codex-acp-sessions.json" }),
@@ -115,7 +121,7 @@ priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigrav
         mcp: if mcp { .Some(gasho.session_args.GashoMcp { program: "/opt/gasho/current/gasho-daemon".clone(), tools: gasho.mcp.Tools {} }) } else { .None },
         mcp_tools: gasho.mcp.Tools {},
         screen_keys: mcp,
-        control_socket: if mcp { .Some("${state}/control.sock") } else { .None },
+        control_socket: if mcp { .Some(gasho.control.socket_of(state)) } else { .None },
         bin: "fake-agy".clone(),
         env: Vec.new(),
         account_envs: Map.new(),
@@ -124,6 +130,8 @@ priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigrav
         describing: .Fixed(gasho.codex.sessions.Folder {}),
     }
     let relays: Vec<gasho.acp.relay.Relays> = Vec.new()
+    let dir: str = match who { .Agy => "antigravity".clone(), .Qwen => "qwen".clone(), .Codex => "codex".clone() }
+    for i in 0..hosts.len() { relays.push(hosts[i].relays(gasho.util.join(gasho.util.join(state, "acp-relays"), dir), .None)) }
     let heard = std.sync.Channel.unbounded<gasho.antigravity.Happened>()
     let sink = heard.sink()
     let sessions = gasho.antigravity.Sessions.new(flavor, move host, fk.launcher(), move sink, move relays)
@@ -142,6 +150,11 @@ priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.
 
 /// A fixture whose sessions are given Gasho's MCP server (with it, the keys of the orchestration tools).
 priv fn ag_build(found: Option<gasho.proto.AgentStatus>, mcp: bool) -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } {
+    ag_set_up(found, mcp, false)?
+}
+
+/// …with `relayed`, its agents run in relays, as with nothing set.
+priv fn ag_set_up(found: Option<gasho.proto.AgentStatus>, mcp: bool, relayed: bool) -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } {
     let l = gasho.daemon.sessions.lt_loop()?
     let dir = match try { std.test.TempDir.new_in("/tmp", "gasho-ag-")? } {
         .Ok(t) => move t
@@ -151,18 +164,94 @@ priv fn ag_build(found: Option<gasho.proto.AgentStatus>, mcp: bool) -> AgFix nee
         }
     }
     let fix = gasho.daemon.sessions.lt_fix(dir.path())
-    let d = gasho.daemon.sessions.lt_daemon(fix)
-    d.sessions.refreshed = true
-    d.sessions.watching = true
+    let d = ag_daemon(fix, found)
     // Gasho's hook is in agy's hooks file already, as after the first launch.
     let _ = try gasho.agy.install(d.cfg.agy_hooks_file, gasho.terminals.lasting_program(), false)
     let fk = gasho.antigravity.Fk.start()
-    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), .Agy, mcp)
-    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), .Qwen, mcp)
-    let codex = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.codex.acp.flavor(), .Codex, mcp)
-    if found is .Some(s) { d.antigravity.agy_info = .Some(ag_info(s)) }
+    let hosts: Vec<gasho.antigravity.FkHost> = Vec.new()
+    if relayed { hosts.push(gasho.antigravity.FkHost.start(fk)) }
+    let a = ag_acps(mut l, fk, d.cfg.state_dir, mcp, hosts)
     let folder = fix.folder.clone()
-    AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: Acps { agy: move agy, qwen: move qwen, codex: move codex }, folder: folder, next: 100 }
+    AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: move a, folder: folder, next: 100, hosts: move hosts, relayed: relayed, mcp: mcp, control: Vec.new() }
+}
+
+priv fn ag_daemon(fix: gasho.daemon.sessions.LtFix, found: Option<gasho.proto.AgentStatus>) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = gasho.daemon.sessions.lt_daemon(fix)
+    d.sessions.refreshed = true
+    d.sessions.watching = true
+    if found is .Some(s) { d.antigravity.agy_info = .Some(ag_info(s)) }
+    d
+}
+
+priv fn ag_acps(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, mcp: bool, hosts: Vec<gasho.antigravity.FkHost>) -> Acps needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let agy = ag_sessions(mut l, fk, state, gasho.antigravity.antigravity(), .Agy, mcp, hosts)
+    let qwen = ag_sessions(mut l, fk, state, gasho.antigravity.qwen(), .Qwen, mcp, hosts)
+    let codex = ag_sessions(mut l, fk, state, gasho.codex.acp.flavor(), .Codex, mcp, hosts)
+    Acps { agy: move agy, qwen: move qwen, codex: move codex }
+}
+
+/// gasho-daemon ends, and starts again with what it kept.
+priv fn ag_restart(move f: AgFix) -> AgFix needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } fails { std.sys.IoError } {
+    let g = ag_end_daemon(move f)?
+    ag_load(mut g)
+    g
+}
+
+/// gasho-daemon ends and another starts, whose sessions are not loaded yet (ag_load).
+priv fn ag_end_daemon(move f: AgFix) -> AgFix needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } fails { std.sys.IoError } {
+    let l2 = match try { gasho.daemon.sessions.lt_loop()? } {
+        .Ok(x) => move x
+        .Err(e) => {
+            ag_close(move f)
+            fail e
+        }
+    }
+    let AgFix { dir, fk, d, l, a, folder, next, hosts, relayed, mcp, control } = move f
+    close(move a)
+    ag_unserve(mut l, move control)
+    gasho.daemon.sessions.lt_close(move l)
+    let found: Option<gasho.proto.AgentStatus> = match d.antigravity.agy_info { .Some(i) => .Some(i.status.clone()), .None => .None }
+    let _ = d
+    let d2 = ag_daemon(gasho.daemon.sessions.lt_fix(dir.path()), found)
+    let a2 = ag_acps(mut l2, fk, d2.cfg.state_dir, mcp, hosts)
+    AgFix { dir: move dir, fk: move fk, d: move d2, l: move l2, a: move a2, folder: folder, next: next, hosts: move hosts, relayed: relayed, mcp: mcp, control: Vec.new() }
+}
+
+priv fn ag_load(mut f: AgFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    run_job(mut f.d, mut f.l, f.a, .Load)
+    ag_pump(mut f, 50u64)
+}
+
+/// Serves the control socket, as the daemon does.
+priv fn ag_serve(mut f: AgFix) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let served = gasho.daemon.control_listener(mut f.l, f.d.cfg)
+    while served.try_pop() is .Some(s) { f.control.push(move s) }
+    match served.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move s => f.control.push(move s) })
+    }
+}
+
+priv fn ag_unserve(mut l: gasho.rt.Loop<gasho.daemon.Event>, move control: Vec<gasho.listen.Listener>) needs { std.sys.Net, std.sys.Poll } {
+    while control.try_pop() is .Some(s) { s.close(mut l) }
+    match control.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move s => s.close(mut l) })
+    }
+}
+
+/// Answers what the control socket holds back (flush_replies).
+priv fn ag_answer_held(mut f: AgFix) needs { std.sys.Net, std.sys.Poll } {
+    let kept = Vec.new()
+    for r in f.d.control_replies {
+        if f.control[0].is_held(r.id) {
+            let line = "${r.body}\n"
+            f.control[0].answer(mut f.l, r.id, std.bytes.of_str(line))
+        } else {
+            kept.push(r.clone())
+        }
+    }
+    f.d.control_replies = move kept
 }
 
 /// The main loop for `ms`, as daemon.blood runs it for what these sessions need.
@@ -172,6 +261,7 @@ priv fn ag_pump(mut f: AgFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys
     loop {
         flush(mut f.d, mut f.l, f.a)
         gasho.daemon.sessions.lt_queued(mut f.d, mut f.l, fake)
+        gasho.daemon.orchestration.run_jobs(mut f.d, mut f.l)
         match gasho.rt.next(mut f.l) {
             .Event(e) => match move e {
                 .Antigravity(x) => on_event(mut f.d, mut f.l, move x)
@@ -184,9 +274,13 @@ priv fn ag_pump(mut f: AgFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys
                 if name == "test.until" { break }
                 gasho.daemon.on_timer(mut f.d, mut f.l, name, arg)
             }
-            .Ready(_) => {}
+            .Ready(token) => {
+                gasho.daemon.on_control_socket(mut f.control, mut f.l, mut f.d, token)
+                gasho.daemon.sessions.on_fd(mut f.d, mut f.l, token)
+            }
             .Signal(_) => {}
         }
+        if !f.control.is_empty() { ag_answer_held(mut f) }
     }
     gasho.daemon.sessions.lt_release(move fake)
 }
@@ -215,9 +309,25 @@ priv fn ag_id(reply: str) -> str {
 }
 
 priv fn ag_close(move f: AgFix) needs { std.sys.Signals, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
-    let AgFix { dir, fk, d, l, a, folder: _, next: _ } = move f
+    let AgFix { dir, fk, d, l, a, folder: _, next: _, hosts, relayed: _, mcp: _, control } = move f
     close(move a)
+    let threads: Vec<std.sys.Thread<()>> = Vec.new()
+    while !hosts.is_empty() {
+        match try hosts.swap_remove(0) {
+            .Ok(h) => threads.push(h.close())
+            .Err(_) => break
+        }
+    }
+    match hosts.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => std.sys.Thread.join(h.close()) })
+    }
     fk.stop()
+    match threads.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+    ag_unserve(mut l, move control)
     gasho.daemon.sessions.lt_close(move l)
     let _ = d
     let _ = try dir.close()

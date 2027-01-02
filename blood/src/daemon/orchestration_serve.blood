@@ -49,7 +49,7 @@ pub enum Ask {
     CatalogBusy
     /// The agents whose models could not be read (`unread`), after the lists asked for came (`late`: they did not).
     /// `codex`: why Codex did not answer, if it was asked and did not.
-    Unread { asked: bool, late: bool, codex: Option<str> }
+    Unread { asked: bool, late: bool, codex: Option<str>, others: Vec<(str, str)> }
     CodexModelsWanted
     /// Whether the session is one of Codex's over codex-acp.
     OverCodexAcp(str)
@@ -146,8 +146,8 @@ pub struct HandStory {
 
 // ---- reading the limits -----------------------------------------------------------------------------------------
 
-/// Reads the limits of the plans of Claude Code and Codex, whose answers are taken in as they come; those of
-/// Antigravity need its agent, which is not ported. Gives the keys of those still being read.
+/// Reads the limits of the plans of `plans`, whose answers are taken in as they come. Gives the keys of those still
+/// being read.
 fn start_reads(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, plans: Vec<Plan>) -> Vec<str> needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let keys: Vec<str> = []
     for p in plans {
@@ -159,8 +159,14 @@ fn start_reads(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
             keys.push(move key)
             continue
         }
-        if p.agent != gasho.accounts.Agent.Claude { continue }
         d.orchestration.reading.insert(key.clone())
+        if p.agent == gasho.accounts.Agent.Antigravity {
+            match gasho.daemon.sessions.read_agy_plan(mut d, mut l, p.account) {
+                .Some(u) => agy_limits_read(mut d, p.account, u.clone())
+                .None => keys.push(move key)
+            }
+            continue
+        }
         match gasho.daemon.sessions.read_plan(mut d, mut l, p.account) {
             .Some(u) => usage_read(mut d, p.account, .Ok(u.clone()))
             .None => keys.push(move key)
@@ -178,6 +184,14 @@ pub fn usage_read(mut d: gasho.daemon.Daemon, account: str, result: Result<gasho
         .Ok(u) => d.orchestration.limits.told(plan, gasho.orchestration.windows_of_claude(u), gasho.time.now_ms())
         .Err(e) => { if waited { gasho.util.log("could not read the usage limits of claude's account $account; its models are used: $e") } }
     }
+}
+
+/// A read of the usage limits of Antigravity's account `account` ended.
+pub fn agy_limits_read(mut d: gasho.daemon.Daemon, account: str, u: gasho.proto.AntigravityUsage) needs { std.sys.Clock } {
+    let plan = Plan { agent: .Antigravity, account: account.clone() }
+    let key = plan.key()
+    let _ = d.orchestration.reading.remove(key)
+    d.orchestration.limits.told(plan, gasho.orchestration.windows_of_antigravity(u), gasho.time.now_ms())
 }
 
 /// A read of the usage limits of Codex's account `account` ended.
@@ -230,7 +244,7 @@ fn catalog_wanted(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 }
 
 /// The agents whose models could not be read, each with why: none of their models is among `offered`.
-fn unread(mut d: gasho.daemon.Daemon, asked: bool, late: bool, codex: Option<str>) -> Vec<gasho.json.Value> needs { std.sys.Clock, std.sys.Stdio } {
+fn unread(mut d: gasho.daemon.Daemon, asked: bool, late: bool, codex: Option<str>, others: Vec<(str, str)>) -> Vec<gasho.json.Value> needs { std.sys.Clock, std.sys.Stdio } {
     let out: Vec<gasho.json.Value> = []
     if claude_available(d) {
         let some = false
@@ -258,11 +272,14 @@ fn unread(mut d: gasho.daemon.Daemon, asked: bool, late: bool, codex: Option<str
         }
     }
     for (agent, word, info) in [(gasho.proto.AgentKind.Antigravity, "antigravity", d.antigravity.agy_info.clone()), (gasho.proto.AgentKind.Qwen, "qwen", d.antigravity.qwen_info.clone())] {
-        if !(match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false }) { continue }
+        let said: Option<str> = .None
+        for o in others { if o.0 == word { said = .Some(o.1.clone()) } }
+        // One that said why it could not be read is told also when it is no longer available since.
+        if said.is_none() && !(match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false }) { continue }
         let some = false
         for o in offered(d) { if o.agent == agent { some = true } }
         if !some {
-            let why: str = NO_MODELS.clone()
+            let why: str = said ?? NO_MODELS.clone()
             gasho.util.log("could not read the models of $word $why")
             let o = gasho.json.object_new()
             o.set_str("agent", word)
@@ -661,7 +678,7 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             let (info, known) = if who == .Agy { (d.antigravity.agy_info.clone(), d.antigravity.agy_models.is_some()) } else { (d.antigravity.qwen_info.clone(), d.antigravity.qwen_models.is_some()) }
             .Yes(!known && match info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false })
         }
-        .Unread { asked, late, codex } => .Jsons(unread(mut d, asked, late, codex))
+        .Unread { asked, late, codex, others } => .Jsons(unread(mut d, asked, late, codex, others))
         .ReadForTasks(tasks) => {
             let plans = plans_for(mut d, tasks)
             .Keys(start_reads(mut d, mut l, plans))

@@ -1,0 +1,678 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A session with the orchestration tools whose work goes on in a new one once it is under a usage limit
+// (daemon/antigravity/tests/handoff.rs; 4rtofl/Gasho.Daemon#512).
+namespace gasho.daemon.antigravity
+
+const AG_HYDROGEN: str = "gemini-4-hydrogen"
+/// What the first model of agy is called, which the session runs on.
+const AG_NEON_NAME: str = "Gemini 4 Neon"
+const AG_CARBON_NAME: str = "Gemini 4 Carbon"
+
+/// A daemon's session of agy with the orchestration tools: its id, and their server's key.
+priv fn ag_commander(mut f: AgFix) -> (str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } { ag_giving(mut f) }
+
+/// What the person is asked about the session `id`.
+priv fn ag_asked_about(mut f: AgFix, id: str) -> gasho.json.Value needs { std.sys.Clock } { ag_value(ag_at(ag_shown(mut f, id), "handoff")) }
+
+/// Sends `text` to the session `id`: what the person is asked about it once the turn has ended.
+priv fn ag_asked_after(mut f: AgFix, id: str, text: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    assert ag_said_to(mut f, id, text)
+    // Longer than it takes to ask the person after a turn.
+    ag_pump(mut f, 300u64)
+    ag_asked_about(mut f, id)
+}
+
+/// session.handoff: the answer to `handoff` about the session `id`, to the model `to` (JSON; "" for none).
+priv fn ag_answer(mut f: AgFix, id: str, handoff: str, to: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let rid = "handoff-answer-${f.next}"
+    let more: str = if to.is_empty() { "".clone() } else { ",\"to\":$to" }
+    ag_ask(mut f, rid, "{\"type\":\"session.handoff\",\"requestId\":\"$rid\",\"sessionId\":\"$id\",\"handoff\":\"$handoff\"$more}")
+}
+
+/// …which hands its work on to the first of the models offered: the new session, once it has answered its first
+/// message, and that message.
+priv fn ag_handed_on(mut f: AgFix, id: str, h: gasho.json.Value) -> (str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_answer(mut f, id, ag_str(h, "id"), ag_at(h, "candidates.0"))
+    assert ag_at(r, "ok") == "true"
+    let new = ag_str(r, "sessionId")
+    assert ag_until(mut f, { x => ag_said_count(x, new) == 2u64 })
+    (new, ag_message(f, new, 0u64))
+}
+
+priv fn ag_message(f: AgFix, id: str, i: u64) -> str {
+    match f.fk.conv(id) { .Some(c) => if i < c.said.len() { c.said[i].1.clone() } else { "".clone() }, .None => "".clone() }
+}
+
+priv fn ag_models(h: gasho.json.Value) -> str {
+    let out: Vec<str> = []
+    for i in 0..16u64 {
+        let m = ag_str(h, "candidates.$i.model")
+        if m.is_empty() { break }
+        out.push(m)
+    }
+    std.text.join(out, ",")
+}
+
+priv fn ag_settings(mut f: AgFix, settings: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"orchestration.settings\",\"settings\":$settings}")
+}
+
+/// Whether the two hold the same sessions.
+priv fn ag_same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a { if !b.contains(x.clone()) { return false } }
+    true
+}
+
+priv fn ag_has(text: str, part: str) -> bool needs { std.sys.Stdio, std.sys.Clock } {
+    if text.contains(part) { return true }
+    gasho.util.log("$part is not in $text")
+    false
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_person_is_asked_with_the_models_that_can_go_on_and_no_session_is_started
+test "the person is asked with the models that can go on, and no session is started" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_qwen_found(mut f)
+        let (id, _) = ag_commander(mut f)
+        // Below the share it is asked from.
+        ag_used(mut f, [(AG_NEON_NAME, 94.0, 2i64)])
+        assert ag_asked_after(mut f, id, "続けて") is .Null
+
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64), (AG_CARBON_NAME, 10.0, 2i64)])
+        let near = ag_asked_after(mut f, id, "続けて")
+        assert ag_str(near, "limit.agent") == "antigravity" && ag_str(near, "limit.kind") == "near" && ag_at(near, "limit.percent").starts_with("96")
+        assert ag_at(near, "limit.window.minutes") == "300"
+        assert ag_at(near, "limit.resetsAt") != "null"
+        // Of the roles' candidates, those that are here: not its own model again.
+        assert ag_models(near) == AG_CARBON
+
+        // What the person starts such sessions with comes first. Qwen Code, which cannot be one, is no candidate.
+        ag_settings(mut f, "{\"commander\":{\"agent\":\"antigravity\",\"model\":\"$AG_HYDROGEN\"},\"roles\":[{\"name\":\"設計\",\"candidates\":[{\"agent\":\"qwen\",\"model\":\"$AG_HYDROGEN\"},{\"agent\":\"antigravity\",\"model\":\"$AG_CARBON\"}]}]}")
+        let again = ag_asked_after(mut f, id, "続けて")
+        assert ag_models(again) == "$AG_HYDROGEN,$AG_CARBON"
+        for i in 0..2u64 { assert ag_str(again, "candidates.$i.agent") == "antigravity" }
+        // Still the same question.
+        assert ag_str(again, "id") == ag_str(near, "id")
+
+        // One that is near its own limit is none, and with none left the person is asked all the same.
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64), (AG_CARBON_NAME, 95.0, 2i64), ("Gemini 4 Hydrogen", 99.0, 2i64)])
+        let none = ag_asked_after(mut f, id, "続けて")
+        assert !(none is .Null) && ag_models(none) == ""
+
+        // It stops at the limit.
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        ag_spent(mut f, AG_NEON, AG_QUOTA)
+        let reached = ag_asked_after(mut f, id, "続けて")
+        assert ag_str(reached, "limit.kind") == "reached"
+        assert ag_at(reached, "limit.resetsAt") != "null"
+        assert ag_models(reached) == "$AG_HYDROGEN,$AG_CARBON"
+        assert ag_str(reached, "id") != ag_str(near, "id")
+        assert f.a.agy.sessions().len() == 1u64 && f.a.qwen.sessions().is_empty()
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::once_the_person_answers_that_it_is_not_handed_on_they_are_not_asked_about_that_again
+test "once the person answers that it is not handed on, they are not asked about that again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (id, _) = ag_commander(mut f)
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let near = ag_asked_after(mut f, id, "続けて")
+        let r = ag_answer(mut f, id, ag_str(near, "id"), "")
+        assert ag_at(r, "ok") == "true" && ag_at(r, "sessionId") == "null"
+        assert ag_asked_about(mut f, id) is .Null
+        assert ag_asked_after(mut f, id, "続けて") is .Null
+        // The answer is to a question that is over.
+        let r = ag_answer(mut f, id, ag_str(near, "id"), ag_at(near, "candidates.0"))
+        assert ag_str(r, "error").contains("もう終わっています")
+
+        // Also when gasho-daemon has started again.
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        ag_used(mut f, [(AG_NEON_NAME, 97.0, 2i64)])
+        assert ag_asked_after(mut f, id, "続けて") is .Null
+
+        // That it stopped is another thing: asked once more, and no more after that.
+        ag_spent(mut f, AG_NEON, AG_QUOTA)
+        let reached = ag_asked_after(mut f, id, "続けて")
+        assert ag_at(ag_answer(mut f, id, ag_str(reached, "id"), ""), "ok") == "true"
+        assert ag_asked_after(mut f, id, "続けて") is .Null
+        assert f.a.agy.sessions().len() == 1u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_new_session_is_told_that_a_subtask_was_cut_until_it_goes_on
+test "the new session is told that a subtask was cut until it goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // Told as one that had answered, it would be taken for done.
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        let id = ag_str(ag_delegate(mut f, key, "[{\"prompt\":\"長く調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"role\":\"実装\"}]"), "tasks.0.session")
+        assert ag_writing(mut f, id)
+        assert f.a.agy.interrupt(id).ok
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let (new, first) = ag_handed_on(mut f, old, h)
+        let line: str = "「調査」（Antigravity の $AG_CARBON）："
+        assert ag_has(first, "${line}途中で中断している（作業は終わっていない）。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。ID $id")
+
+        assert ag_said_to(mut f, id, "続けて")
+        ag_used(mut f, [(AG_CARBON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, new, "続けて")
+        let (_, first) = ag_handed_on(mut f, new, h)
+        assert ag_has(first, "${line}返答を終えている。ID $id")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_new_session_is_told_that_a_subtask_stopped_with_an_error_and_with_which
+test "the new session is told that a subtask stopped with an error, and with which" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#563
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        ag_fails(mut f, AG_CARBON, "{\"code\":-32603,\"message\":\"the model crashed\"}")
+        let id = ag_str(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"role\":\"実装\"}]"), "tasks.0.session")
+        assert ag_ended(mut f, id, "failed")
+        f.fk.set({ w => w.fails = Map.new() })
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let (_, first) = ag_handed_on(mut f, old, h)
+        let line = ""
+        for l in first.split("\n") { if l.contains(id) { line = l.clone() } }
+        assert ag_has(line, "エラーで止まっている") && ag_has(line, "the model crashed")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_new_session_is_told_that_a_subtask_stopped_as_the_person_refused_what_it_asked_for_unless_it_answered
+test "the new session is told that a subtask stopped as the person refused what it asked for, unless it answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#546: it was told as one that had answered.
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        let told = ag_delegate(mut f, key, "[{\"prompt\":\"権限が要ること\",\"isolation\":\"read\",\"name\":\"止まる\",\"role\":\"実装\"},{\"prompt\":\"権限が要ること。断られたら答える\",\"isolation\":\"read\",\"name\":\"答える\",\"role\":\"実装\"}]")
+        let first_id = ag_str(told, "tasks.0.session")
+        let second_id = ag_str(told, "tasks.1.session")
+        assert ag_refuse(mut f, first_id)
+        assert ag_refuse(mut f, second_id)
+        let _ = ag_collect(mut f, key, "{}")
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let r = ag_answer(mut f, old, ag_str(h, "id"), ag_at(h, "candidates.0"))
+        assert ag_at(r, "ok") == "true"
+        let new = ag_str(r, "sessionId")
+        // Not its answer (handed_on): the message has "質問" in it, at which the stand-in asks a question.
+        assert ag_until(mut f, { x => ag_said_count(x, new) > 0u64 })
+        let first = ag_message(f, new, 0u64)
+        let refused = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まっている（作業は終わっていない）。やり直す前に、利用者に確かめてください"
+        assert ag_has(first, "「止まる」（Antigravity の $AG_CARBON）：$refused。ID $first_id")
+        assert ag_has(first, "「答える」（Antigravity の $AG_CARBON）：返答を終えている。ID $second_id")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_work_goes_on_in_a_new_session_which_is_told_of_it_and_has_its_subtasks
+test "the work goes on in a new session, which is told of it and has its subtasks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_repository(f)
+        let (old, key) = ag_commander(mut f)
+        assert ag_said_to(mut f, old, "入口を直してほしい。工程を書いて")
+        let told = ag_delegate(mut f, key, "[{\"prompt\":\"入口を調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"role\":\"実装\"},{\"prompt\":\"区切り：直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"role\":\"実装\"}]")
+        let s0 = ag_str(told, "tasks.0.session")
+        let s1 = ag_str(told, "tasks.1.session")
+        let branch = ag_str(told, "tasks.1.branch")
+        assert ag_str(ag_sub(ag_collect(mut f, key, "{\"sessions\":[\"$s0\"]}"), s0), "status") == "done"
+        assert ag_ended(mut f, s0, "done")
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let before = ag_said_count(f, old)
+        let (new, first) = ag_handed_on(mut f, old, h)
+
+        match f.fk.conv(new) {
+            .Some(c) => assert c.cwd == f.folder && c.model == AG_CARBON
+            .None => assert false
+        }
+        assert ag_has(first, "96% まで使っています")
+        assert ag_has(first, "入口を直してほしい。工程を書いて")
+        assert ag_has(first, "- 終わった：入口を調べる\n- 作業中：入口を直す")
+        assert ag_has(first, "「調査」（Antigravity の $AG_CARBON）：返答を終えている。ID ")
+        assert ag_has(first, "「fix」（Antigravity の $AG_CARBON）：作業中。ブランチ $branch。ID $s1")
+        assert ag_has(first, "### 利用者\n\n続けて")
+        assert ag_str(ag_shown(mut f, new), "name").ends_with(" の引き継ぎ")
+        assert ag_at(ag_shown(mut f, new), "launchedBy") == "null"
+
+        // Its subtasks are the new one's, the one that still works too.
+        let new_key = ag_key(f, f.fk.count("session/new") - 1u64)
+        let of_new: Vec<str> = [s0.clone(), s1.clone()]
+        assert ag_same(ag_started_by(f, new), of_new)
+        assert ag_started_by(f, old).is_empty()
+        assert ag_mark(mut f, s0) == "{\"firstSessionId\":\"$s0\",\"outcome\":\"done\"}"
+        assert ag_mark(mut f, s1) == "{\"firstSessionId\":\"$s1\"}"
+        let r = ag_collect(mut f, new_key, "{\"waitSeconds\":1}")
+        assert ag_str(ag_sub(r, s0), "status") == "done" && ag_str(ag_sub(r, s1), "status") == "working"
+        assert ag_at(ag_collect(mut f, key, "{}"), "subtasks") == "[]"
+        f.fk.let_go()
+        let r = ag_collect(mut f, new_key, "{}")
+        assert ag_str(ag_sub(r, s0), "status") == "done" && ag_str(ag_sub(r, s1), "status") == "done"
+
+        // The one before stays, with its conversation, and nothing more is asked about it.
+        assert ag_said_count(f, old) == before
+        assert ag_asked_about(mut f, old) is .Null
+        assert ag_asked_after(mut f, old, "まだいる？") is .Null
+
+        // gasho-daemon starts again.
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        assert ag_same(ag_started_by(f, new), of_new)
+        let r = ag_collect(mut f, new_key, "{}")
+        assert ag_str(ag_sub(r, s0), "status") == "done" && ag_str(ag_sub(r, s1), "status") == "done"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::a_subtask_that_is_being_started_and_one_that_was_rerouted_are_the_new_sessions_too
+test "a subtask that is being started, and one that was rerouted, are the new session's too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        // The first model of its role stops at its limit, and the session itself works on the next.
+        ag_spent(mut f, AG_CARBON, AG_QUOTA)
+        let _ = ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"実装\"}]")
+        assert ag_until(mut f, { x => ag_started_by(x, old).len() == 2u64 })
+        let _ = ag_collect(mut f, key, "{}")
+        ag_settings(mut f, "{\"commander\":{\"agent\":\"antigravity\",\"model\":\"$AG_HYDROGEN\"}}")
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        assert ag_models(h) == AG_HYDROGEN
+
+        let asked_so_far = f.fk.count("session/new")
+        f.fk.hold("session/new")
+        // A call that is not waited for: the subtask it starts is held.
+        f.next += 1
+        let conn = f.next
+        let call = "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"antigravity\",\"model\":\"$AG_HYDROGEN\"}]}}"
+        assert gasho.daemon.on_control(mut f.d, mut f.l, conn, call).is_none()
+        assert ag_until(mut f, { x => x.fk.count("session/new") > asked_so_far })
+        let (new, _) = ag_handed_on(mut f, old, h)
+        assert ag_started_by(f, new).len() == 2u64
+        f.fk.release_held("session/new")
+        assert ag_until(mut f, { x => ag_started_by(x, new).len() == 3u64 })
+        assert ag_started_by(f, old).is_empty()
+        ag_pump(mut f, 1000u64)
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::it_can_be_handed_on_again_with_what_the_work_was_for_at_first
+test "it can be handed on again, with what the work was for at first" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (first, _) = ag_commander(mut f)
+        assert ag_said_to(mut f, first, "入口を直してほしい")
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, first, "続けて")
+        let (second, _) = ag_handed_on(mut f, first, h)
+
+        ag_used(mut f, [(AG_CARBON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, second, "次へ")
+        assert ag_models(h) == AG_NEON
+        let (third, said) = ag_handed_on(mut f, second, h)
+        assert ag_has(said, "## 当初の目的（利用者のはじめの指示）\n\n入口を直してほしい\n\n")
+        assert ag_str(ag_shown(mut f, third), "name") == ag_str(ag_shown(mut f, second), "name")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_new_session_asks_the_person_about_all_that_the_one_before_asked_about
+test "the new session asks the person about all that the one before asked about" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let modes: Vec<(str, str)> = [("auto", "auto"), ("accept-edits", "accept-edits"), ("default", "default"), ("plan", "default")]
+        for m in modes {
+            let (mode, kept) = m.clone()
+            let f = ag_build(.Some(.Available), true)?
+            let (old, _) = ag_commander(mut f)
+            f.fk.switch_mode(old, mode)
+            assert ag_until(mut f, { x => x.a.agy.access(old) == gasho.orchestration.access_of_acp(.Some(mode.clone())) })
+            ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+            let h = ag_asked_after(mut f, old, "続けて")
+            let (new, _) = ag_handed_on(mut f, old, h)
+            assert ag_mode(f, new) == kept
+            // What it gives goes no further either.
+            let key = ag_key(f, f.fk.count("session/new") - 1u64)
+            let t = ag_task(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"コード調査\"}]"), 0u64)
+            assert ag_mode(f, ag_str(t, "session")) == "default"
+            ag_close(move f)
+        }
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::when_no_session_can_go_on_it_is_said_why_and_all_stays_as_it_was
+test "when no session can go on, it is said why and all stays as it was" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (id, key) = ag_commander(mut f)
+        let _ = ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"実装\"}]")
+        let _ = ag_collect(mut f, key, "{}")
+        let given = ag_started_by(f, id)
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, id, "続けて")
+
+        // agy was logged out since.
+        f.fk.set({ w => w.logged_in = false })
+        let r = ag_answer(mut f, id, ag_str(h, "id"), ag_at(h, "candidates.0"))
+        assert ag_at(r, "ok") == "false" && !ag_str(r, "error").is_empty()
+        assert gasho.json.write(ag_asked_about(mut f, id)) == gasho.json.write(h)
+        assert ag_same(ag_started_by(f, id), given)
+        f.fk.set({ w => w.logged_in = true })
+        f.d.antigravity.agy_info = .Some(ag_info(.Available))
+
+        // The model was used up since: what can go on now is shown.
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64), (AG_CARBON_NAME, 99.0, 2i64)])
+        let r = ag_answer(mut f, id, ag_str(h, "id"), ag_at(h, "candidates.0"))
+        assert ag_str(r, "error").contains("いまは引き継げません")
+        let now = ag_asked_about(mut f, id)
+        assert ag_str(now, "id") == ag_str(h, "id") && ag_models(now) == ""
+        assert ag_same(ag_started_by(f, id), given)
+        assert f.a.agy.sessions().len() == 1u64 + given.len()
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_session_before_no_longer_works_once_its_work_was_handed_on
+test "the session before no longer works once its work was handed on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (old, _) = ag_commander(mut f)
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let r = ag_ask(mut f, "in-long", "{\"type\":\"session.input\",\"requestId\":\"in-long\",\"sessionId\":\"$old\",\"text\":\"長く書いて\"}")
+        assert ag_at(r, "ok") == "true"
+        assert ag_until(mut f, { x => ag_message(x, old, ag_said_count(x, old) - 1u64) == "長く書いて" })
+        assert f.fk.count("session/cancel") == 0u64
+        let r = ag_answer(mut f, old, ag_str(h, "id"), ag_at(h, "candidates.0"))
+        assert ag_at(r, "ok") == "true"
+        let stopped = f.fk.received("session/cancel")
+        assert stopped.len() == 1u64 && ag_str(stopped[0], "params.sessionId") == old
+        ag_pump(mut f, 300u64)
+        assert ag_asked_about(mut f, old) is .Null
+        assert f.a.agy.sessions().len() == 2u64
+
+        // Nor does anything but the person have it go on, also when gasho-daemon has started again.
+        let f = ag_restart(move f)?
+        ag_load(mut f)
+        let froms: Vec<(str, bool)> = [("automation", false), ("control", false), ("screen", true)]
+        for c in froms {
+            let (who, taken) = c.clone()
+            let from: gasho.daemon.sessions.InputFrom = if who == "automation" { .Automation } else if who == "control" { .Control } else { .Screen }
+            let rid = "late-$who"
+            let mark = gasho.daemon.sessions.lt_mark(f.d)
+            gasho.daemon.sessions.spawn_flow(mut f.d, mut f.l, gasho.daemon.sessions.Flow.Input { r: gasho.daemon.sessions.SentInput { request_id: rid.clone(), session_id: old.clone(), text: "続けて".clone(), switches: gasho.daemon.sessions.Switches {}, files: Vec.new(), from: from }, to: .Hub(rid.clone()) })
+            assert ag_until(mut f, { x => !(gasho.daemon.sessions.lt_result(x.d, mark, rid) is .Null) })
+            let r = gasho.daemon.sessions.lt_result(f.d, mark, rid)
+            assert (ag_at(r, "ok") == "true") == taken
+        }
+        ag_pump(mut f, 500u64)
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_work_of_a_session_that_does_not_stop_is_not_handed_on
+test "the work of a session that does not stop is not handed on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        let _ = ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"実装\"}]")
+        let _ = ag_collect(mut f, key, "{}")
+        let given = ag_started_by(f, old)
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+        let r = ag_ask(mut f, "in-cut", "{\"type\":\"session.input\",\"requestId\":\"in-cut\",\"sessionId\":\"$old\",\"text\":\"区切り：直す\"}")
+        assert ag_at(r, "ok") == "true"
+        assert ag_until(mut f, { x => ag_str(ag_value(gasho.json.write(gasho.proto.SessionInfo.write(match ag_of(x, old) { .Some(i) => i, .None => gasho.daemon.sessions.new_session(old, "") }))), "status") == "busy" })
+        // agy does not take the stop.
+        f.fk.hold("session/cancel")
+        let prompts = f.fk.count("session/prompt")
+        let r = ag_answer(mut f, old, ag_str(h, "id"), ag_at(h, "candidates.0"))
+        assert ag_at(r, "ok") == "false" && ag_str(r, "error").contains("止められなかった")
+        // No other session works in its folder, its subtasks are its own, and it can be answered again.
+        assert f.fk.count("session/prompt") == prompts
+        assert f.a.agy.sessions().len() == 1u64 + given.len()
+        assert ag_same(ag_started_by(f, old), given)
+        assert gasho.json.write(ag_asked_about(mut f, old)) == gasho.json.write(h)
+        f.fk.release_held("session/cancel")
+        ag_pump(mut f, 500u64)
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::nothing_is_asked_about_a_session_without_the_orchestration_tools_nor_about_a_subtask
+test "nothing is asked about a session without the orchestration tools, nor about a subtask" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (_, key) = ag_commander(mut f)
+        let off = ag_start(mut f, "antigravity")
+        let subtask = ag_str(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"antigravity\",\"model\":\"$AG_NEON\"}]"), "tasks.0.session")
+        ag_used(mut f, [(AG_NEON_NAME, 99.0, 2i64)])
+        let ids: Vec<str> = [off.clone(), subtask.clone()]
+        for id in ids { assert ag_asked_after(mut f, id, "続けて") is .Null }
+        ag_spent(mut f, AG_NEON, AG_QUOTA)
+        let ids: Vec<str> = [off.clone(), subtask.clone()]
+        for id in ids {
+            assert ag_asked_after(mut f, id, "続けて") is .Null
+            let r = ag_answer(mut f, id, "handoff-0", "{\"agent\":\"antigravity\",\"model\":\"$AG_CARBON\"}")
+            assert ag_str(r, "error").contains("もう終わっています")
+        }
+        assert !gasho.fsx.exists("${f.d.cfg.state_dir}/handoffs.json")
+        ag_close(move f)
+    }
+}
+
+/// The session claude-1, near the 5 hours of its plan, with a conversation; no other model of Claude Code is to be used
+/// either.
+priv fn ag_claude_commander(mut f: AgFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let _ = ag_claude(mut f)
+    let info = gasho.daemon.sessions.new_session("claude-1", f.folder)
+    info.model = .Some("Opus 5.5".clone())
+    f.d.sessions.tracked.push(move info)
+    let project = "${f.d.cfg.claude_dir}/projects/${gasho.sessions.history.project_dir_name(f.folder)}"
+    gasho.daemon.sessions.lt_mkdirs(project)
+    let lines: Vec<str> = ["{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"入口を直してほしい\"}}", "{\"type\":\"assistant\",\"uuid\":\"a1\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__gasho__set_steps\",\"input\":{\"steps\":[{\"title\":\"入口を調べる\",\"status\":\"in_progress\"}]}}]}}", "{\"type\":\"user\",\"uuid\":\"u2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"工程を受けました\"}]}}", "{\"type\":\"assistant\",\"uuid\":\"a2\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"調べはじめました\"}]}}"]
+    gasho.daemon.sessions.lt_write("$project/claude-1.jsonl", "${std.text.join(lines, "\n")}\n")
+    gasho.daemon.sessions.follow(mut f.d, mut f.l, "claude-1", gasho.sessions.transcript.ClaudeState {})
+    ag_pump(mut f, 200u64)
+    let now = gasho.time.now_ms()
+    let usage = ag_value("{\"at\":$now,\"available\":true,\"fiveHour\":{\"percent\":96.0,\"resetsAt\":${now + 3600000i64}},\"models\":[]}")
+    match try gasho.proto.PlanUsage.read(usage) {
+        .Ok(u) => gasho.daemon.orchestration.usage_read(mut f.d, "home".clone(), .Ok(u.clone()))
+        .Err(_) => assert false
+    }
+}
+
+/// What the person is asked about the session claude-1 once its turn has ended.
+priv fn ag_asked_of_claude(mut f: AgFix) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    gasho.daemon.orchestration.commander_ended(mut f.d, "claude-1", false)
+    assert ag_until(mut f, { x => x.d.orchestration.handoffs.asked_now("claude-1", gasho.time.now_ms()).is_some() })
+    ag_asked_about(mut f, "claude-1")
+}
+
+// Rust: daemon::antigravity::tests::handoff::a_subtask_and_the_session_the_work_is_handed_on_to_have_the_tables_and_the_cards_of_the_one_before
+test "a subtask and the session the work is handed on to have the tables and the cards of the one before" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#410
+        let cases: Vec<(str, str)> = [(",\"g2rusl\":true", "visuals,steps,g2rusl"), (",\"g2rusl\":true,\"tables\":true", "visuals,steps,table,g2rusl"), ("", "visuals,steps")]
+        for c in cases {
+            let (parts, words) = c.clone()
+            let f = ag_build(.Some(.Available), true)?
+            let r = ag_ask(mut f, "giver", "{\"type\":\"session.launch\",\"requestId\":\"giver\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\",\"orchestration\":true$parts}")
+            assert ag_at(r, "ok") == "true"
+            let old = ag_str(r, "sessionId")
+            let of_commander: str = "[\"mcp\",\"--tools\",\"$words,orchestration\"]"
+            assert ag_tools(f) == of_commander
+            let key = ag_key(f, f.fk.count("session/new") - 1u64)
+            let t = ag_task(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"実装\"}]"), 0u64)
+            assert ag_str(t, "status") == "started"
+            assert ag_tools(f) == "[\"mcp\",\"--tools\",\"$words\"]"
+            assert ag_ended(mut f, ag_str(t, "session"), "done")
+            ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+            let h = ag_asked_after(mut f, old, "続けて")
+            let _ = ag_handed_on(mut f, old, h)
+            assert ag_tools(f) == of_commander
+            ag_close(move f)
+        }
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::the_work_of_claude_code_goes_on_in_another_agent_that_is_kept_to_what_it_could_do
+test "the work of Claude Code goes on in another agent, that is kept to what it could do" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // Its screen does not say in which mode it is here: it is taken to change nothing without asking.
+        let f = ag_build(.Some(.Available), true)?
+        ag_claude_commander(mut f)
+        let h = ag_asked_of_claude(mut f)
+        assert ag_models(h) == "$AG_NEON,$AG_CARBON"
+        let (new, first) = ag_handed_on(mut f, "claude-1", h)
+        assert ag_has(first, "Claude Code の 5 時間の利用枠を 96% まで使っています")
+        assert ag_has(first, "## 当初の目的（利用者のはじめの指示）\n\n入口を直してほしい\n\n")
+        assert ag_has(first, "- 作業中：入口を調べる")
+        assert ag_has(first, "### 前のセッション\n\n調べはじめました")
+        match f.a.agy.subtask(new) {
+            .Some(s) => assert s.access == gasho.managed.Access.Read && s.isolation == gasho.managed.Isolation.Worktree && s.foreign && !s.elsewhere && s.base.is_none() && s.commander
+            .None => assert false
+        }
+        assert ag_mode(f, new) == "default"
+
+        // As when it is handed on to a session of the same agent.
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, new, "続けて")
+        let (third, _) = ag_handed_on(mut f, new, h)
+        match f.a.agy.subtask(third) {
+            .Some(s) => assert s.access == gasho.managed.Access.Ask && s.isolation == gasho.managed.Isolation.Worktree && s.foreign && s.commander
+            .None => assert false
+        }
+        let key = ag_key(f, f.fk.count("session/new") - 1u64)
+        let t = ag_task(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"コード調査\"}]"), 0u64)
+        match f.a.agy.subtask(ag_str(t, "session")) {
+            .Some(s) => assert s.foreign && !s.commander
+            .None => assert false
+        }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::an_agent_that_is_allowed_more_than_the_session_is_no_candidate
+test "an agent that is allowed more than the session is no candidate" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let home = "${f.d.cfg.agy_home}/.gemini/antigravity-cli"
+        gasho.daemon.sessions.lt_mkdirs(home)
+        gasho.daemon.sessions.lt_write("$home/settings.json", "{\"permissions\":{\"allow\":[\"command(git push)\"]}}")
+        ag_claude_commander(mut f)
+        let h = ag_asked_of_claude(mut f)
+        assert ag_at(h, "candidates") == "[]"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::handoff::when_the_new_session_cannot_be_sent_its_first_message_every_subtask_stays_with_the_one_before
+test "when the new session cannot be sent its first message, every subtask stays with the one before" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let (old, key) = ag_commander(mut f)
+        let told = ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"終わった\",\"role\":\"実装\"},{\"prompt\":\"権限が要ること\",\"isolation\":\"read\",\"name\":\"確認待ち\",\"role\":\"実装\"},{\"prompt\":\"区切り：調べる\",\"isolation\":\"read\",\"name\":\"途中で終わる\",\"role\":\"実装\"}]")
+        let s0 = ag_str(told, "tasks.0.session")
+        let s1 = ag_str(told, "tasks.1.session")
+        let s2 = ag_str(told, "tasks.2.session")
+        assert ag_str(ag_sub(ag_collect(mut f, key, "{\"sessions\":[\"$s0\"]}"), s0), "status") == "done"
+        assert ag_until(mut f, { x => ag_asked(x, s1) != "" })
+        assert ag_writing(mut f, s2)
+        ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64)])
+        let h = ag_asked_after(mut f, old, "続けて")
+
+        let asked_so_far = f.fk.count("session/new")
+        f.fk.hold("session/new")
+        f.next += 1
+        let conn = f.next
+        let call = "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"起動中\",\"role\":\"実装\"}]}}"
+        assert gasho.daemon.on_control(mut f.d, mut f.l, conn, call).is_none()
+        assert ag_until(mut f, { x => x.fk.count("session/new") > asked_so_far })
+        let r = ag_ask(mut f, "in-long", "{\"type\":\"session.input\",\"requestId\":\"in-long\",\"sessionId\":\"$old\",\"text\":\"長く書いて\"}")
+        assert ag_at(r, "ok") == "true"
+        assert ag_writing(mut f, old)
+
+        // While the one before is being stopped, a subtask ends, and the person removes the new session.
+        let before: Vec<str> = []
+        for s in f.a.agy.sessions() { before.push(s.session_id.clone()) }
+        f.fk.hold("session/cancel")
+        let mark = gasho.daemon.sessions.lt_mark(f.d)
+        let id = ag_str(h, "id")
+        let to = ag_at(h, "candidates.0")
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"session.handoff\",\"requestId\":\"handing\",\"sessionId\":\"$old\",\"handoff\":\"$id\",\"to\":$to}")
+        assert ag_until(mut f, { x => x.fk.count("session/cancel") > 0u64 })
+        f.fk.let_go()
+        assert ag_until(mut f, { x => ag_idle(x, s2) })
+        let new: Vec<str> = []
+        for s in f.a.agy.sessions() { if !before.contains(s.session_id.clone()) { new.push(s.session_id.clone()) } }
+        assert new.len() == 1u64
+        let removed = new[0].clone()
+        let r = ag_ask(mut f, "remove", "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"$removed\"}")
+        assert ag_at(r, "ok") == "true"
+        f.fk.release_held("session/cancel")
+        assert ag_until(mut f, { x => !(gasho.daemon.sessions.lt_result(x.d, mark, "handing") is .Null) })
+        let r = gasho.daemon.sessions.lt_result(f.d, mark, "handing")
+        assert ag_at(r, "ok") == "false" && ag_str(r, "error").contains("送れなかった")
+
+        let all: Vec<str> = [s0.clone(), s1.clone(), s2.clone()]
+        assert ag_same(ag_started_by(f, old), all)
+        let mark = gasho.daemon.sessions.lt_mark(f.d)
+        f.fk.release_held("session/new")
+        assert ag_until(mut f, { x => ag_started_by(x, old).len() == 4u64 })
+        ag_pump(mut f, 500u64)
+        let r = ag_collect(mut f, key, "{\"waitSeconds\":0}")
+        assert ag_str(ag_sub(r, s0), "status") == "done" && ag_str(ag_sub(r, s1), "status") == "waiting" && ag_str(ag_sub(r, s2), "status") == "done"
+
+        // The same question is still there to answer, and all of them go to the one that takes the work on.
+        assert ag_str(ag_asked_about(mut f, old), "id") == id
+        let r = ag_answer(mut f, old, id, to)
+        assert ag_at(r, "ok") == "true"
+        assert ag_started_by(f, ag_str(r, "sessionId")).len() == 4u64
+        assert ag_started_by(f, old).is_empty()
+        assert ag_at(ag_shown(mut f, s1), "permissionRequests") != "null"
+        ag_pump(mut f, 500u64)
+        ag_close(move f)
+    }
+}
+
+/// The arguments of the MCP server of the session agy made last.
+priv fn ag_tools(f: AgFix) -> str {
+    let news = f.fk.received("session/new")
+    if news.is_empty() { return "".clone() }
+    ag_at(news[news.len() - 1u64], "params.mcpServers.0.args")
+}

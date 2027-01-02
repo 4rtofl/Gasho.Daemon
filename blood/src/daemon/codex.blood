@@ -481,6 +481,8 @@ priv fn do_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 .Some(f) => gasho.sessions.chat.ChatFolders { file: f.file.clone(), folders: f.folders.clone() }
                 .None => gasho.sessions.chat.ChatFolders { file: "".clone(), folders: Set.new() }
             }
+            // Over codex-acp (while the setting codex-acp is on) it is opened by the part of the agents over ACP, which
+            // takes the resume (antigravity.blood intercept) and comes here only for the app-server.
             run_job(mut d, mut l, c, .Resume { request_id: key, thread_id: thread_id, account: picked, folders: move folders })
         }
         .History { folder, subfolders } => {

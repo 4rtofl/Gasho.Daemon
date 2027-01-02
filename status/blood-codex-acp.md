@@ -22,7 +22,7 @@ codex-acp のセッション層は、Antigravity と同じ `gasho.antigravity` �
 ## unported
 
 - `codex_acp/tests.rs`・`fake.rs` の試験（`tests-codex-acp.tsv` の unported 45 件）と、`tests-codex.tsv`・`tests-session-read.tsv`・`tests-session-run.tsv`・`tests-system.tsv` の codex-acp の試験
-- Codex・ACP のセッションのオーケストレーションはつないであります。確かめた試験は `daemon/antigravity_orchestration_tests.blood` の分だけで、`tests-agents.tsv` の残りは移していません
+- Codex・ACP のセッションのオーケストレーションはつないであります。`tests-agents.tsv` の `antigravity::tests` と `daemon::antigravity::tests` は全部移しました（`daemon/antigravity_*_tests.blood`）。codex-acp で任せる・引き継ぐ流れそのものの試験はありません
 - 途中で切れた Codex のメッセージの全文（`codex.whole_texts`、`daemon/sessions_said.blood`）
 - `a_relay_runs_from_the_folder_of_the_version_that_started_it_which_an_update_keeps` の後半（`self_update::versions_in`）
 

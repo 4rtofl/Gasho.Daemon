@@ -660,6 +660,9 @@ pub fn Sessions.turn_ended(s: Sessions, id: str, serial: u64, prompt: u64, answe
     if answer is .Err(e) {
         if not_logged_in(e) { s.say(Happened.LoggedOut(t.account.clone())) }
     }
+    // Before the end of the turn is told: what is done then (the orchestration of a subtask, or of the one that gave
+    // it work) reads the usage limit the turn stopped at from what the daemon last read of the sessions.
+    s.changed()
     for e in t.events { s.say(Happened.Event(e.clone())) }
     if t.reply is .Some(r) {
         if !gasho.js.trim(r).is_empty() { s.say(Happened.TurnEnded { id: id.clone(), reply: r.clone() }) }

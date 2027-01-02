@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What this part calls of the parts that others port, under the names of the Rust version. Each is unported: it says so
-// once in the log and does nothing (or answers that there is none). The owner of each replaces it with its own.
+// What this part calls of the other parts of the daemon, under the names of the Rust version.
 
 namespace gasho.daemon.sessions
 
@@ -67,7 +66,14 @@ pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.Sess
 }
 
 pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    gasho.daemon.antigravity.view(d.antigravity, mut sessions)
+    let found: Vec<gasho.proto.SessionInfo> = []
+    gasho.daemon.antigravity.view(d.antigravity, mut found)
+    // A parent is told by the id it has now (launch.rs antigravity_view).
+    for i in found {
+        let info = i.clone()
+        if info.launched_by is .Some(lb) { info.launched_by = .Some(gasho.managed.parent_now(d.sessions.managed, lb.clone())) }
+        sessions.push(move info)
+    }
 }
 
 /// The folders of the sessions of the other agents, for the folders a session can be launched in.

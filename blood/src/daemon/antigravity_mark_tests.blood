@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the screens are told of the sessions of subtasks: SessionInfo.subtask (daemon/antigravity/tests/subtask.rs;
+// 4rtofl/Gasho.Daemon#554).
+namespace gasho.daemon.antigravity
+
+/// Whether the session `id` is marked as a subtask given as itself, its turn not ended.
+priv fn ag_marked_new(mut f: AgFix, id: str) -> bool needs { std.sys.Clock } { ag_mark(mut f, id) == "{\"firstSessionId\":\"$id\"}" }
+
+/// What orchestration_collect says the subtask `id` is.
+priv fn ag_status_of(mut f: AgFix, key: str, id: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    ag_str(ag_sub(ag_collect(mut f, key, "{\"sessions\":[\"$id\"]}"), id), "status")
+}
+
+/// A subtask of `agent` with `prompt`, started: its session.
+priv fn ag_given(mut f: AgFix, key: str, agent: str, prompt: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let t = ag_task(ag_delegate(mut f, key, "[{\"prompt\":\"$prompt\",\"isolation\":\"read\",\"agent\":\"$agent\",\"model\":\"$AG_CARBON\"}]"), 0u64)
+    assert ag_str(t, "status") == "started"
+    ag_str(t, "session")
+}
+
+/// Presses "止める" of the screen in the session `id`.
+priv fn ag_stop(mut f: AgFix, id: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let rid = "stop-${f.next}"
+    ag_at(ag_ask(mut f, rid, "{\"type\":\"session.interrupt\",\"requestId\":\"$rid\",\"sessionId\":\"$id\"}"), "ok") == "true"
+}
+
+// Rust: daemon::antigravity::tests::subtask::the_sessions_of_subtasks_are_marked_with_the_ids_given_for_them_and_no_other_session_is
+test "the sessions of subtasks are marked with the ids given for them, and no other session is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_repository(f)
+        let (parent, key) = ag_giving(mut f)
+        let told = ag_delegate(mut f, key, "[{\"prompt\":\"区切り：調べる\",\"isolation\":\"read\",\"role\":\"コード調査\"},{\"prompt\":\"区切り：直す\",\"isolation\":\"worktree\",\"name\":\"fix\",\"role\":\"実装\"}]")
+        for i in 0..2u64 { assert ag_marked_new(mut f, ag_str(ag_task(told, i), "session")) }
+        // One that it starts with `gasho-daemon session launch` is the work of a person's session, as it is itself.
+        let r = ag_value(ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\",\"launchedBy\":\"$parent\"}"))
+        assert ag_started_by(f, parent).len() == 3u64
+        assert ag_mark(mut f, parent) == "null"
+        assert ag_mark(mut f, ag_str(r, "sessionId")) == "null"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::subtask::a_subtask_is_marked_with_how_its_turn_ended_as_collect_tells_it_until_the_next_one_starts
+test "a subtask is marked with how its turn ended as collect tells it, until the next one starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        ag_qwen_found(mut f)
+        let key = ag_claude(mut f)
+        for agent in ["antigravity", "qwen"] {
+            // It ends its turn, and the next one.
+            let done = ag_given(mut f, key, agent, "区切り：調べる")
+            for next in ["区切り：続けて", ""] {
+                assert ag_writing(mut f, done)
+                assert ag_marked_new(mut f, done)
+                f.fk.let_go()
+                assert ag_ended(mut f, done, "done")
+                assert ag_status_of(mut f, key, done) == "done"
+                if !next.is_empty() { assert ag_send(mut f, done, next) }
+            }
+            // It waits for the person, who refuses.
+            let refused = ag_given(mut f, key, agent, "権限が要ること")
+            assert ag_until(mut f, { x => ag_asked(x, refused) != "" })
+            assert ag_marked_new(mut f, refused)
+            assert ag_refuse(mut f, refused)
+            assert ag_ended(mut f, refused, "failed")
+            assert ag_status_of(mut f, key, refused) == "failed"
+            // The person stops it before it said a word, and one that had begun its answer.
+            let silent = ag_given(mut f, key, agent, "権限が要ること")
+            assert ag_until(mut f, { x => ag_asked(x, silent) != "" })
+            assert ag_stop(mut f, silent)
+            assert ag_ended(mut f, silent, "failed")
+            assert ag_status_of(mut f, key, silent) == "failed"
+            let cut = ag_given(mut f, key, agent, "長く調べる")
+            assert ag_writing(mut f, cut)
+            assert ag_stop(mut f, cut)
+            assert ag_ended(mut f, cut, "failed")
+            assert ag_status_of(mut f, key, cut) == "failed"
+            // …and then has it go on.
+            assert ag_send(mut f, cut, "区切り：続けて")
+            assert ag_writing(mut f, cut)
+            assert ag_marked_new(mut f, cut)
+            f.fk.let_go()
+            assert ag_ended(mut f, cut, "done")
+        }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::subtask::the_sessions_a_subtask_went_through_are_marked_with_the_first_and_with_the_one_that_goes_on
+test "the sessions a subtask went through are marked with the first and with the one that goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let hydrogen = "gemini-4-hydrogen"
+        let f = ag_build(.Some(.Available), true)?
+        ag_spent(mut f, AG_CARBON, AG_QUOTA)
+        ag_spent(mut f, AG_NEON, AG_QUOTA)
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"下読み\",\"candidates\":[{\"agent\":\"antigravity\",\"model\":\"$AG_CARBON\"},{\"agent\":\"antigravity\",\"model\":\"$AG_NEON\"},{\"agent\":\"antigravity\",\"model\":\"$hydrogen\"}]}]}}")
+        let (parent, key) = ag_giving(mut f)
+        let first = ag_str(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"下読み\"}]"), "tasks.0.session")
+        assert ag_until(mut f, { x => ag_started_by(x, parent).len() == 3u64 })
+        let last = ""
+        for _ in 0..2000u64 {
+            if gasho.daemon.orchestration.handed_to(f.d, first) is .Some(now) {
+                if ag_str(ag_shown(mut f, now), "subtask.outcome") == "done" {
+                    last = now.clone()
+                    break
+                }
+            }
+            ag_pump(mut f, 5u64)
+        }
+        assert !last.is_empty()
+        let done = "{\"firstSessionId\":\"$first\",\"outcome\":\"done\"}"
+        let replaced = "{\"firstSessionId\":\"$first\",\"replacedBy\":\"$last\"}"
+        for s in ag_started_by(f, parent) {
+            let expected: str = if s == last { done.clone() } else { replaced.clone() }
+            assert ag_mark(mut f, s) == expected
+        }
+        // gasho-daemon starts again.
+        let f = ag_restart(move f)?
+        assert ag_started_by(f, parent).len() == 3u64
+        for s in ag_started_by(f, parent) {
+            let expected: str = if s == last { done.clone() } else { replaced.clone() }
+            assert ag_mark(mut f, s) == expected
+        }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::subtask::a_subtask_is_told_as_given_by_the_session_that_gave_it_once_that_has_another_id_after_clear
+test "a subtask is told as given by the session that gave it once that has another id after /clear" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_build(.Some(.Available), true)?
+        let key = ag_claude(mut f)
+        let id = ag_str(ag_delegate(mut f, key, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"コード調査\"}]"), "tasks.0.session")
+        assert ag_ended(mut f, id, "done")
+        assert f.d.sessions.managed.rekey("claude-1", "claude-2")
+        assert ag_str(ag_shown(mut f, id), "launchedBy.sessionId") == "claude-2"
+        assert ag_mark(mut f, id) == "{\"firstSessionId\":\"$id\",\"outcome\":\"done\"}"
+        ag_close(move f)
+    }
+}

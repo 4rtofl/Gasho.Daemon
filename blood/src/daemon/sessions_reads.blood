@@ -333,8 +333,14 @@ priv fn limits_lost(move job: LimitsJob) {
 }
 
 /// The limits of Codex or Antigravity came: told, and agy's kept for a while.
-pub fn limits_done(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, id: str, move codex: Option<gasho.proto.CodexLimits>, move antigravity: Option<gasho.proto.AntigravityUsage>, move error: Option<str>) {
-    if antigravity is .Some(a) { let _ = d.accounts.waiting.agy_cache.put(id.clone(), a.clone()) }
+pub fn limits_done(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, id: str, move codex: Option<gasho.proto.CodexLimits>, move antigravity: Option<gasho.proto.AntigravityUsage>, move error: Option<str>) needs { std.sys.Clock, std.sys.Stdio } {
+    if antigravity is .Some(a) {
+        let _ = d.accounts.waiting.agy_cache.put(id.clone(), a.clone())
+        gasho.daemon.orchestration.agy_limits_read(mut d, id, a.clone())
+    }
+    // Asked by the orchestration: nothing is told to the Gasho server.
+    if agent is .None { return }
+    if codex is .Some(c) { gasho.daemon.orchestration.codex_limits_read(mut d, id, .Ok(c.clone())) }
     limits_message(mut d, move agent, move account, move codex, move antigravity, move error)
 }
 
@@ -367,6 +373,18 @@ pub fn read_plan(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             .None
         }
     }
+}
+
+/// The usage limits of Antigravity's account `account`, for the orchestration: those told lately, else none while they
+/// are read (limits_done tells them).
+pub fn read_agy_plan(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, account: str) -> Option<gasho.proto.AntigravityUsage> needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    if d.accounts.waiting.agy_cache.get_cloned_str(account) is .Some(last) {
+        if gasho.time.now_ms() - last.at < gasho.accounts.AGY_KEEP_MS { return .Some(last.clone()) }
+    }
+    let kind = gasho.accounts.Agent.Antigravity
+    let job = LimitsJob { post: gasho.rt.post(l), agent: .None, account: .None, id: account.clone(), agy: true, env: d.accounts.book.env(kind, account), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, account) }
+    let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
+    .None
 }
 
 /// usage.get: the usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's default.
