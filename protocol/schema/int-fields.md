@@ -49,7 +49,9 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 335 | TokenUsage.cacheWrite | `usage.cache_creation_input_tokens` | daemon/src/tokens.ts:52 |
 | 337 | TokenUsage.cacheRead | `usage.cache_read_input_tokens` | daemon/src/tokens.ts:53 |
 
-## 整数（65 か所）
+## 整数（64 か所）
+
+`PushPayload.badge` は、Web Push の型とともに消した（4rtofl/Gasho.Daemon#685）。
 
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
@@ -69,7 +71,6 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 383 | MediaPart.offset | `Number.isSafeInteger` で確かめた要求の値 | daemon/src/media.ts:67 |
 | 407 | HookEvent.at | `Date.now()` | daemon/src/hooks.ts:74 ほか |
 | 445 | GashoNotification.at | HookEvent.at を写す | hub/src/notify.ts:49 |
-| 488 | PushPayload.badge | 数え上げ | hub/src/hub.ts:918-924 |
 | 492 | TokenDay.tokens | トークン数の和。hub で `Number.isSafeInteger` | daemon/src/tokens.ts:148, hub/src/hub.ts:381 |
 | 496 | MachineMemory.total | kB × 1024・`os.totalmem()` | daemon/src/memory.ts:14,40 |
 | 497 | MachineMemory.used | 整数どうしの差・積 | daemon/src/memory.ts:19,29 |

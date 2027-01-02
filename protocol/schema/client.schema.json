@@ -5036,23 +5036,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "type": {
-              "const": "presence",
-              "type": "string"
-            },
-            "visible": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "type",
-            "visible"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "beta": {
               "items": {
                 "type": "string"
@@ -5090,47 +5073,6 @@
           "required": [
             "type",
             "machine"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kinds": {
-              "items": {
-                "$ref": "#/definitions/NotificationKind"
-              },
-              "type": "array"
-            },
-            "subscription": {
-              "$ref": "#/definitions/PushSubscriptionInfo"
-            },
-            "type": {
-              "const": "push.subscribe",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "subscription",
-            "kinds"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "endpoint": {
-              "type": "string"
-            },
-            "type": {
-              "const": "push.unsubscribe",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "endpoint"
           ],
           "type": "object"
         },
@@ -6561,10 +6503,6 @@
               },
               "type": "array"
             },
-            "push": {
-              "$ref": "#/definitions/PushInfo",
-              "description": "Web Push for this browser (absent from a Gasho server older than Web Push)."
-            },
             "senju": {
               "description": "The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server).",
               "items": {
@@ -7412,23 +7350,6 @@
           "required": [
             "type",
             "plugin"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "push": {
-              "$ref": "#/definitions/PushInfo"
-            },
-            "type": {
-              "const": "push",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "push"
           ],
           "type": "object"
         },
@@ -14591,76 +14512,6 @@
         "number",
         "url",
         "repository"
-      ],
-      "type": "object"
-    },
-    "PushInfo": {
-      "additionalProperties": false,
-      "description": "Web Push on the Gasho server, as one browser sees it (docs/iphone.md).",
-      "properties": {
-        "publicKey": {
-          "description": "The VAPID public key to subscribe with (applicationServerKey), base64url.",
-          "type": "string"
-        },
-        "subscriptions": {
-          "description": "This browser's subscriptions (one per Service Worker), each with the kinds of notification it is sent.",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "endpoint": {
-                "type": "string"
-              },
-              "kinds": {
-                "items": {
-                  "$ref": "#/definitions/NotificationKind"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "endpoint",
-              "kinds"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "publicKey",
-        "subscriptions"
-      ],
-      "type": "object"
-    },
-    "PushSubscriptionInfo": {
-      "additionalProperties": false,
-      "description": "A browser's Web Push subscription, as PushSubscription.toJSON() gives it.",
-      "properties": {
-        "endpoint": {
-          "description": "The push service's URL for this subscription (https).",
-          "type": "string"
-        },
-        "keys": {
-          "additionalProperties": false,
-          "description": "base64url: the browser's P-256 public key (p256dh) and its 16-byte secret (auth).",
-          "properties": {
-            "auth": {
-              "type": "string"
-            },
-            "p256dh": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "p256dh",
-            "auth"
-          ],
-          "type": "object"
-        }
-      },
-      "required": [
-        "endpoint",
-        "keys"
       ],
       "type": "object"
     },
