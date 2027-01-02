@@ -217,3 +217,22 @@ async fn a_look_that_chromium_does_not_answer_is_made_again() {
     }
     assert_eq!(begun(&t, &mut chromium).await, 1 + 1 + 3);
 }
+
+// On a slow machine the picture of a look comes after it was made again: each of them gives one.
+#[tokio::test]
+async fn the_same_picture_from_each_look_made_again_is_not_another() {
+    let (mut t, mut chromium) = cast_tab();
+    for n in 1..=3 {
+        t.show(picture(n, "a"));
+    }
+    let at = Instant::now() + LULL * 2;
+    t.recast(at);
+    t.recast(at + RECAST * 20);
+    assert_eq!(begun(&t, &mut chromium).await, 3);
+    t.show(picture(4, "a"));
+    t.show(picture(5, "a"));
+    assert_eq!(t.latest.as_ref().map(|f| f.n), Some(3));
+    // Those looks have given theirs: what comes now is Chromium's own.
+    t.show(picture(6, "a"));
+    assert_eq!(t.latest.as_ref().map(|f| f.n), Some(6));
+}
