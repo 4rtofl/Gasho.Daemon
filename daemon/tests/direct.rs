@@ -109,7 +109,7 @@ impl Home {
         assert!(out.status.success(), "{out:?}");
     }
 
-    /// `gasho-daemon run`, once its control socket answers: it has started.
+    /// `gasho-daemon run`, once its control socket answers of the direct way: that has started.
     fn run(&self) -> Daemon {
         self.run_with(&[])
     }
@@ -130,10 +130,15 @@ impl Home {
             .spawn()
             .unwrap();
         let mut d = Daemon { child, log };
-        until("gasho-daemon's control socket", || {
+        let mut c = until("gasho-daemon's control socket", || {
             d.still_runs();
             UnixStream::connect(self.state().join("control.sock")).ok()
         });
+        c.set_read_timeout(Some(WAIT)).unwrap();
+        c.write_all(b"{\"op\":\"direct.status\"}\n").unwrap();
+        let mut said = String::new();
+        BufReader::new(c).read_line(&mut said).unwrap();
+        assert!(said.contains(r#""ok":true"#), "{said}");
         d
     }
 

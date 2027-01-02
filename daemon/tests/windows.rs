@@ -23,14 +23,29 @@ use gasho_os::{fs, process};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
-fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(90);
+const WAIT: Duration = Duration::from_secs(90);
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+fn until<T>(what: &str, f: impl FnMut() -> Option<T>) -> T {
+    until_or_tell(WAIT, LOOK_EVERY, what, || "no more is known".into(), f)
+}
+
+/// Looks `every` so often whether `f` finds it, for `limit` at most: then it fails with what it waited for and the state
+/// `now` tells, which has nothing of what was said or asked in it.
+fn until_or_tell<T>(
+    limit: Duration,
+    every: Duration,
+    what: &str,
+    now: impl Fn() -> String,
+    mut f: impl FnMut() -> Option<T>,
+) -> T {
+    let end = Instant::now() + limit;
     loop {
         if let Some(v) = f() {
             return v;
         }
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(50));
+        assert!(Instant::now() < end, "timed out waiting for {what}: {}", now());
+        thread::sleep(every);
     }
 }
 
@@ -40,6 +55,8 @@ struct Told {
     /// Every message of gasho-daemon but the sessions.
     got: Vec<Value>,
     sessions: HashMap<String, Value>,
+    /// When the sessions were told last.
+    told_at: Option<Instant>,
     /// The WebSockets opened so far.
     connections: usize,
     to_send: Vec<String>,
@@ -175,6 +192,7 @@ impl Hub {
         if !all && m["type"] != "sessions.changed" {
             return t.got.push(m);
         }
+        t.told_at = Some(Instant::now());
         if all {
             t.sessions.clear();
         }
@@ -203,9 +221,14 @@ impl Hub {
             format!("r{}", t.asked)
         };
         m["requestId"] = json!(id);
-        let what = format!("the answer to {m}");
+        // Not what it says: a message to an agent is in it.
+        let what = format!("the answer to {} ({id})", m["type"]);
+        let session = m["sessionId"].as_str().unwrap_or_default().to_string();
         self.send(m);
-        self.got(&what, |a| a["requestId"] == id.as_str())
+        self.until_of(&session, &what, || {
+            let t = self.lock();
+            t.got.iter().find(|a| a["requestId"] == id.as_str()).cloned()
+        })
     }
 
     /// Asks for what must go well; its result.
@@ -223,6 +246,44 @@ impl Hub {
 
     fn session(&self, id: &str) -> Option<Value> {
         self.lock().sessions.get(id).cloned()
+    }
+
+    /// What was told of a session last, for a wait that timed out: its state, and of its requests the tool and how
+    /// gasho-daemon knows of each (permissions.rs). Nothing of what was said or asked.
+    fn state_of(&self, id: &str) -> String {
+        let t = self.lock();
+        let state = match t.sessions.get(id) {
+            None if id.is_empty() => "none asked".into(),
+            None => format!("it is not among the {} sessions told", t.sessions.len()),
+            Some(s) => {
+                let asks = s["permissionRequests"].as_array().into_iter().flatten().map(|r| {
+                    let from = match r["id"].as_str().unwrap_or_default().split_once(':') {
+                        Some((from, _)) => format!("shown as {from}"),
+                        None => "held through its hook".into(),
+                    };
+                    format!("{} {from}", r["toolName"])
+                });
+                format!(
+                    "status {}, waiting for {}, pending inputs {}, requests [{}]",
+                    s["status"],
+                    s["waitingFor"],
+                    s["pendingInputs"],
+                    asks.collect::<Vec<_>>().join(", ")
+                )
+            }
+        };
+        let ago = t
+            .told_at
+            .map_or("never".into(), |at| format!("{:.1?} ago", at.elapsed()));
+        format!(
+            "session {id}: {state}; the sessions were told last {ago}, and connection {} is the latest",
+            t.connections
+        )
+    }
+
+    /// `until`, for what a session is to do: its state is told when it does not.
+    fn until_of<T>(&self, session: &str, what: &str, f: impl FnMut() -> Option<T>) -> T {
+        until_or_tell(WAIT, LOOK_EVERY, what, || self.state_of(session), f)
     }
 
     fn launch(&self, agent: &str, cwd: &Path) -> String {
@@ -249,7 +310,7 @@ impl Hub {
     }
 
     fn says(&self, session: &str, text: &str) {
-        until(text, || {
+        self.until_of(session, text, || {
             let found = self.conversation(session).contains(text);
             if !found {
                 thread::sleep(Duration::from_millis(300));
@@ -258,14 +319,33 @@ impl Hub {
         });
     }
 
-    /// A message and its answer, then a tool the session asks for, allowed and denied: in `session`.
+    /// Waits for `limit` at most until no request is left in `session`, after one was answered with `decision`.
+    fn question_ends(&self, session: &str, decision: &str, limit: Duration) {
+        let what = format!("the end of the question answered with {decision}");
+        until_or_tell(
+            limit,
+            LOOK_EVERY,
+            &what,
+            || self.state_of(session),
+            || {
+                let s = self.session(session)?;
+                s["permissionRequests"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+                    .then_some(())
+            },
+        );
+    }
+
+    /// A message and its answer, then a tool the session asks for, allowed and denied, and a message and its answer
+    /// after that: in `session`.
     fn talks_and_asks(&self, session: &str) {
         self.input(session, "窓から一言");
         self.says(session, "「窓から一言」を受け取りました");
         self.says(session, "これはモックのエージェントの返事です");
         for (decision, after) in [("allow", "gasho-mock.txt を作りました"), ("deny", "")] {
             self.input(session, &format!("/mock:ask {decision}"));
-            let asked = until("the question", || {
+            let asked = self.until_of(session, &format!("the question to {decision}"), || {
                 let s = self.session(session)?;
                 let asked = s["permissionRequests"].as_array()?.first()?.clone();
                 Some(asked)
@@ -274,15 +354,12 @@ impl Hub {
             self.command(json!({
                 "type": "permission.answer", "sessionId": session, "permissionId": asked["id"], "decision": decision,
             }));
-            until("the end of the question", || {
-                let s = self.session(session)?;
-                s["permissionRequests"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
-                    .then_some(())
-            });
+            self.question_ends(session, decision, WAIT);
             self.says(session, after);
         }
+        // The turn that was denied has ended, and the session goes on.
+        self.input(session, "窓からもう一言");
+        self.says(session, "「窓からもう一言」を受け取りました");
     }
 
     /// What a terminal drew so far.
@@ -392,6 +469,42 @@ impl Machine {
         self.registration().with_file_name("direct.sock")
     }
 
+    /// Connects to the direct way as it opens. Whoever can connect is told that it is open, by gasho-daemon itself: its
+    /// control socket answers before, and what is asked there meanwhile waits for the direct way.
+    fn direct_opens(&self) -> LocalStream {
+        let control = self.registration().with_file_name("control.sock");
+        let connects = |file: &Path| LocalStream::connect(file).ok();
+        let open = || connects(&self.direct_socket()).is_some();
+        let mut asked = until_or_tell(
+            WAIT,
+            // It is a matter of some 10 ms which of them answers first.
+            Duration::from_millis(1),
+            "the control socket",
+            || format!("the direct way is open: {}", open()),
+            || {
+                let open = open();
+                let c = connects(&control);
+                assert!(
+                    c.is_some() || !open,
+                    "the direct way is open, but the control socket does not answer yet: `direct status` would say \
+                     that gasho-daemon does not run"
+                );
+                c
+            },
+        );
+        asked.set_read_timeout(Some(WAIT)).unwrap();
+        asked.write_all(b"{\"op\":\"direct.status\"}\n").unwrap();
+        let mut said = String::new();
+        BufReader::new(asked).read_line(&mut said).unwrap();
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            (&said["enabled"], &said["open"]),
+            (&json!(true), &json!(true)),
+            "{said}"
+        );
+        LocalStream::connect(self.direct_socket()).unwrap()
+    }
+
     /// Registered with `hub`, and connected to it.
     fn connected(name: &str, hub: &Hub) -> (Machine, Daemon) {
         let m = Machine::new(name);
@@ -403,6 +516,23 @@ impl Machine {
 }
 
 impl Machine {
+    /// Prints the state each Claude Code wrote last in its file, for a test that failed: gasho-daemon reads it there.
+    fn show_states(&self) {
+        let files = walk(&self.home).into_iter();
+        for file in files.filter(|f| f.parent().is_some_and(|d| d.ends_with("claude/sessions"))) {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let s: Value = serde_json::from_str(&text).unwrap_or_default();
+            println!(
+                "the state in {}: session {}, status {}, waiting for {}, since {}",
+                file.display(),
+                s["sessionId"],
+                s["status"],
+                s["waitingFor"],
+                s["statusUpdatedAt"]
+            );
+        }
+    }
+
     /// Prints what the terminals of the sessions show, for a test that failed.
     fn show_screens(&self) {
         for socket in walk(&self.home) {
@@ -423,6 +553,7 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         if thread::panicking() {
+            self.show_states();
             self.show_screens();
         }
         // The hosts of the sessions go on without gasho-daemon: each is told to end.
@@ -739,6 +870,42 @@ fn sessions_go_on_while_gasho_daemon_is_started_again() {
     hub.talks_and_asks(&codex);
 }
 
+// The condition 3 of 4rtofl/Gasho.Daemon#671: what a wait that times out says tells where it went wrong.
+#[test]
+fn a_wait_that_times_out_says_what_it_waited_for_and_the_state_then_but_not_what_was_asked() {
+    let hub = Hub::start();
+    let told = |requests: Value| {
+        hub.keep(json!({ "type": "sessions", "sessions": [{
+            "sessionId": "s1", "status": "waiting", "waitingFor": "permission prompt", "title": "ひみつの話",
+            "permissionRequests": requests,
+        }] }));
+    };
+    let fails = |session: &str| {
+        let wait = || hub.question_ends(session, "deny", Duration::from_millis(1));
+        let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wait)).unwrap_err();
+        *why.downcast::<String>().unwrap()
+    };
+    let asks = |id: &str| json!([{ "id": id, "toolName": "Bash", "input": "touch ひみつ", "summary": "touch ひみつ" }]);
+    for (id, from) in [
+        ("dialog:toolu_1", "shown as dialog"),
+        ("0b0e9a4c", "held through its hook"),
+    ] {
+        told(asks(id));
+        let said = fails("s1");
+        for part in [
+            "timed out waiting for the end of the question answered with deny: session s1: ",
+            r#"status "waiting", waiting for "permission prompt""#,
+            &format!(r#"requests ["Bash" {from}]"#),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("ひみつ"), "{said}");
+    }
+    assert!(fails("s2").contains("it is not among the 1 sessions told"));
+    told(json!([]));
+    hub.question_ends("s1", "deny", Duration::from_millis(1));
+}
+
 /// Runs `f` as the other user CI makes on this machine; None where there is none.
 fn as_another_user<T>(f: impl FnOnce() -> T) -> Option<T> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -778,12 +945,12 @@ fn the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server() {
     m.direct("enable");
     let mut d = m.run();
     let socket = m.direct_socket();
-    let mut c = until("the direct way", || LocalStream::connect(&socket).ok());
-    assert!(
-        m.direct("status").starts_with("enabled: open at "),
-        "{}",
-        m.direct("status")
-    );
+    // Before it can be used, its state can be asked all the same.
+    let status = m.direct("status");
+    assert!(status.starts_with("enabled"), "{status}");
+    let mut c = m.direct_opens();
+    let status = m.direct("status");
+    assert!(status.starts_with("enabled: open at "), "{status}");
     c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     c.write_all(b"GET /api/health HTTP/1.1\r\nhost: gasho\r\nconnection: close\r\n\r\n")
         .unwrap();

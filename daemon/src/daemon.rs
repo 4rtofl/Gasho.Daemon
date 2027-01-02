@@ -346,8 +346,8 @@ pub struct Daemon {
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
     guide: Mutex<Arc<Guide>>,
-    /// The direct way, when it is not connected to a Gasho server (direct.rs).
-    direct: std::sync::OnceLock<Arc<crate::direct::Direct>>,
+    /// The direct way, when it is not connected to a Gasho server (direct.rs): once it has started.
+    direct: tokio::sync::SetOnce<Arc<crate::direct::Direct>>,
     /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
     me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
@@ -620,7 +620,7 @@ impl Daemon {
             trusts: orchestration::trust::Trusts::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
-            direct: std::sync::OnceLock::new(),
+            direct: tokio::sync::SetOnce::new(),
             me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
@@ -718,13 +718,12 @@ impl Daemon {
         // After the sessions of Codex kept are loaded: their attachments stay.
         d.prune_attachments();
 
-        if d.cfg.direct {
-            let _ = d
-                .direct
-                .set(crate::direct::Direct::start(&d, connector, events_tx).await);
+        let direct = if d.cfg.direct {
+            Some((connector, events_tx))
         } else {
             hub_client::connect(connector, url, hello, events_tx, follow);
-        }
+            None
+        };
         tokio::spawn(crate::direct::wait_for_children());
         d.tell_memory();
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
@@ -741,6 +740,14 @@ impl Daemon {
         // After the hooks: no other gasho-daemon runs with this state folder.
         spawn(&d, |d| async move { d.sweep_copies().await });
         d.start_control().await;
+        // After the control socket: whoever can connect directly is told so by `gasho-daemon direct status`, which takes
+        // a gasho-daemon whose control socket does not answer for one that does not run. What it wrote for the next
+        // start until then is read here.
+        if let Some((connector, events_tx)) = direct {
+            let _ = d
+                .direct
+                .set(crate::direct::Direct::start(&d, connector, events_tx).await);
+        }
         d.start_refreshing();
         let watcher = d.watch_sessions();
         d.state.lock().unwrap().watching = watcher.is_some();
@@ -898,11 +905,13 @@ impl Daemon {
         std::process::exit(crate::self_update::UPDATE_EXIT_CODE);
     }
 
-    /// `direct.enable`, `direct.disable` and `direct.status` of the control socket.
+    /// `direct.enable`, `direct.disable` and `direct.status` of the control socket, which answers before the direct way
+    /// has started: they wait for it.
     pub(crate) async fn control_direct(&self, op: &str) -> Value {
-        match self.direct.get() {
-            Some(d) => d.control(op).await,
-            None => crate::direct::control_registered(op, self.cfg.server.as_deref()),
+        if self.cfg.direct {
+            self.direct.wait().await.control(op).await
+        } else {
+            crate::direct::control_registered(op, self.cfg.server.as_deref())
         }
     }
 
