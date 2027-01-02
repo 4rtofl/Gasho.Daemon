@@ -68,6 +68,13 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Result<String, RunError> {
     git_with(cwd, args, &[]).await
 }
 
+/// `git`, for a repository inside a session's folder, whose config no one was asked about: nothing is fetched into
+/// it, since a fetch runs the commands its config names (a partial clone fetches the objects it lacks as it is read).
+/// ":" allows no protocol and comes before the config; GIT_NO_LAZY_FETCH stops the fetch itself where git knows it.
+pub async fn git_of_nested(cwd: &Path, args: &[&str]) -> Result<String, RunError> {
+    git_with(cwd, args, &[("GIT_ALLOW_PROTOCOL", ":"), ("GIT_NO_LAZY_FETCH", "1")]).await
+}
+
 /// `git`, with `env` too.
 async fn git_with(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, RunError> {
     let cwd = cwd.to_string_lossy();

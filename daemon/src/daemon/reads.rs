@@ -22,7 +22,7 @@ use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::folder_list::{READ_TIMEOUT, list_folders};
 use crate::git::{github_repo_of, nested_repos};
-use crate::git_graph::read_git_graph;
+use crate::git_graph::{read_git_graph, read_nested_git_graph};
 use crate::log;
 use crate::media::{MediaFailed, file_in, mime_of, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
@@ -455,7 +455,16 @@ impl Daemon {
         let (graph, error) = match self.repo_dir(&session_id, repo.as_deref()).await {
             Err(e) => (None, Some(e)),
             Ok(dir) => {
-                let (graph, github) = tokio::join!(read_git_graph(&dir), self.github_of(&dir));
+                // With `repo`, one inside the session's folder, whose config no one was asked about.
+                let nested = repo.is_some();
+                let read = async {
+                    if nested {
+                        read_nested_git_graph(&dir).await
+                    } else {
+                        read_git_graph(&dir).await
+                    }
+                };
+                let (graph, github) = tokio::join!(read, self.github_of(&dir));
                 match graph {
                     Ok(mut g) => {
                         g.github = github;
