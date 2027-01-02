@@ -94,8 +94,9 @@ pub struct Target {
     recasts: u32,
     /// How many have come since it was begun.
     row: u32,
-    /// It was begun again to see whether the last one was dropped.
-    looks: bool,
+    /// How often it was begun without the picture that Chromium gives as it begins. On a slow machine that comes after
+    /// it was begun again, and then one comes of each.
+    begun: u32,
 }
 
 pub struct Tab {
@@ -340,7 +341,7 @@ impl Tab {
             recast: None,
             recasts: 0,
             row: 0,
-            looks: false,
+            begun: 0,
         });
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -414,7 +415,7 @@ impl Tab {
             return;
         }
         let before = std::mem::replace(&mut t.cast, want);
-        (t.recasts, t.row, t.looks) = (0, 0, false);
+        (t.recasts, t.row, t.begun) = (0, 0, 0);
         self.latest = None;
         if before.is_some() {
             self.tell("Page.stopScreencast", json!({}));
@@ -428,6 +429,7 @@ impl Tab {
         let Some(t) = &mut self.target else { return };
         t.recast = t.cast.map(|_| Instant::now() + RECAST * (1 << t.recasts.min(4)));
         if let Some((size, level)) = t.cast {
+            t.begun += 1;
             let (quality, part) = LEVELS[level];
             // Chromium draws with process::FINENESS: no picture is finer.
             let scale = size.scale.min(super::process::FINENESS) * part;
@@ -441,14 +443,15 @@ impl Tab {
 
     /// Takes a picture that came. After a row in which Chromium may have dropped the last, `recast` is when to look.
     pub fn show(&mut self, frame: Frame) {
-        let mut looked = false;
+        let mut as_begun = false;
         if let Some(t) = &mut self.target {
-            looked = std::mem::take(&mut t.looks);
+            as_begun = t.begun > 0;
+            t.begun = t.begun.saturating_sub(1);
             t.row += 1;
             t.recast = (t.row >= ON_THEIR_WAY).then(|| Instant::now() + LULL);
         }
         // None was dropped: what the views have is the last.
-        if looked && self.latest.as_ref().is_some_and(|l| l.is_as(&frame)) {
+        if as_begun && self.latest.as_ref().is_some_and(|l| l.is_as(&frame)) {
             return;
         }
         self.latest = Some(Arc::new(frame));
@@ -461,7 +464,7 @@ impl Tab {
             && t.recast.is_some_and(|at| at <= now)
         {
             if t.row > 0 {
-                (t.recasts, t.row, t.looks) = (0, 0, true);
+                (t.recasts, t.row) = (0, 0);
             } else {
                 t.recasts += 1;
             }
