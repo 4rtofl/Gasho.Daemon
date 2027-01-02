@@ -188,6 +188,9 @@ test "a message sent while agy works joins the turn" {
         let id = s.launch()
         let _ = s.send(id, "長く書いて")
         assert s.until({ x => x.fk.count("session/prompt") == 1 })
+        // Rust's test runs the stand-in and the daemon on one thread, so the text written before the second message has
+        // been read by then. Here they are threads: wait for it.
+        assert s.until({ x => fk_being_written(x, id) == "書きはじめ。" })
         let r = s.send(id, "ついでにこれも")
         assert r.ok && r.queued.is_none()
         assert s.until({ x => x.fk.count("session/prompt") == 2 })
