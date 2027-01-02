@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+name: ATDD
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atdd-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # The tests of scripts/atdd, with cargo on small workspaces they make.
+  scripts:
+    name: ATDD の試験
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test scripts/atdd/*.test.ts
