@@ -174,6 +174,49 @@ fn the_control_socket_neither_grants_screens_nor_sets_a_senjus_policy() {
     }
 }
 
+// 4rtofl/Gasho.Epic#1842: a session that runs `gasho-daemon session` would widen its own permissions.
+#[test]
+fn the_control_socket_and_the_session_commands_have_no_way_to_change_the_permissions_of_a_session() {
+    for op in [
+        "session.setPermissions",
+        "session.permissions",
+        "session.set-permissions",
+    ] {
+        let req = json!({ "op": op, "sessionId": "s", "permission": "full-access" });
+        assert!(parse_request(&req).unwrap_err().contains("unknown op"), "{op}");
+    }
+    // Nor do the ops there are pass it on.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.input", "sessionId": "s", "text": "t", "permission": "full-access" })),
+        Ok(json!({ "op": "session.input", "sessionId": "s", "text": "t" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "permission": "full-access" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
+    rt().block_on(async {
+        let asked = RefCell::new(Vec::new());
+        let p = printed();
+        let io = cli(
+            |req| {
+                asked.borrow_mut().push(req);
+                boxed(async { Ok(json!({ "ok": true, "sessions": [] })) })
+            },
+            p,
+        );
+        for name in ["permissions", "permission", "set-permissions", "setPermissions"] {
+            let e = session_command(&args(&[name, "s", "full-access"]), &io)
+                .await
+                .unwrap_err();
+            assert!(e.starts_with("usage:"), "{name}: {e}");
+        }
+        assert!(asked.borrow().is_empty());
+    });
+    let commands: Vec<&str> = SESSION_USAGE.lines().filter(|l| l.starts_with("  session ")).collect();
+    assert!(commands.len() > 1);
+    assert!(!commands.iter().any(|l| l.to_lowercase().contains("permission")));
+}
+
 #[test]
 fn parse_request_keeps_only_the_fields_of_each_op() {
     assert_eq!(

@@ -85,6 +85,8 @@ struct FakeHost {
     /// What was asked to be started, and to be removed when it is not used.
     launched: Mutex<Vec<LaunchOptions>>,
     removed: Mutex<Vec<RemoveUnused>>,
+    /// The commands handed to gasho-daemon.
+    commands: Mutex<Vec<Value>>,
     /// The command.result of both and of the commands, and what the worktree is used by.
     answer: Mutex<Value>,
     /// They are answered once this has a permit, when it is set.
@@ -162,7 +164,8 @@ impl PartHost for FakeHost {
             name.into()
         }
     }
-    fn command(&self, _m: Value) -> BoxFuture<'static, CommandResult> {
+    fn command(&self, m: Value) -> BoxFuture<'static, CommandResult> {
+        self.commands.lock().unwrap().push(m);
         self.answered()
     }
 }
@@ -228,6 +231,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         claude: fake_claude(dir.path()),
         asked: Arc::default(),
         stopped: Arc::default(),
+        commands: Mutex::default(),
         sessions: Mutex::new(vec![Session {
             id: "s1".into(),
             machine: "m1".into(),
