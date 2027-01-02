@@ -578,7 +578,7 @@ priv fn respond(mut d: gasho.daemon.Daemon, request_id: str, move result: Option
 }
 
 /// The session a plugin's call names, as this daemon tracks it.
-priv fn session_wire(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionWire> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+fn session_wire(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionWire> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let all = gasho.daemon.sessions.plugin_sessions(mut d)
     for s in all {
         if s.session_id != id { continue }
@@ -1033,6 +1033,8 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             respond(mut d, w.request_id, .None, .Some(NO_ANSWER.clone()))
             return
         }
+    } else if name == "plugins.command" {
+        command_overdue(mut d, arg)
     } else if name == "plugins.wasm" {
         // The components' timer: what is due is done after the event (after_event).
     } else if name == "plugins.views" {

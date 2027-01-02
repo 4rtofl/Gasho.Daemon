@@ -10,6 +10,8 @@ namespace gasho.daemon.plugins
 
 const VIEW_WAIT_MS: u64 = 60000u64
 const COMMAND_ID: str = "wasm-plugin-"
+/// How long a command run for a component may take.
+const COMMAND_WAIT_MS: u64 = 600000u64
 const NOT_ON: str = "この working server では、wasm のプラグインを動かせません（GASHO_PLUGINS=none）。"
 const NOT_CONNECTED: str = "Gasho サーバーとつながっていないので、どの画面に出ているか分かりません。"
 const JUST_CONNECTED: str = "Gasho サーバーとつながり直したばかりなので、どの画面に出ているか分かりません。"
@@ -394,13 +396,16 @@ pub fn ask_copy(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 // ---- The messages of the screens --------------------------------------------------------------------------------------
 
-priv fn session_named(d: gasho.daemon.Daemon, id: Option<str>) -> Option<gasho.wasm.Session> {
-    if id is .Some(id) {
-        for s in d.plugins.wasm.world.sessions {
-            if s.id == id { return .Some(s.clone()) }
+/// The session a view names, as the components are given it (daemon.rs component_session): what the screens' parts are
+/// told of it, which the host completes with what the list says.
+priv fn session_named(mut d: gasho.daemon.Daemon, id: Option<str>) -> Option<gasho.wasm.Session> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match id {
+        .Some(id) => match session_wire(mut d, id) {
+            .Some(w) => .Some(session_of(d.cfg.machine_id, gasho.proto.SessionWire.write(w)))
+            .None => .None
         }
+        .None => .None
     }
-    .None
 }
 
 priv fn worktree_named(d: gasho.daemon.Daemon, path: Option<str>) -> Option<gasho.wasm.Worktree> {
@@ -412,7 +417,7 @@ priv fn worktree_named(d: gasho.daemon.Daemon, path: Option<str>) -> Option<gash
     .None
 }
 
-fn view_context(d: gasho.daemon.Daemon, v: gasho.proto.PluginViewContext) -> gasho.wasm.ViewContext {
+fn view_context(mut d: gasho.daemon.Daemon, v: gasho.proto.PluginViewContext) -> gasho.wasm.ViewContext needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let params: Vec<(str, str)> = Vec.new()
     if v.params is .Some(m) {
         let names: Vec<str> = Vec.new()
@@ -425,7 +430,8 @@ fn view_context(d: gasho.daemon.Daemon, v: gasho.proto.PluginViewContext) -> gas
         .Some(a) => .Some((a.name.clone(), a.url.clone(), a.media_type.clone()))
         .None => Option.None
     }
-    gasho.wasm.ViewContext { slot: v.slot.clone(), id: v.id.clone(), params: params, session: session_named(d, v.session_id), worktree: worktree_named(d, v.worktree), selected_text: v.selected_text.clone(), reply_text: v.reply_text.clone(), text_before: v.text_before.clone(), text_after: v.text_after.clone(), file_path: v.file_path.clone(), attachment: attachment, drafts: match v.drafts { .Some(x) => x.clone(), .None => Vec.new() }, app: gasho.pluginhost.app_of(v.app) }
+    let named = session_named(mut d, v.session_id)
+    gasho.wasm.ViewContext { slot: v.slot.clone(), id: v.id.clone(), params: params, session: named, worktree: worktree_named(d, v.worktree), selected_text: v.selected_text.clone(), reply_text: v.reply_text.clone(), text_before: v.text_before.clone(), text_after: v.text_after.clone(), file_path: v.file_path.clone(), attachment: attachment, drafts: match v.drafts { .Some(x) => x.clone(), .None => Vec.new() }, app: gasho.pluginhost.app_of(v.app) }
 }
 
 priv fn refuse_view(mut d: gasho.daemon.Daemon, request_id: str, tree: bool) {
@@ -445,7 +451,7 @@ fn on_view_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
                 refuse_view(mut d, r.request_id, true)
             } else {
                 look_now(mut d)
-                let view = view_context(d, r.r#view)
+                let view = view_context(mut d, r.r#view)
                 d.plugins.wasm.render(r.request_id, r.plugin, r.instance, move view)
             }
         }
@@ -454,7 +460,7 @@ fn on_view_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
                 refuse_view(mut d, r.request_id, true)
             } else {
                 look_now(mut d)
-                let session = session_named(d, r.session_id)
+                let session = session_named(mut d, r.session_id)
                 let worktree = worktree_named(d, r.worktree)
                 d.plugins.wasm.contributions(r.request_id, r.plugin, r.place, move session, move worktree, gasho.pluginhost.app_of(r.app))
             }
@@ -464,7 +470,7 @@ fn on_view_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
                 refuse_view(mut d, r.request_id, false)
             } else {
                 look_now(mut d)
-                let session = session_named(d, r.session_id)
+                let session = session_named(mut d, r.session_id)
                 let worktree = worktree_named(d, r.worktree)
                 d.plugins.wasm.view_event(r.request_id, r.plugin, r.instance.clone(), r.place.clone(), move session, move worktree, gasho.proto.PluginUiEvent.write(r.event))
             }
@@ -516,7 +522,7 @@ fn fetch_component(url: str, bearer: str) -> Result<Vec<u8>, str> needs { std.sy
     let headers: Vec<gasho.http.Header> = [gasho.http.Header { name: "Authorization".clone(), value: "Bearer $bearer" }, gasho.http.Header { name: "User-Agent".clone(), value: "gasho-daemon/${gasho.daemon.DAEMON_VERSION}" }]
     let r = gasho.http.Request { url: url.clone(), headers: move headers, timeout_ms: FETCH_TIMEOUT_MS, max_body: FETCH_MAX }
     match try gasho.http.request(r) {
-        .Ok(res) => if res.status >= 200 && res.status < 300 {
+        .Ok(res) => if res.status == 200 {
             .Ok(res.body.clone())
         } else {
             .Err("component を受け取れませんでした：HTTP ${res.status}")
@@ -648,6 +654,7 @@ priv fn ask_command(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         .Ok(m) => {
             d.plugins.commands.push((id.clone(), req))
             d.hub.ask(id)
+            gasho.rt.after(mut l, "plugins.command", id, COMMAND_WAIT_MS, 0u64)
             gasho.daemon.on_message(mut d, mut l, m.clone())
         }
         .Err(e) => d.plugins.wasm.commanded(req, result_value(false, .Some(e.message.clone())), .None)
@@ -676,6 +683,17 @@ priv fn take_answers(mut d: gasho.daemon.Daemon) needs { std.sys.Net, std.sys.Dn
     }
 }
 
+/// A command a component asked for was not answered in time.
+fn command_overdue(mut d: gasho.daemon.Daemon, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    for k in 0..d.plugins.commands.len() {
+        let (n, req) = d.plugins.commands[k].clone()
+        if n != id { continue }
+        let _ = try d.plugins.commands.remove(k)
+        d.plugins.wasm.commanded(req, result_value(false, .Some("gasho-daemon が答えませんでした。".clone())), .None)
+        return
+    }
+}
+
 /// Why the worktree whose top folder is `top` is used; None when it is not (plugin_work.rs used_by). `scheduled`: the
 /// sessions with a message to be sent later.
 priv fn used_by(i: gasho.json.Value, scheduled: Vec<str>, unused_for_ms: u64, now: i64) -> Option<str> {
@@ -694,8 +712,9 @@ priv fn used_by(i: gasho.json.Value, scheduled: Vec<str>, unused_for_ms: u64, no
         .Some(w) => text_at(w, "for")
         .None => .None
     }
+    // The later of the two (a resumed session may have started after it last did anything).
     let last = match number_at(i, "lastActivityAt") {
-        .Some(x) => Option.Some(x)
+        .Some(x) => Option.Some(std.num.max(x, number_at(i, "startedAt") ?? x))
         .None => number_at(i, "startedAt")
     }
     let recent = match last {
@@ -880,7 +899,13 @@ priv fn tell_messages(mut d: gasho.daemon.Daemon, req: u64, session: str, max: u
 priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move w: gasho.daemon.components.Want) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move w {
         .Fetch { plugin, serial, sha256 } => {
-            let server = match try gasho.config.server_url(d.cfg.hub_url) { .Ok(s) => s, .Err(_) => "".clone() }
+            let server = match try gasho.config.server_url(d.cfg.hub_url) {
+                .Ok(s) => s
+                .Err(e) => {
+                    d.plugins.wasm.fetched(plugin, serial, sha256, .Err("component を受け取れませんでした：${e.message}"))
+                    return
+                }
+            }
             let job = FetchJob { post: gasho.rt.post(l), url: "$server/plugins/$plugin/components/$sha256", bearer: "${d.cfg.machine_id}.${d.cfg.token}", plugin: plugin.clone(), serial: serial, sha256: sha256.clone() }
             if !gasho.rt.spawn(mut l, move job, fetch_thread, fetch_lost) {
                 d.plugins.wasm.fetched(plugin, serial, sha256, .Err("component を受け取れませんでした：thread".clone()))

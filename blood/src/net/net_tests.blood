@@ -23,6 +23,8 @@ priv fn serve(move listener: std.os.Fd) -> u64 needs { std.sys.Net } {
                 std.sys.Net.send(c, std.bytes.of_str("6\r\n world\r\n0\r\n\r\n"))?
             } else if head.starts_with("GET /moved") {
                 std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 302 Found\r\nLocation: /gz\r\nContent-Length: 0\r\n\r\n"))?
+            } else if head.starts_with("GET /gz") && head.contains("Bearer secret") {
+                std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\ncredentials"))?
             } else if head.starts_with("GET /gz") {
                 let body = std.compress.gzip.compress(std.bytes.of_str("zipped text"))
                 std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${body.len()}\r\n\r\n"))?
@@ -72,6 +74,16 @@ priv fn get(url: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std
     }
 }
 
+priv fn get_as(url: str, authorization: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    try {
+        let headers: Vec<gasho.http.Header> = [gasho.http.Header { name: "Authorization".clone(), value: authorization.clone() }]
+        let r = gasho.http.request(gasho.http.Request { url: url.clone(), headers: move headers, timeout_ms: 5000u64 })?
+        "${r.status} ${r.text()}"
+    } catch {
+        Bad { message } => "error: $message"
+    }
+}
+
 priv fn talk(mut s: gasho.ws.Socket, text: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { Bad } {
     s.send_text(text)?
     let got = ""
@@ -110,7 +122,8 @@ priv fn drive(port: u16) -> Seen needs { std.sys.Net, std.sys.Dns, std.sys.Poll,
     let big = ""
     for _ in 0..7000 { big.push("0123456789") }
     let chunked = get("$base/chunked")
-    let moved = get("$base/moved")
+    // With credentials, which are not carried to where the redirect leads.
+    let moved = get_as("$base/moved", "Bearer secret")
     let refused = get("http://localhost:1/x")
     let ws = try {
         let s = gasho.ws.open("ws://127.0.0.1:$port/ws/daemon", after_ms(5000u64))?

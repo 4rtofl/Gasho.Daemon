@@ -92,13 +92,6 @@ priv fn repo_parent_of(p: str) -> Option<str> {
     if i <= 1 { .Some("/".clone()) } else { .Some(p[0..i - 1].clone()) }
 }
 
-priv fn repo_name_of(p: str) -> str {
-    let b = std.bytes.of_str(p)
-    let i = b.len()
-    while i > 0 && b[i - 1] != '/' { i -= 1 }
-    p[i..p.len()].clone()
-}
-
 priv fn repo_joined(dir: str, name: str) -> str {
     if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
 }
@@ -201,10 +194,17 @@ priv fn repo_stamp_of(m: std.sys.Stat) -> str {
 /// None where nothing is. The links of the folders above it are followed, not the last one's.
 pub fn RepoFiles.stat(f: RepoFiles, path: str) -> Result<Option<FileStat>, str> needs { std.sys.Fs } {
     let _ = repo_absolute(path)?
-    let last = repo_name_of(path)
-    let by_parent = !last.is_empty() && last != "." && last != ".." && path != "/"
+    // The parts as std::path::Path has them: without empty parts and ".", so that "a/" names the link a itself.
+    let parts: Vec<str> = []
+    for p in path.split("/") {
+        if !p.is_empty() && p != "." { parts.push(p.clone()) }
+    }
+    let by_parent = parts.len() > 0 && parts[parts.len() - 1] != ".."
+    let last: str = if by_parent { parts[parts.len() - 1].clone() } else { "".clone() }
     let from: str = if by_parent {
-        match repo_parent_of(path) { .Some(p) => p.clone(), .None => path.clone() }
+        let above = "".clone()
+        for i in 0..parts.len() - 1 { above = "$above/${parts[i]}" }
+        if above.is_empty() { "/".clone() } else { above }
     } else {
         path.clone()
     }

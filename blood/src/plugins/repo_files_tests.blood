@@ -263,3 +263,18 @@ test "a file written anew or replaced has another stamp" {
         assert repo_stamp(f, p) != second
     }
 }
+
+// std::path::Path: a trailing "/" or "/." is no part, so the link itself is told of.
+test "a link named with a slash after it is still told as the link" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        std.sys.Fs.symlink("$home/repo/src/a.txt", "$home/repo/l")?
+        let f = repo_files(home)
+        assert repo_told(f, "$home/repo/l/") == "link"
+        assert repo_told(f, "$home/repo/l/.") == "link"
+        assert repo_told(f, "$home/repo/src/") == "folder"
+    }
+}
