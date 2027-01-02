@@ -19,10 +19,12 @@ const MAX_PATH: usize = 1024;
 const MAX_FILES: usize = 5;
 const MAX_FILES_BYTES: usize = 10 << 20;
 const MAX_WRITE_BYTES: usize = 1 << 20;
+/// The id of a permission: "permission-profile:" and a profile's name is the longest.
+const MAX_PERMISSION: usize = 128;
 
 /// The commands passed on to gasho-daemon. Not the grants of Senjus' screens, of which a screen connected directly is told
 /// none.
-const COMMANDS: [&str; 46] = [
+const COMMANDS: [&str; 47] = [
     "daemon.update",
     "session.launch",
     "session.input",
@@ -31,6 +33,7 @@ const COMMANDS: [&str; 46] = [
     "session.stopTask",
     "session.rename",
     "session.pin",
+    "session.setPermissions",
     "session.switchAccount",
     "session.handoff",
     "session.fork",
@@ -100,7 +103,8 @@ pub fn answered_within(kind: &str) -> Duration {
         "automation.remove" | "session.remove" | "session.end" => 30,
         "session.input" | "worktree.remove" => 150,
         "session.interrupt" | "session.stopTask" => 60,
-        "session.fork" | "session.handoff" => 90,
+        // It waits for what is being sent to the session, or for the session being opened again.
+        "session.fork" | "session.handoff" | "session.setPermissions" => 90,
         "repo.clone" => 630,
         "repo.cloneable" => 65,
         "github.refs.resolve" => 35,
@@ -197,6 +201,15 @@ fn base64_bytes(data: &str) -> usize {
     (data.len() * 3 / 4).saturating_sub(data.bytes().rev().take_while(|b| *b == b'=').count())
 }
 
+/// The form of a permission's id (PermissionOption.id): whether the session offers it is gasho-daemon's to say.
+fn is_permission(id: &str) -> bool {
+    id.len() <= MAX_PERMISSION
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+}
+
 fn input(cmd: &Value) -> Result<(), String> {
     let text = cmd["text"].as_str().unwrap_or_default();
     let none = Vec::new();
@@ -267,6 +280,9 @@ pub fn check(kind: &str, cmd: &Value, request: &Value) -> Result<(), String> {
         "session.input" => input(cmd),
         "schedule.create" => input(cmd),
         "session.rename" => line(&cmd["name"], "名前", MAX_NAME).map(|_| ()),
+        "session.setPermissions" if !cmd["permission"].as_str().is_some_and(is_permission) => {
+            Err("権限の指定が正しくありません。".into())
+        }
         "session.fork" if cmd.get("name").is_some() => line(&cmd["name"], "名前", MAX_NAME).map(|_| ()),
         "worktree.remove" => {
             folder(&cmd["path"]).map_err(|_| "worktree のフォルダーを絶対パスで指定してください。".into())
@@ -370,6 +386,7 @@ pub fn summary(kind: &str, cmd: &Value, machine: &Value) -> String {
         "schedule.edit" | "schedule.cancel" => vec![text("id").into()],
         "session.rename" | "session.fork" => vec![js::trim(text("name")).into()],
         "session.pin" => vec![named(), if cmd["pinned"] == true { "[pin]" } else { "[unpin]" }.into()],
+        "session.setPermissions" => vec![named(), tag("permission")],
         "session.remove" | "session.switchAccount" | "session.handoff" | "session.interrupt" | "session.stopTask" => {
             vec![named()]
         }
@@ -459,6 +476,87 @@ mod tests {
         );
         assert!(check("session.input", &json!({ "sessionId": "s", "text": "x" }), &none).is_ok());
         assert!(refused("file.write", json!({ "sessionId": "s", "path": "../x", "content": "" })).contains("中のパス"));
+    }
+
+    // 4rtofl/Gasho.Epic#1842
+    #[test]
+    fn a_permission_is_asked_for_by_an_id_of_its_form_and_recorded_with_the_session() {
+        let kind = "session.setPermissions";
+        assert!(is_command(kind) && !only_lists(kind));
+        let asks = |permission: Value| {
+            let cmd = json!({ "sessionId": "s", "permission": permission });
+            check(kind, &cmd, &Value::Null)
+        };
+        let longest = "p".repeat(MAX_PERMISSION);
+        for good in [
+            "read-only",
+            "full-access",
+            "agent",
+            "permission-profile:custom",
+            "a.b_c:d/e-1",
+            "1",
+            longest.as_str(),
+        ] {
+            assert_eq!(asks(json!(good)), Ok(()), "{good}");
+        }
+        for wrong in [
+            json!(""),
+            json!(" "),
+            json!("read only"),
+            json!(" read-only"),
+            json!("read-only\n"),
+            json!("read\u{0}only"),
+            json!("-read-only"),
+            json!(":workspace"),
+            json!("読み取り"),
+            json!("a\u{200b}"),
+            json!(format!("{longest}p")),
+            json!(1),
+            json!(["read-only"]),
+            Value::Null,
+        ] {
+            assert_eq!(
+                asks(wrong.clone()),
+                Err("権限の指定が正しくありません。".to_string()),
+                "{wrong}"
+            );
+        }
+        assert!(check(kind, &json!({ "sessionId": "s" }), &Value::Null).is_err());
+        assert_eq!(
+            check(kind, &json!({ "sessionId": "", "permission": "agent" }), &Value::Null),
+            Err("セッションの指定が正しくありません。".to_string())
+        );
+        let machine = json!({ "sessions": [{ "sessionId": "s", "name": "直す" }] });
+        let cmd = json!({ "sessionId": "s", "permission": "full-access" });
+        assert_eq!(summary(kind, &cmd, &machine), "直す [permission: full-access]");
+        let of_none = json!({ "sessionId": "other", "permission": "read-only" });
+        assert_eq!(summary(kind, &of_none, &machine), "[permission: read-only]");
+    }
+
+    // 4rtofl/Gasho.Epic#1842: a plugin sends inputs too.
+    #[test]
+    fn an_input_with_a_permission_is_none_that_gasho_daemon_reads() {
+        use gasho_protocol::HubToDaemon;
+        let input = json!({ "type": "session.input", "requestId": "r", "sessionId": "s", "text": "x" });
+        assert!(serde_json::from_value::<HubToDaemon>(input.clone()).is_ok());
+        for (key, value) in [
+            ("permission", json!("full-access")),
+            ("permissions", json!({ "current": "full-access" })),
+        ] {
+            let mut with = input.clone();
+            with[key] = value;
+            assert!(serde_json::from_value::<HubToDaemon>(with).is_err(), "{key}");
+        }
+        let change = json!({ "type": "session.setPermissions", "requestId": "r", "sessionId": "s",
+            "permission": "read-only" });
+        assert_eq!(
+            serde_json::from_value::<HubToDaemon>(change).unwrap(),
+            HubToDaemon::SessionSetPermissions {
+                request_id: "r".into(),
+                session_id: "s".into(),
+                permission: "read-only".into(),
+            }
+        );
     }
 
     #[test]

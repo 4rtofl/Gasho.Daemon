@@ -63,9 +63,13 @@ fn the_modes_of_each_agent_are_put_on_one_scale_and_one_that_cannot_be_told_is_t
         (Some("read-only"), Access::Read),
         (Some("default"), Access::Ask),
         (Some("accept-edits"), Access::Edit),
+        (Some("workspace-write"), Access::Edit),
         (Some("agent"), Access::Edit),
         (Some("auto"), Access::Auto),
         (Some("agent-full-access"), Access::Auto),
+        (Some("full-access"), Access::Auto),
+        // What a permission profile of the person's allows is not known.
+        (Some("permission-profile:custom"), Access::Read),
         (None, Access::Read),
     ] {
         assert_eq!(Access::of_acp(mode), access, "{mode:?}");

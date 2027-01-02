@@ -9,7 +9,7 @@
 // nearest mode that goes no further.
 use std::path::Path;
 
-use gasho_protocol::AgentKind;
+use gasho_protocol::{AgentKind, PermissionAccess};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -72,9 +72,20 @@ impl Access {
     pub fn of_acp(mode: Option<&str>) -> Access {
         match mode {
             Some("default") => Access::Ask,
-            Some("accept-edits" | "agent") => Access::Edit,
-            Some("auto" | "agent-full-access") => Access::Auto,
+            Some("accept-edits" | "workspace-write" | "agent") => Access::Edit,
+            Some("auto" | "agent-full-access" | "full-access") => Access::Auto,
             _ => Access::Read,
+        }
+    }
+}
+
+impl From<Access> for PermissionAccess {
+    fn from(access: Access) -> PermissionAccess {
+        match access {
+            Access::Read => PermissionAccess::Read,
+            Access::Ask => PermissionAccess::Ask,
+            Access::Edit => PermissionAccess::Edit,
+            Access::Auto => PermissionAccess::Auto,
         }
     }
 }

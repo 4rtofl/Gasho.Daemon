@@ -37,6 +37,47 @@ pub(crate) const VERSION_LINE: &str = "@agentclientprotocol/codex-acp 2.16.1";
 pub(crate) const DEVICE_URL: &str = "https://auth.openai.com/codex/device";
 pub(crate) const DEVICE_CODE: &str = "ABCD-1234";
 
+/// The modes of the stand-in (the options of its select "mode").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Modes {
+    /// Those of 2.16.1.
+    #[default]
+    Three,
+    /// Those of 2.18.0, for a person with a permission profile of their own (src/permissions/options.ts): in groups, with
+    /// "workspace-write" and the profile, and Codex's Plan in a select of its own.
+    Grouped,
+    /// Plan is one of them, as agy has it.
+    WithPlan,
+}
+
+impl Modes {
+    fn options(self) -> Value {
+        let read_only = json!({ "value": "read-only", "name": "Read Only" });
+        let agent = json!({ "value": "agent", "name": "Auto review" });
+        let full = json!({ "value": "agent-full-access", "name": "Full Access" });
+        match self {
+            Modes::Three => json!([read_only, agent, full]),
+            Modes::WithPlan => json!([read_only, agent, full, { "value": "plan", "name": "Plan" }]),
+            Modes::Grouped => json!([
+                { "group": "sandbox-modes", "name": "Sandbox modes", "options":
+                    [full, agent, { "value": "workspace-write", "name": "Workspace Write" }, read_only] },
+                { "group": "permission-profiles", "name": "Permission profiles", "options":
+                    [{ "value": "permission-profile:custom", "name": "custom" }] },
+            ]),
+        }
+    }
+
+    fn has(self, mode: &str) -> bool {
+        let options = self.options();
+        let all = options.as_array().unwrap().iter();
+        all.flat_map(|o| match o.get("options").and_then(Value::as_array) {
+            Some(grouped) => grouped.clone(),
+            None => vec![o.clone()],
+        })
+        .any(|o| str_of(&o, &["value"]) == Some(mode))
+    }
+}
+
 /// A conversation (a thread of Codex) the stand-in keeps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeThread {
@@ -47,6 +88,8 @@ pub(crate) struct FakeThread {
     pub effort: String,
     /// The mode it was put in (configOptions' "mode"); codex-acp opens a session in "agent".
     pub mode: Option<String>,
+    /// It is in Plan (configOptions' "collaboration_mode"); codex-acp opens a session out of it.
+    pub plan: bool,
     /// The text of session/new's (or session/load's) systemPrompt.
     pub system_prompt: Option<String>,
     /// session/new's (or session/load's) mcpServers.
@@ -82,6 +125,17 @@ pub(crate) struct World {
     pub without_options: bool,
     /// Every session/set_config_option is answered with this error.
     pub refuse_config: Option<Value>,
+    /// The modes it offers.
+    pub modes: Modes,
+    /// Being put in this mode is refused.
+    pub refuse_mode: Option<String>,
+    /// Being put in a mode is answered once this is notified.
+    pub mode_gate: Option<Arc<Notify>>,
+    /// A conversation loaded again is in the mode a new one is in, not in the one it was last in.
+    pub forgets_modes: bool,
+    /// What an option was set to is told in an update too, before the answer, as 2.18.0 does (reportSessionConfigChange);
+    /// and of a fork, what it was made with.
+    pub tells_options: bool,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -310,6 +364,15 @@ impl FakeCodexAcp {
         );
     }
 
+    /// Another client puts a conversation in `mode`: its configOptions then.
+    pub fn put_elsewhere(&self, id: &str, mode: &str) -> Value {
+        let mut w = self.world.lock().unwrap();
+        let modes = w.modes;
+        let t = w.threads.get_mut(id).unwrap();
+        t.mode = Some(mode.into());
+        config_of(&t.model, &t.effort, modes, t.mode.as_deref(), t.plan)
+    }
+
     /// A turn of the thread `id` that went on elsewhere (over the app-server, or in Codex's own client).
     pub fn said_elsewhere(&self, id: &str, user: &str, agent: &str) {
         let mut w = self.world.lock().unwrap();
@@ -357,8 +420,8 @@ fn model_of(id: &str) -> Option<(&'static str, &'static str, &'static [&'static 
     MODELS.iter().find(|m| m.0 == id).copied()
 }
 
-/// configOptions as codex-acp gives them for a thread on `model` at `effort`, in `mode`.
-fn config_of(model: &str, effort: &str, mode: Option<&str>) -> Value {
+/// configOptions as codex-acp gives them for a thread on `model` at `effort`, in `mode` of `modes` (and in Plan).
+fn config_of(model: &str, effort: &str, modes: Modes, mode: Option<&str>, plan: bool) -> Value {
     let models: Vec<Value> = MODELS
         .iter()
         .map(|(id, name, _, _)| json!({ "value": id, "name": name, "description": null }))
@@ -369,14 +432,22 @@ fn config_of(model: &str, effort: &str, mode: Option<&str>) -> Value {
         .iter()
         .map(|e| json!({ "value": e, "name": capital(e), "description": null }))
         .collect();
-    json!([
+    let mut config = json!([
         { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode.unwrap_or("agent"),
-          "options": [{ "value": "read-only", "name": "Read Only" }, { "value": "workspace-write", "name": "Workspace Write" }, { "value": "agent", "name": "Auto review" }, { "value": "agent-full-access", "name": "Full Access" }] },
+          "options": modes.options() },
         { "id": "model", "name": "Model", "description": "Model Codex uses for the session", "category": "model",
           "type": "select", "currentValue": model, "options": models },
         { "id": "reasoning_effort", "name": "Reasoning effort", "description": "How much reasoning effort the model should use",
           "category": "thought_level", "type": "select", "currentValue": effort, "options": efforts },
-    ])
+    ]);
+    if modes == Modes::Grouped {
+        config.as_array_mut().unwrap().push(json!({
+            "id": "collaboration_mode", "name": "Collaboration mode", "category": "collaboration_mode", "type": "select",
+            "currentValue": if plan { "plan" } else { "default" },
+            "options": [{ "value": "default", "name": "Default" }, { "value": "plan", "name": "Plan" }],
+        }));
+    }
+    config
 }
 
 fn capital(s: &str) -> String {
@@ -452,19 +523,38 @@ impl Conn {
     fn config(&self, session: &str) -> Value {
         let w = self.world.lock().unwrap();
         let t = &w.threads[session];
-        config_of(&t.model, &t.effort, t.mode.as_deref())
+        config_of(&t.model, &t.effort, w.modes, t.mode.as_deref(), t.plan)
     }
 
     /// Applies initial configOptions in order; an unknown option or a stale value is skipped.
     fn apply(&self, session: &str, entries: Option<&Value>) {
         let mut w = self.world.lock().unwrap();
+        let modes = w.modes;
         let t = w.threads.get_mut(session).unwrap();
         for e in entries.and_then(Value::as_array).into_iter().flatten() {
             let (Some(config), Some(value)) = (str_of(e, &["configId"]), str_of(e, &["value"])) else {
                 continue;
             };
-            set_option(t, config, value);
+            set_option(t, modes, config, value);
         }
+    }
+
+    /// Answers session/set_config_option.
+    fn set_config_option(&self, id: &Value, session: &str, config: &str, value: &str) {
+        let ok = {
+            let mut w = self.world.lock().unwrap();
+            let modes = w.modes;
+            let refused = config == "mode" && w.refuse_mode.as_deref() == Some(value);
+            match w.threads.get_mut(session) {
+                Some(t) if !refused => set_option(t, modes, config, value),
+                _ => false,
+            }
+        };
+        if !ok {
+            return self.error(id, -32602, "Invalid params");
+        }
+        self.tell_options(session);
+        self.result(id, json!({ "configOptions": self.config(session) }));
     }
 
     /// Gives a conversation again, as codex-acp replays one (session/load and _session/read): each message under its
@@ -507,6 +597,17 @@ impl Conn {
         }
     }
 
+    /// What a session's options are now, when it tells of them by itself (World::tells_options).
+    fn tell_options(&self, session: &str) {
+        if self.world.lock().unwrap().tells_options {
+            let config = self.config(session);
+            self.update(
+                session,
+                json!({ "sessionUpdate": "config_option_update", "configOptions": config }),
+            );
+        }
+    }
+
     /// What follows a session's setup: its commands.
     fn after_setup(&self, session: &str) {
         self.update(
@@ -521,7 +622,7 @@ impl Conn {
 }
 
 /// Sets an option of a thread; false when it is not one (or not a value of it).
-fn set_option(t: &mut FakeThread, config: &str, value: &str) -> bool {
+fn set_option(t: &mut FakeThread, modes: Modes, config: &str, value: &str) -> bool {
     match config {
         "model" => match model_of(value) {
             Some(m) => {
@@ -537,8 +638,12 @@ fn set_option(t: &mut FakeThread, config: &str, value: &str) -> bool {
             t.effort = value.into();
             true
         }
-        "mode" => {
+        "mode" if modes.has(value) => {
             t.mode = Some(value.into());
+            true
+        }
+        "collaboration_mode" if modes == Modes::Grouped && matches!(value, "default" | "plan") => {
+            t.plan = value == "plan";
             true
         }
         _ => false,
@@ -663,7 +768,11 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         }
         "session/options" => {
             let (model, _, _, effort) = MODELS[0];
-            conn.result(&id, json!({ "configOptions": config_of(model, effort, None) }));
+            let modes = conn.world.lock().unwrap().modes;
+            conn.result(
+                &id,
+                json!({ "configOptions": config_of(model, effort, modes, None, false) }),
+            );
         }
         "session/new" => {
             if !conn.world.lock().unwrap().logged_in {
@@ -694,10 +803,15 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/load" => {
             let said = {
                 let mut w = conn.world.lock().unwrap();
+                let forgets = w.forgets_modes;
                 let Some(t) = w.threads.get_mut(&session) else {
                     drop(w);
                     return conn.error(&id, -32002, &format!("Session not found: {session}"));
                 };
+                if forgets {
+                    t.mode = None;
+                }
+                t.plan = false;
                 if let Some(sp) = system_prompt_of(&p) {
                     t.system_prompt = Some(sp);
                 }
@@ -767,6 +881,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         mcp_servers: p.get("mcpServers").cloned().unwrap_or(json!([])),
                         title: None,
                         mode: None,
+                        plan: false,
                         ..source
                     },
                 );
@@ -774,6 +889,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 sid
             };
             conn.open.lock().unwrap().insert(sid.clone());
+            conn.tell_options(&sid);
             conn.result(&id, json!({ "sessionId": sid, "configOptions": conn.config(&sid) }));
             conn.after_setup(&sid);
         }
@@ -811,21 +927,21 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/set_config_option" => {
             let value = str_of(&p, &["value"]).unwrap_or("").to_string();
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
-            let refusal = conn.world.lock().unwrap().refuse_config.clone();
+            let (refusal, gate) = {
+                let w = conn.world.lock().unwrap();
+                (w.refuse_config.clone(), w.mode_gate.clone())
+            };
             if let Some(error) = refusal {
                 return conn.send(json!({ "id": id, "error": error }));
             }
-            let ok = {
-                let mut w = conn.world.lock().unwrap();
-                match w.threads.get_mut(&session) {
-                    Some(t) => set_option(t, &config, &value),
-                    None => false,
-                }
+            let Some(gate) = gate.filter(|_| config == "mode") else {
+                return conn.set_config_option(&id, &session, &config, &value);
             };
-            if !ok {
-                return conn.error(&id, -32602, "Invalid params");
-            }
-            conn.result(&id, json!({ "configOptions": conn.config(&session) }));
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                gate.notified().await;
+                conn.set_config_option(&id, &session, &config, &value);
+            });
         }
         "session/cancel" => {
             if let Some(n) = conn.cancel.lock().unwrap().get(&session) {

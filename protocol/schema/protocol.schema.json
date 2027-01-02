@@ -3027,6 +3027,10 @@
               "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
               "type": "boolean"
             },
+            "canSetPermissions": {
+              "description": "Answers session.setPermissions, and sends SessionInfo.permissions.",
+              "type": "boolean"
+            },
             "canSetUpTools": {
               "description": "Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool.",
               "type": "boolean"
@@ -6119,6 +6123,31 @@
         {
           "additionalProperties": false,
           "properties": {
+            "permission": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.setPermissions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "permission",
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "account": {
               "type": "string"
             },
@@ -8864,6 +8893,16 @@
       ],
       "type": "object"
     },
+    "PermissionAccess": {
+      "description": "How far an agent goes without asking the person, from the narrowest: \"read\" changes nothing, \"ask\" asks before each change, \"edit\" changes its own folder by itself, \"auto\" goes anywhere.",
+      "enum": [
+        "read",
+        "ask",
+        "edit",
+        "auto"
+      ],
+      "type": "string"
+    },
     "PermissionDecision": {
       "description": "allow: this once. always: this time and from now on, as Claude Code suggests (a question with `screen`: for the rest of the session). deny: Claude stops and waits.",
       "enum": [
@@ -8872,6 +8911,40 @@
         "deny"
       ],
       "type": "string"
+    },
+    "PermissionOption": {
+      "additionalProperties": false,
+      "description": "One of the permissions a session can be changed to (SessionPermissions.options).",
+      "properties": {
+        "access": {
+          "$ref": "#/definitions/PermissionAccess"
+        },
+        "approval": {
+          "description": "Codex's approval policy (\"untrusted\", \"on-request\", \"never\"), when it can be told.",
+          "type": "string"
+        },
+        "id": {
+          "description": "What session.setPermissions takes: \"read-only\", \"ask\", \"workspace-write\", \"full-access-ask\" and \"full-access\" over Codex's app-server, and the ids codex-acp offers over codex-acp (with \"permission-profile:<id>\").",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the agent calls it, when it gives it a name.",
+          "type": "string"
+        },
+        "rank": {
+          "$ref": "#/definitions/Int",
+          "description": "Its place among the session's permissions, a larger one going further. Absent when it cannot be told."
+        },
+        "sandbox": {
+          "description": "Codex's sandbox policy (\"readOnly\", \"workspaceWrite\", \"dangerFullAccess\"), when it can be told.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "access"
+      ],
+      "type": "object"
     },
     "PermissionRequestInfo": {
       "additionalProperties": false,
@@ -15374,6 +15447,10 @@
           },
           "type": "array"
         },
+        "permissions": {
+          "$ref": "#/definitions/SessionPermissions",
+          "description": "Sessions of Codex started from Gasho: how far the agent goes without asking the person, and what it can be changed to (session.setPermissions, 4rtofl/Gasho.Epic#1842). Absent for the other agents, and from a gasho-daemon that does not say canSetPermissions."
+        },
         "pid": {
           "$ref": "#/definitions/Int"
         },
@@ -15556,6 +15633,46 @@
       "required": [
         "sessionId",
         "cwd"
+      ],
+      "type": "object"
+    },
+    "SessionPermissions": {
+      "additionalProperties": false,
+      "description": "What a session may do now (SessionInfo.permissions).",
+      "properties": {
+        "access": {
+          "$ref": "#/definitions/PermissionAccess"
+        },
+        "approval": {
+          "description": "Codex's approval policy, as it names it.",
+          "type": "string"
+        },
+        "current": {
+          "description": "The id of the permission it has. Absent when it is none of those Gasho knows (a permission profile, the granular approval policy, an external sandbox): `sandbox` and `approval` tell what it has then.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the agent calls the current one.",
+          "type": "string"
+        },
+        "options": {
+          "description": "What it can be changed to, the narrowest first. Absent when it cannot be changed: a chat, or a subtask.",
+          "items": {
+            "$ref": "#/definitions/PermissionOption"
+          },
+          "type": "array"
+        },
+        "rank": {
+          "$ref": "#/definitions/Int",
+          "description": "PermissionOption.rank of the current one."
+        },
+        "sandbox": {
+          "description": "Codex's sandbox policy, as it names it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "access"
       ],
       "type": "object"
     },

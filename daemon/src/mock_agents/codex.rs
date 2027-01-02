@@ -394,12 +394,32 @@ pub struct Server {
     screens: Mutex<HashMap<String, super::screen::ScreenEnv>>,
     /// What thread/settings/update and thread/goal/set switched each thread to, while the app-server runs.
     switched: Mutex<HashMap<String, Switches>>,
+    /// The sandbox and approvals thread/settings/update gave each thread, likewise.
+    permitted: Mutex<HashMap<String, Permitted>>,
 }
 
 type Answer = Result<Value, (i64, String)>;
 
 fn failed(message: impl Into<String>) -> (i64, String) {
     (-32600, message.into())
+}
+
+/// What a thread does without asking, as Codex tells it: at first, Codex's own in a folder it trusts.
+#[derive(Clone)]
+struct Permitted {
+    sandbox: Value,
+    approval: Value,
+    reviewer: Value,
+}
+
+impl Default for Permitted {
+    fn default() -> Permitted {
+        Permitted {
+            sandbox: json!({ "type": "workspaceWrite" }),
+            approval: json!("on-request"),
+            reviewer: json!("user"),
+        }
+    }
 }
 
 impl Server {
@@ -412,6 +432,7 @@ impl Server {
             running: Mutex::new(HashMap::new()),
             screens: Mutex::default(),
             switched: Mutex::default(),
+            permitted: Mutex::default(),
         })
     }
 
@@ -444,13 +465,20 @@ impl Server {
         )
     }
 
+    /// The thread's sandbox and approvals.
+    fn permitted(&self, id: &str) -> Permitted {
+        self.permitted.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
     /// Switches the thread as `change` says, and tells of its settings.
     fn switch(&self, id: &str, change: impl FnOnce(&mut Switches)) {
         change(self.switched.lock().unwrap().entry(id.into()).or_default());
         let (tier, mode) = self.tier_and_mode(id);
+        let permitted = self.permitted(id);
         let settings = json!({
-            "serviceTier": tier, "collaborationMode": mode,
-            "approvalPolicy": "on-request", "sandboxPolicy": { "type": "workspaceWrite" },
+            "serviceTier": tier, "collaborationMode": mode, "activePermissionProfile": null,
+            "approvalPolicy": permitted.approval, "approvalsReviewer": permitted.reviewer,
+            "sandboxPolicy": permitted.sandbox,
         });
         self.notify(
             "thread/settings/updated",
@@ -565,13 +593,16 @@ impl Server {
 
     fn opened(&self, c: &Conversation) -> Value {
         let (tier, mode) = self.tier_and_mode(&c.id);
+        let permitted = self.permitted(&c.id);
         json!({
             "thread": self.thread(c),
             "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
             "reasoningEffort": c.effort.clone().unwrap_or_else(|| "medium".into()),
-            // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.rs).
-            "approvalPolicy": "on-request",
-            "sandbox": { "type": "workspaceWrite" },
+            // How far a session's subtasks may go (orchestration/access.rs), too.
+            "approvalPolicy": permitted.approval,
+            "approvalsReviewer": permitted.reviewer,
+            "sandbox": permitted.sandbox,
+            "activePermissionProfile": null,
             "serviceTier": tier,
             "collaborationMode": mode,
             "cwd": c.cwd,
@@ -636,7 +667,18 @@ impl Server {
                 Ok(json!({}))
             }
             "thread/settings/update" => {
-                self.switch(thread_id()?, |switched| {
+                let id = thread_id()?;
+                let given = |key: &str| p.get(key).filter(|v| !v.is_null()).cloned();
+                if let Some(policy) = given("sandboxPolicy") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().sandbox = policy;
+                }
+                if let Some(approval) = given("approvalPolicy") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().approval = approval;
+                }
+                if let Some(reviewer) = given("approvalsReviewer") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().reviewer = reviewer;
+                }
+                self.switch(id, |switched| {
                     if let Some(tier) = p.get("serviceTier") {
                         switched.fast = Some(tier.as_str() == Some(FAST_TIER));
                     }
@@ -1962,6 +2004,45 @@ mod tests {
                 .unwrap()
                 .contains("Gasho の画面の道具がありません")
         );
+    }
+
+    // 4rtofl/Gasho.Epic#1842
+    #[tokio::test]
+    async fn the_sandbox_and_approvals_of_a_thread_are_changed_as_codexs_and_told_as_it_is_loaded_again() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].clone();
+        assert_eq!(
+            (&t["sandbox"]["type"], &t["approvalPolicy"], &t["approvalsReviewer"]),
+            (&json!("workspaceWrite"), &json!("on-request"), &json!("user"))
+        );
+        let given = json!({ "threadId": id, "sandboxPolicy": { "type": "readOnly" }, "approvalPolicy": "untrusted",
+            "approvalsReviewer": "auto_review" });
+        let r = rpc.request("thread/settings/update", given).await.unwrap();
+        assert_eq!(r, json!({}));
+        // What is given later leaves it as it is.
+        let fast = json!({ "threadId": id, "serviceTier": FAST_TIER });
+        rpc.request("thread/settings/update", fast).await.unwrap();
+        let told = || -> Vec<Value> {
+            let heard = heard.lock().unwrap();
+            let settings = heard.iter().filter(|(m, _)| m == "thread/settings/updated");
+            settings.map(|(_, p)| p["threadSettings"].clone()).collect()
+        };
+        for _ in 0..200 {
+            if told().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(told().len(), 2);
+        for settings in told() {
+            assert_eq!(settings["sandboxPolicy"], json!({ "type": "readOnly" }));
+            assert_eq!(settings["approvalPolicy"], "untrusted");
+            assert_eq!(settings["approvalsReviewer"], "auto_review");
+        }
+        let again = rpc.request("thread/resume", json!({ "threadId": id })).await.unwrap();
+        assert_eq!(again["sandbox"], json!({ "type": "readOnly" }));
+        assert_eq!(again["approvalPolicy"], "untrusted");
     }
 
     // 4rtofl/Gasho.Epic#1841

@@ -270,3 +270,38 @@ async fn the_options_a_part_gives_a_call_do_not_stay_in_the_hosts_table() {
         store.run_concurrent(calls).await.unwrap();
     }
 }
+
+// 4rtofl/Gasho.Epic#1842: the permissions of a session are changed from Gasho's screen alone. What a part can have
+// gasho-daemon do with a session is made of these options, each named here: one that is added is to be looked at too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_of_a_part_has_nothing_that_changes_the_permissions_of_the_session() {
+    let Some(h) = running(&["session.launch", "session.input"]).await else {
+        return;
+    };
+    *h.host.answer.lock().unwrap() = json!({"ok": true});
+    let mut store = store_of(&h);
+    let calls = async |a: &Accessor<PartState>| {
+        let a = a.with_getter::<PartData>(data);
+        let options = InputOptions {
+            model: Some("m".into()),
+            effort: Some("high".into()),
+            ultracode: Some(false),
+            agent_model: Some("gpt-x".into()),
+            agent_effort: Some("low".into()),
+        };
+        let o = a.with(|mut a| a.get().core.table.push(options).unwrap());
+        let text = r#"{"type":"session.setPermissions","permission":"full-access"}"#;
+        let r = <PartData as sessions::HostWithStore<PartState>>::send_input(&a, "s1".into(), text.into(), o).await;
+        assert!(r.unwrap().is_ok());
+    };
+    store.run_concurrent(calls).await.unwrap();
+    let commands = h.host.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands,
+        [json!({
+            "type": "session.input", "sessionId": "s1",
+            "text": r#"{"type":"session.setPermissions","permission":"full-access"}"#, "model": "m",
+            "effort": "high", "ultracode": false, "agentModel": "gpt-x", "agentEffort": "low", "via": "plugin:probe",
+        })]
+    );
+}

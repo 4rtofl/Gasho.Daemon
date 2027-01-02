@@ -17,6 +17,7 @@ use gasho_protocol::{
 
 use super::{Daemon, every, spawn};
 use crate::codex::{StartedServers, start_codex_server, stop_codex_server};
+use crate::codex_permissions::NOT_CODEX;
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
@@ -310,9 +311,37 @@ impl Daemon {
                     .answer(&session_id, &permission_id, decision, answers.as_deref());
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
+            // Of every session: one that is not Codex's is refused. Only a screen asks for it: neither the control socket
+            // (on_control), the tools of Gasho's MCP server nor a plugin has a way to.
+            H::SessionSetPermissions {
+                request_id,
+                session_id,
+                permission,
+            } => spawn(self, move |d| async move {
+                let r = d.set_permissions(&session_id, &permission).await;
+                reply(&d, request_id, r);
+            }),
             m => return Some(m),
         }
         None
+    }
+
+    /// session.setPermissions: changes the permissions of a session of Codex, over its app-server (codex_sessions.rs) or
+    /// codex-acp (antigravity.rs), to one of those it offers.
+    async fn set_permissions(&self, session_id: &str, permission: &str) -> CommandResult {
+        if self.codex.has(session_id) {
+            return self.codex.set_permissions(session_id, permission).await;
+        }
+        if let Some(acp) = self.acp_of(session_id) {
+            return acp.set_permissions(session_id, permission).await;
+        }
+        let started = self.managed().find(session_id).is_some();
+        let listed = self.state.lock().unwrap().tracked.contains_key(session_id);
+        error(if started || listed {
+            NOT_CODEX
+        } else {
+            crate::antigravity::NO_SESSION
+        })
     }
 
     /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` and on `model` if given (refused

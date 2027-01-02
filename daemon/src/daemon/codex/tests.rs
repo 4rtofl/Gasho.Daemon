@@ -17,6 +17,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::codex_permissions::{NOT_CODEX, NOT_OFFERED};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
@@ -3693,4 +3694,89 @@ async fn the_gassho_mode_asked_for_on_the_screen_reaches_codex_when_it_is_switch
         told[0]["items"][0]["content"][0]["text"],
         crate::gassho_mode::ON_RULE_KEPT
     );
+}
+
+// ---- the permissions (session.setPermissions; 4rtofl/Gasho.Epic#1842) ----
+
+fn set_permissions(request_id: &str, session_id: &str, permission: &str) -> HubToDaemon {
+    HubToDaemon::SessionSetPermissions {
+        request_id: request_id.into(),
+        session_id: session_id.into(),
+        permission: permission.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_screen_changes_the_permissions_of_codexs_sessions_over_either_agent_and_of_no_other() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    assert_eq!(last_capabilities(&seen)["canSetPermissions"], true);
+    codex_acp_on(&f);
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "over-acp", None)).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let over_acp = r["sessionId"].as_str().unwrap().to_string();
+
+    let m = set_permissions("p1", THREAD, "full-access-ask");
+    assert_eq!(ask(&d, &mut sent, &mut seen, m).await, json!({ "ok": true }));
+    assert_eq!(
+        f.server.called("thread/settings/update"),
+        [
+            json!({ "threadId": THREAD, "sandboxPolicy": { "type": "dangerFullAccess" }, "approvalPolicy": "on-request" })
+        ]
+    );
+    let m = set_permissions("p2", &over_acp, "read-only");
+    assert_eq!(ask(&d, &mut sent, &mut seen, m).await, json!({ "ok": true }));
+    assert_eq!(acp.thread(&over_acp).unwrap().mode.as_deref(), Some("read-only"));
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let listed = last_sessions(&seen);
+    for (id, permission, offers) in [(THREAD, "full-access-ask", 5), (over_acp.as_str(), "read-only", 3)] {
+        let s = listed.iter().find(|s| s["sessionId"] == id).expect("listed");
+        assert_eq!(s["permissions"]["current"], permission);
+        assert_eq!(s["permissions"]["options"].as_array().unwrap().len(), offers);
+    }
+
+    // The ids are each agent's own.
+    for (request_id, id, permission) in [("p3", THREAD, "agent"), ("p4", over_acp.as_str(), "full-access-ask")] {
+        let r = ask(&d, &mut sent, &mut seen, set_permissions(request_id, id, permission)).await;
+        assert_eq!(r, json!({ "ok": false, "error": NOT_OFFERED }));
+    }
+    // A session of Claude Code, and none.
+    let claude = crate::daemon::new_session_for_tests("claude-1", &folder);
+    d.state.lock().unwrap().tracked.insert("claude-1".into(), claude);
+    for (request_id, id, why) in [
+        ("p5", "claude-1", NOT_CODEX),
+        ("p6", "no-such-session", "このセッションは見つかりません。"),
+    ] {
+        let r = ask(&d, &mut sent, &mut seen, set_permissions(request_id, id, "read-only")).await;
+        assert_eq!(r, json!({ "ok": false, "error": why }));
+    }
+    assert_eq!(f.server.called("thread/settings/update").len(), 1);
+    assert_eq!(acp.params("session/set_config_option").len(), 1);
+}
+
+#[tokio::test]
+async fn through_the_control_socket_the_permissions_of_a_session_of_codex_are_not_changed() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    launched(&f, &d, &mut sent, &mut Vec::new()).await;
+    // Past what the socket lets through (control.rs: parse_request), too.
+    let r = d
+        .on_control(json!({ "op": "session.setPermissions", "sessionId": THREAD, "permission": "full-access" }))
+        .await;
+    assert_eq!(r, json!({ "ok": false, "error": "unknown op: session.setPermissions" }));
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "x", "permission": "full-access" }))
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the turn", 5000, || f.server.called("turn/start").len() == 1).await;
+    assert!(f.server.called("thread/settings/update").is_empty());
+    let turn = &f.server.called("turn/start")[0];
+    for key in ["sandboxPolicy", "approvalPolicy", "approvalsReviewer", "permission"] {
+        assert_eq!(turn.get(key), None, "{key}");
+    }
 }
