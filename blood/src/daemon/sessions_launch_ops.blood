@@ -125,6 +125,9 @@ priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResul
             options.tables = options.tables || parent.tables
             options.g2rusl = options.g2rusl || parent.g2rusl
         }
+        let theirs = num(Ask.ReplyTools(by.clone()))
+        options.tables = options.tables || theirs == 1 || theirs == 3
+        options.g2rusl = options.g2rusl || theirs >= 2
     }
     let account: str = match Main.ask(Ask.Asleep(AsleepAsk.AccountToStart { agent: r.agent, asked: match r.account { .Some(a) => .Some(a.clone()), .None => .None }, of: .None })) {
         .Asleep(.Picked(p)) => match p {

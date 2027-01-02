@@ -474,9 +474,11 @@ pub fn on_account_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
                         match try { d.accounts.book.logout_begin(agent, r.account)? } {
                             // Codex's app-server of the account is left first, while its folder is there (logout_codex).
                             .Ok(job) => if agent == gasho.accounts.Agent.Codex {
-                                // codex-acp's process of the account stops with it.
+                                // codex-acp's process of the account stops with it, and its turns count among those stopped.
+                                let also: u64 = 0
+                                for i in d.antigravity.codex { if i.account == .Some(r.account.clone()) && i.status == .Busy { also += 1 } }
                                 d.antigravity.requests.push(.MoveAccount { from: r.account.clone(), to: .Some(r.account.clone()), codex: true })
-                                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Stop { account: r.account.clone(), reply: reply })
+                                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Stop { account: r.account.clone(), also: also, reply: reply })
                             } else {
                                 let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply, codex_stopped: .None }
                                 let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)

@@ -285,6 +285,11 @@ priv fn parent_of(v: gasho.json.Value) -> Option<gasho.proto.SessionParent> {
     }
 }
 
+/// A count of the file, kept small enough that adding to it and writing it do not overflow (which stops the process).
+priv fn kept_count(n: u64) -> u64 {
+    if n > 9007199254740991u64 { 9007199254740991u64 } else { n }
+}
+
 /// A session of the file; None when a value of it is not as it should be.
 pub fn saved_of(v: gasho.json.Value) -> Option<Saved> {
     let s = Saved.new(v.str_at("sessionId")?, v.str_at("cwd")?)
@@ -332,9 +337,11 @@ pub fn saved_of(v: gasho.json.Value) -> Option<Saved> {
     }
     s.turn = v.bool_at("turn") ?? false
     s.shell_said = strs_of(v.get("shellSaid"))?
-    if v.get("dropped") is .Some(x) { s.dropped = x.as_u64()? }
-    if v.get("droppedSaid") is .Some(x) { s.dropped_said = x.as_u64()? }
+    if v.get("dropped") is .Some(x) { s.dropped = kept_count(x.as_u64()?) }
+    if v.get("droppedSaid") is .Some(x) { s.dropped_said = kept_count(x.as_u64()?) }
     s.end_cursor = v.str_at("endCursor")
-    if v.get("endAt") is .Some(x) { s.end_at = x.as_u64() }
+    if v.get("endAt") is .Some(x) {
+        if x.as_u64() is .Some(n) { s.end_at = .Some(kept_count(n)) }
+    }
     .Some(s)
 }

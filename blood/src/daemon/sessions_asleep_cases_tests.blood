@@ -1643,7 +1643,7 @@ priv fn as_told_as_starting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gas
 }
 
 // Rust: the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up (a fork cannot be aborted
-// here), the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting
+// here; one that fails is checked instead), the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting
 test "the folder of a fork and of a conversation opened again is told to have a session starting" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
@@ -1655,11 +1655,18 @@ test "the folder of a fork and of a conversation opened again is told to have a 
         let x = as_setup(mut d, f)
         let fake = as_fake(x)
         as_refresh(mut d, mut l, fake)
+        assert !d.sessions.launch.starting.inside(f.folder)
         let copy = "77777777-2222-3333-4444-777777777777"
         as_with(x.term, { mut s => s.listed_as = copy.clone() })
         let (seen, ok) = as_told_as_starting(mut d, mut l, fake, f.folder, "{\"type\":\"session.fork\",\"requestId\":\"f1\",\"sessionId\":\"$AS_SID\"}", "f1")
         assert seen && ok == "true"
         assert !d.sessions.launch.starting.inside(f.folder)
+        // A fork that fails is given up.
+        as_with(x.term, { mut s => s.fail_start = true })
+        let (_, ok) = as_told_as_starting(mut d, mut l, fake, f.folder, "{\"type\":\"session.fork\",\"requestId\":\"f2\",\"sessionId\":\"$AS_SID\"}", "f2")
+        assert ok == "false"
+        assert !d.sessions.launch.starting.inside(f.folder)
+        as_with(x.term, { mut s => s.fail_start = false })
         let old = "55555555-2222-3333-4444-777777777777"
         as_conversation(f, old, "前の作業")
         as_with(x.term, { mut s => s.listed_as = old.clone() })

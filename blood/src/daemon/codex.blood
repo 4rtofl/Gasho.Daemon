@@ -128,7 +128,8 @@ pub struct Left {
 /// What the accounts ask of the handle.
 pub enum AccountTask {
     /// Leaves the app-server of an account that is being logged out.
-    Stop { account: str, reply: gasho.daemon.accounts.Reply }
+    /// `also`: the turns of codex-acp's sessions of it that stop with them.
+    Stop { account: str, also: u64, reply: gasho.daemon.accounts.Reply }
     /// The sessions of `from` run with `to` from now on.
     Move { from: str, to: str }
     /// usage.get of an account of Codex.
@@ -619,6 +620,9 @@ priv fn prepare_launch(mut d: gasho.daemon.Daemon, key: str, move spec: LaunchSp
             options.tables = options.tables || d.codex.facts[k].tables
             options.g2rusl = options.g2rusl || d.codex.facts[k].g2rusl
         }
+        let (tables, g2rusl) = gasho.daemon.antigravity.reply_tools_of(d.antigravity, by)
+        options.tables = options.tables || tables
+        options.g2rusl = options.g2rusl || g2rusl
     }
     if unknown_account(d, spec.account) { return .Err(UNKNOWN_ACCOUNT.clone()) }
     let dir = gasho.util.resolve(spec.cwd)
@@ -1002,8 +1006,8 @@ priv fn account_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.ses
         }
         // `flush` starts it itself.
         .ServerLaunch { key: _, dir: _, chat: _, a: _ } => {}
-        .Stop { account, reply } => {
-            let stopped = s.stop_account(account)
+        .Stop { account, also, reply } => {
+            let stopped = s.stop_account(account) + also
             tell(post, Event.Stopped { account: account.clone(), stopped: stopped, reply: reply.clone() })
         }
         .Move { from, to } => s.move_account(from, to)

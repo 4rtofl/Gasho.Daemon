@@ -94,7 +94,7 @@ fn Host.child_at(h: Host, serial: u64) -> Option<u64> {
 
 fn Host.child_of(h: Host, inst: u64, rep: u64) -> Option<u64> {
     for i in 0..h.children.all.len() {
-        if h.children.all[i].inst == inst && h.children.all[i].rep == rep && h.children.all[i].run.is_none() && rep != 0 {
+        if h.children.all[i].inst == inst && h.children.all[i].rep == rep && h.children.all[i].run.is_none() && !h.children.all[i].dropped && rep != 0 {
             return .Some(i)
         }
     }
@@ -583,6 +583,7 @@ fn Host.stream_closed(mut h: Host, inst: u64, stream: u64) needs { gasho.wasm.Sh
             h.children.all[i].err.fd = -1i32
         }
     }
+    h.keep_polling()
 }
 
 // ---- Reading and ending ---------------------------------------------------------------------------------------------------
@@ -663,8 +664,6 @@ fn Host.stop_child(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm
         .None => { return }
     }
     if h.children.all[i].stopping { return }
-    // A command that ended by itself leaves its group alone.
-    if h.children.all[i].exit.is_some() && h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 { return }
     h.children.all[i].stopping = true
     let pid = h.children.all[i].pid
     let _ = gasho.c.C.kill(-pid, 15)
@@ -712,9 +711,17 @@ fn Host.command_late(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wa
 /// A run nobody waits for any more: stopped, and its pipes closed.
 fn Host.abandon(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     if h.child_at(serial) is .Some(i) {
-        h.stop_child(serial)
+        // A command that ended by itself leaves its group alone: a spawned one has ended once it is reaped, a run one
+        // once its outputs ended too.
+        let spawned = h.children.all[i].rep != 0
+        let ended = h.children.all[i].exit.is_some() && (spawned || (h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0))
+        if !ended { h.stop_child(serial) }
         h.children.all[i].run = .None
         h.children.all[i].dropped = true
+        if h.children.all[i].input.fd >= 0 {
+            gasho.c.C.fd_close(h.children.all[i].input.fd)
+            h.children.all[i].input.fd = -1i32
+        }
         if h.children.all[i].out.fd >= 0 {
             gasho.c.C.fd_close(h.children.all[i].out.fd)
             h.children.all[i].out.fd = -1i32
@@ -744,6 +751,22 @@ priv fn signal_text(n: i64) -> str {
         13 => "SIGPIPE"
         14 => "SIGALRM"
         15 => "SIGTERM"
+        16 => "SIGSTKFLT"
+        17 => "SIGCHLD"
+        18 => "SIGCONT"
+        19 => "SIGSTOP"
+        20 => "SIGTSTP"
+        21 => "SIGTTIN"
+        22 => "SIGTTOU"
+        23 => "SIGURG"
+        24 => "SIGXCPU"
+        25 => "SIGXFSZ"
+        26 => "SIGVTALRM"
+        27 => "SIGPROF"
+        28 => "SIGWINCH"
+        29 => "SIGIO"
+        30 => "SIGPWR"
+        31 => "SIGSYS"
         _ => ""
     }
     if name.is_empty() { "signal: $n" } else { "signal: $n ($name)" }
@@ -870,7 +893,9 @@ fn Host.poll_children(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.
 fn Host.forget_ended(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let i: u64 = 0
     while i < h.children.all.len() {
-        let over = h.children.all[i].exit.is_some() && h.children.all[i].run.is_none() && (h.children.all[i].dropped || (h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 && h.children.all[i].rep == 0))
+        // A dropped handle's streams are still the part's: its child is kept until they end.
+        let input_done = h.children.all[i].input.fd < 0 || h.children.all[i].input.stream.is_none()
+        let over = h.children.all[i].exit.is_some() && h.children.all[i].run.is_none() && h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 && (h.children.all[i].rep == 0 || (h.children.all[i].dropped && input_done))
         if over {
             if h.children.all[i].input.fd >= 0 { gasho.c.C.fd_close(h.children.all[i].input.fd) }
             let _ = try h.children.all.remove(i)
@@ -880,12 +905,26 @@ fn Host.forget_ended(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.s
     }
 }
 
-/// The part let go of its handle: the command is stopped if it still runs.
+/// The part let go of its handle: the command is stopped if it still runs. The streams it took go on to their end; what
+/// it did not take is closed.
 fn Host.child_dropped(mut h: Host, inst: u64, rep: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     if h.child_of(inst, rep) is .Some(i) {
         let serial = h.children.all[i].serial
         if h.children.all[i].exit.is_none() { h.stop_child(serial) }
-        h.abandon(serial)
+        h.children.all[i].dropped = true
+        if h.children.all[i].out.fd >= 0 && h.children.all[i].out.stream.is_none() {
+            gasho.c.C.fd_close(h.children.all[i].out.fd)
+            h.children.all[i].out.fd = -1i32
+        }
+        if h.children.all[i].err.fd >= 0 && h.children.all[i].err.stream.is_none() {
+            gasho.c.C.fd_close(h.children.all[i].err.fd)
+            h.children.all[i].err.fd = -1i32
+        }
+        if h.children.all[i].input.fd >= 0 && h.children.all[i].input.stream.is_none() {
+            gasho.c.C.fd_close(h.children.all[i].input.fd)
+            h.children.all[i].input.fd = -1i32
+        }
+        h.keep_polling()
     }
 }
 
@@ -893,14 +932,9 @@ fn Host.child_dropped(mut h: Host, inst: u64, rep: u64) needs { gasho.wasm.Shim,
 fn Host.children_of_gone(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
     let serials: Vec<u64> = Vec.new()
     for i in 0..h.children.all.len() {
-        if h.children.all[i].inst == inst && !h.children.all[i].dropped { serials.push(h.children.all[i].serial) }
+        if h.children.all[i].inst == inst { serials.push(h.children.all[i].serial) }
     }
-    for s in serials {
-        if h.child_at(s) is .Some(i) {
-            if h.children.all[i].exit.is_none() { h.stop_child(s) }
-        }
-        h.abandon(s)
-    }
+    for s in serials { h.abandon(s) }
 }
 
 fn Host.cancel_command(mut h: Host, req: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {

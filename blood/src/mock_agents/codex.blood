@@ -307,6 +307,11 @@ priv fn codex_stdio_app_server() -> i32 needs { std.sys.Fs, std.sys.Clock, std.s
             let n = gasho.c.C.fd_read(0, mut buf)
             if n <= 0 {
                 ended = true
+                // A last line without a newline counts.
+                if !held.is_empty() {
+                    let line = std.text.from_utf8_lossy(held.view_of())
+                    s.line(line)
+                }
             } else {
                 for i in 0..n.to_u64() { held.push_byte(buf[i]) }
                 while take_line(mut held) is .Some(line) { s.line(line) }
@@ -438,7 +443,9 @@ priv fn codex_daemon_stop() -> i32 needs { std.sys.Fs, gasho.c.C, std.mem.Arena 
     let pid_file = gasho.util.join(dir, CX_PID_FILE)
     if gasho.fsx.read_text(pid_file) is .Some(text) {
         let pid: Option<i64> = try std.num.parse_i64(std.text.trim(text))
-        if pid is .Some(p) { let _ = gasho.c.C.kill(p.to_i32(), 15) }
+        if pid is .Some(p) {
+            if p >= -2147483648 && p <= 2147483647 { let _ = gasho.c.C.kill(p.to_i32(), 15) }
+        }
     }
     let _ = try { std.sys.Fs.remove(pid_file)? }
     let _ = try { std.sys.Fs.remove(socket)? }

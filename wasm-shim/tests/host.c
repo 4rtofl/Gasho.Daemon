@@ -728,9 +728,13 @@ static void texts(void) {
     char *t = fmt(two, "1");
     c = compile(t, strlen(t));
     a = start(c, 1000);
+    b = start(c, 1000);
     CHECK(!strcmp(ok(a, "", "grow-a", "[4800]"), "1"), "first");
     e = done(begin(a, "", "grow-b", "[4800]"));
-    CHECK(is(get(e, "error"), "exceeded", "true"), "%s", e);
+    CHECK(is(get(e, "error"), "exceeded", "true") && has(e, "memory limit exceeded"), "%s", e);
+    wait_for("ended", 0);
+    CHECK(!strcmp(ok(b, "", "grow-a", "[4800]"), "1"), "the other part");
+    CHECK(gsw_close(host, b) == 0, "%s", gsw_last_error());
     wait_for("ended", 0);
     t = fmt(two, "1 5120");
     c = compile(t, strlen(t));

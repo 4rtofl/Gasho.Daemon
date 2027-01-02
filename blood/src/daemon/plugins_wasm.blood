@@ -277,10 +277,10 @@ pub fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.
             .None => default_effort
         }
     }
-    // Codex takes what the plugin set as the defaults: what it does not offer of it is left out, with why.
+    // Codex, agy and qwen take what the plugin set as the defaults: what they do not offer of it is left out, with why.
     let agent_defaults: Option<gasho.proto.AgentDefault> = .None
     let renamed: Vec<(str, str)> = Vec.new()
-    if other is .Some(.Codex) {
+    if other.is_some() {
         agent_defaults = .Some(gasho.proto.AgentDefault { effort: std.mem.replace(mut effort, .None), model: std.mem.replace(mut model, .None) })
         if o.str_at("model") is .Some(m) { renamed.push(("既定のモデル「$m」".clone(), "モデル「$m」".clone())) }
         if o.str_at("effort") is .Some(e) { renamed.push(("既定の Effort「$e」".clone(), "Effort「$e」".clone())) }

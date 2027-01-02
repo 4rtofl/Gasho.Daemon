@@ -14,7 +14,14 @@ priv struct Loaded {
 /// The text of a file, None when it is not there or cannot be read (which is logged).
 priv fn read_kept(file: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     match try std.sys.Fs.read(file) {
-        .Ok(bytes) => .Some(std.text.from_utf8_lossy(bytes))
+        .Ok(bytes) => match try std.text.from_utf8_slice(bytes.view_of()) {
+            .Ok(t) => .Some(t)
+            .Err(_) => {
+                // As read_to_string refuses it.
+                gasho.util.log("could not read $file stream did not contain valid UTF-8")
+                .None
+            }
+        }
         .Err(e) => {
             if e.kind != .NotFound { gasho.util.log("could not read $file $e") }
             .None
@@ -474,7 +481,7 @@ pub fn Sessions.read_again(s: Sessions, id: str, serial: u64) needs { std.sys.Fs
 }
 
 /// gasho-daemon ends: the relays go on, and keep what the agent says for the gasho-daemon that starts next.
-pub fn Sessions.detach_all(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+pub fn Sessions.detach_all(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
     gasho.c.C.counter_set(s.exiting, 1)
     let conns: Vec<u64> = Vec.new()
     s.inner.with_mutex { mut i =>
@@ -482,13 +489,37 @@ pub fn Sessions.detach_all(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.s
             if x.conn != 0 && !conns.contains(x.conn) { conns.push(x.conn) }
         }
     }
+    // All at once: one relay that does not answer (DETACH_WAIT_MS) does not hold up the others.
+    let detaching: Vec<std.sys.Thread<()>> = Vec.new()
     for c in conns {
         if s.rpc_of(c) is .Some(r) {
-            if r.relayed() { r.detach() }
-            r.release()
+            if r.relayed() {
+                match std.sys.Thread.spawn(move r, std.sys.Thread.Options {}, detach_one) {
+                    .Ok(t) => detaching.push(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        detach_one(move arg)
+                    }
+                }
+            } else {
+                r.release()
+            }
         }
     }
+    join_detaching(move detaching)
     s.save()
+}
+
+priv fn detach_one(move r: gasho.acp.rpc.Rpc) needs { gasho.c.C, std.sys.Clock } {
+    r.detach()
+    r.release()
+}
+
+priv fn join_detaching(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
 }
 
 /// Ends the sessions: what runs in relays goes on, the other agents end, and every thread is over when this returns.

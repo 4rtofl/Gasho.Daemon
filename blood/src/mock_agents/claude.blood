@@ -33,7 +33,7 @@ priv fn cl_eprint(text: str) needs { gasho.c.C } {
     write_all_fd(2, std.bytes.of_str(text))
 }
 
-pub fn claude_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn claude_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Threads, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let first: Option<str> = if args.is_empty() { .None } else { .Some(args[0].clone()) }
     if first == .Some("--version".clone()) || first == .Some("-v".clone()) {
         cl_print("$CLAUDE_VERSION (Claude Code)\n")
@@ -167,7 +167,7 @@ pub fn claude_auth_login(account: Account, input: i32, out: i32) -> i32 needs { 
 }
 
 priv fn alive(pid: i64) -> bool needs { gasho.c.C } {
-    pid > 0 && gasho.c.C.kill(pid.to_i32(), 0) == 0
+    pid > 0 && pid <= 2147483647 && gasho.c.C.kill(pid.to_i32(), 0) == 0
 }
 
 /// `claude agents --json`: the sessions whose process runs.
@@ -879,7 +879,9 @@ pub fn hooks_for(settings: Vec<gasho.json.Value>, event: str, tool: Option<str>)
                             if kind != "command" { continue }
                             let command: str = match h.str_at("command") { .Some(c) => c.clone(), .None => { continue } }
                             let timeout: u64 = match h.get("timeout") { .Some(t) => t.as_u64() ?? 60u64, .None => 60u64 }
-                            out.push(Hook { command: command.clone(), timeout_ms: timeout * 1000 })
+                            // A year at most: a settings' number as large as it likes must not overflow.
+                            let seconds: u64 = if timeout > 31536000 { 31536000u64 } else { timeout }
+                            out.push(Hook { command: command.clone(), timeout_ms: seconds * 1000 })
                         }
                     }
                 }

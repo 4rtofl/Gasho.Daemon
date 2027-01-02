@@ -302,20 +302,52 @@ pub fn prune_attachments(d: gasho.daemon.Daemon) needs { std.sys.Fs } {
             for x in p { kept.insert(x.clone()) }
         }
     }
-    let others: Vec<str> = []
-    for name in ["codex-threads.json", "antigravity-sessions.json", "qwen-sessions.json", "codex-acp-sessions.json"] {
-        let file = gasho.util.join(d.cfg.state_dir, name.clone())
-        if gasho.fsx.read_text(file) is .Some(t) { others.push(t.clone()) }
-    }
+    // Codex's and the ACP agents' sessions as their parts load them from these files (daemon.rs prunes after loading).
+    for id in saved_ids(d.cfg.state_dir) { kept.insert(id.clone()) }
     for e in entries {
-        let theirs = false
-        for t in others {
-            if t.contains(e.name) { theirs = true }
-        }
-        if gasho.sessions.claude_tmp.is_session_id(e.name) && !kept.contains(e.name) && !theirs {
+        if gasho.sessions.claude_tmp.is_session_id(e.name) && !kept.contains(e.name) {
             let _ = try std.sys.Fs.remove_tree(gasho.util.join(d.cfg.attachments_dir, e.name))
         }
     }
+}
+
+/// The ids of the sessions of Codex and the agents over ACP kept in `state_dir`. A file that cannot be read as its part
+/// reads it keeps none (codex_sessions.rs and antigravity.rs load).
+priv fn saved_ids(state_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let ids: Vec<str> = []
+    if gasho.fsx.read_text(gasho.util.join(state_dir, "codex-threads.json")) is .Some(t) {
+        match try gasho.json.parse(t) {
+            .Ok(v) => if v is .Arr(list) {
+                for x in list {
+                    if x.str_at("threadId") is .Some(id) {
+                        if x.str_at("cwd").is_some() { ids.push(id.clone()) }
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    for name in ["antigravity-sessions.json", "qwen-sessions.json", "codex-acp-sessions.json"] {
+        if gasho.fsx.read_text(gasho.util.join(state_dir, name.clone())) is .Some(t) {
+            match try gasho.json.parse(t) {
+                .Ok(v) => if v is .Arr(list) {
+                    let theirs: Vec<str> = []
+                    let all = true
+                    for x in list {
+                        match gasho.antigravity.saved_of(x.clone()) {
+                            .Some(s) => theirs.push(s.session_id.clone())
+                            .None => all = false
+                        }
+                    }
+                    if all {
+                        for id in theirs { ids.push(id.clone()) }
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    ids
 }
 
 /// The sessions of Codex and the agents over ACP, as their parts tell of them.

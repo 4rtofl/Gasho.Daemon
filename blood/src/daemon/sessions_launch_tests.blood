@@ -2299,6 +2299,93 @@ test "while claude works nothing is typed and an input reports only its own outc
     }
 }
 
+// Rust: busy::tests::while_claude_works_a_text_waits_while_a_permission_dialog_may_open_and_claudes_next_tool_call_waits_until_it_is_in
+test "while claude works a text waits while a permission dialog may open and claudes next tool call waits until it is in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        // Claude Code takes an Enter a while after it: the text is still being typed until then.
+        claude.enter_delay_ms = 200u64
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        lt_typing_setup(mut d, f)
+        lt_status(f, "busy")
+        // Its clock moves only when told to.
+        let base: u64 = 1000000000000u64
+        d.sessions.busy.clock = .Some(base)
+        // Its hooks have not been seen to reach gasho-daemon: it waits until the work has ended.
+        assert lt_at(lt_send(mut d, mut l, fake, "一つ目"), "queued") == "true"
+        lt_busy_observe(mut d, "UserPromptSubmit", "")
+        // A tool call has gone on to its permission check: it may open a dialog.
+        assert !hold_hook(mut d, 1u64, lt_busy_hook("PreToolUse", "t1"))
+        lt_flush(mut d, mut l, fake, LT_SID)
+        assert lt_submitted(st) == ""
+        lt_busy_observe(mut d, "PostToolUse", "t1")
+        // A tool call that starts while the text is typed goes on once Claude Code has taken the Enter.
+        lt_begin(mut d, Flow.Flush { id: LT_SID.clone() })
+        lt_queued(mut d, mut l, fake)
+        let entered = false
+        for _ in 0..3000u64 {
+            std.sync.Shared.with_mutex(st, { mut c => entered = c.pending.is_some() })
+            if entered { break }
+            lt_pump(mut d, mut l, fake, 2u64)
+        }
+        assert entered
+        assert hold_hook(mut d, 2u64, lt_busy_hook("PreToolUse", "t2"))
+        assert lt_busy_answer(d, 2u64).is_none()
+        for _ in 0..3000u64 {
+            if lt_busy_answer(d, 2u64).is_some() { break }
+            lt_pump(mut d, mut l, fake, 2u64)
+        }
+        assert lt_busy_answer(d, 2u64) == .Some("".clone())
+        assert lt_submitted(st) == "一つ目"
+        lt_pump(mut d, mut l, fake, 50u64)
+        // That one has not ended, but can no longer open a dialog after a while.
+        assert lt_at(lt_send(mut d, mut l, fake, "二つ目"), "queued") == "true"
+        let may_open = gasho.sessions.tool_hold.DIALOG_MAY_OPEN
+        d.sessions.busy.clock = .Some(base + may_open - 1000000u64)
+        lt_flush(mut d, mut l, fake, LT_SID)
+        assert lt_submitted(st) == "一つ目"
+        d.sessions.busy.clock = .Some(base + may_open)
+        lt_flush(mut d, mut l, fake, LT_SID)
+        lt_pump(mut d, mut l, fake, 300u64)
+        assert lt_submitted(st) == "一つ目|二つ目"
+        // A dialog that has just opened may not be drawn yet; once it is, it is on the screen, and nothing is typed.
+        lt_busy_observe(mut d, "PermissionRequest", "")
+        assert lt_at(lt_send(mut d, mut l, fake, "三つ目"), "queued") == "true"
+        d.sessions.busy.clock = .Some(base + may_open + gasho.sessions.tool_hold.DIALOG_DRAWN)
+        lt_flush(mut d, mut l, fake, LT_SID)
+        lt_pump(mut d, mut l, fake, 300u64)
+        assert lt_submitted(st) == "一つ目|二つ目|三つ目"
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+/// A hook of the session LT_SID; `call` is its tool_use_id ("" for none).
+priv fn lt_busy_hook(name: str, call: str) -> gasho.json.Value {
+    let more = if call.is_empty() { "".clone() } else { ",\"tool_use_id\":\"$call\"" }
+    lt_value("{\"hook_event_name\":\"$name\",\"session_id\":\"$LT_SID\"$more}")
+}
+
+priv fn lt_busy_observe(mut d: gasho.daemon.Daemon, name: str, call: str) needs { std.sys.Clock } {
+    let now = busy_now(d)
+    d.sessions.busy.tool_hold.observe(lt_busy_hook(name, call), now)
+}
+
+/// The answer given to the hook on `conn` ("" is no decision); None while it is held.
+priv fn lt_busy_answer(d: gasho.daemon.Daemon, conn: u64) -> Option<str> {
+    for r in d.hook_replies {
+        if r.id == conn { return .Some(r.body.clone()) }
+    }
+    .None
+}
+
 test "inputs are checked before anything is typed and files are mentioned after the text" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?

@@ -163,7 +163,9 @@ pub fn acp_start_login(mut rpc: Rpc, wait_ms: u64) -> Result<AcpLogin, str> need
             gasho.util.log("codex-acp gave no device code ${redacted(why)}")
             return .Err("Codex がログインの URL を出しませんでした。".clone())
         }
-        while rpc.notification(0u64) is .Some(n) {
+        // Only what is already queued: reading here would drop the answer to `authenticate`, which `step` takes.
+        while !rpc.notifications.is_empty() {
+            let n = match rpc.notification(0u64) { .Some(n) => move n, .None => { break } }
             if n.method != "elicitation/create" { continue }
             let id = match n.id { .Some(i) => i.clone(), .None => { continue } }
             let url: Option<str> = match n.params.str_at("url") {

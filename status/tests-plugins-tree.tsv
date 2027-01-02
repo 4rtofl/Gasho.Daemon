@@ -1,7 +1,8 @@
 a_tree_is_jcos_json	ported	blood/src/wasm/tree/tree_tests.blood（a tree is jco's json）
 a_tree_that_names_a_later_node_holds_one_twice_or_is_too_large_is_an_error	ported	blood/src/wasm/tree/tree_tests.blood
 a_tree_is_64_nodes_deep_at_most	ported	blood/src/wasm/tree/tree_tests.blood
-events_from_the_screens	ported	blood/src/wasm/tree/tree_tests.blood（revision 1。tree.rs）; blood/src/wasm/tree/tree_2_tests.blood（events of revision 2 from the screens）
+events_from_the_screens	ported	blood/src/wasm/tree/tree_tests.blood "events from the screens"
+tree_2::tests::events_from_the_screens	ported	blood/src/wasm/tree/tree_2_tests.blood "events of revision 2 from the screens"
 every_place_that_holds_nodes_is_counted	ported	blood/src/wasm/tree/tree_2_tests.blood
 a_bad_tree_is_an_error	ported	blood/src/wasm/tree/tree_2_tests.blood
 a_tree_is_64_nodes_deep_at_most_under_the_head_too	ported	blood/src/wasm/tree/tree_2_tests.blood

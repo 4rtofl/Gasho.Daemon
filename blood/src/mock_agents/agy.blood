@@ -36,7 +36,7 @@ priv fn ag_err(text: str) needs { gasho.c.C } {
 }
 
 /// `gasho-daemon mock-agent qwen …`: the mock as Qwen Code.
-pub fn qwen_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+pub fn qwen_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     let first: str = if args.is_empty() { "".clone() } else { args[0].clone() }
     if first == "--version" || first == "-v" {
         ag_out("$QWEN_VERSION\n")
@@ -57,7 +57,7 @@ pub fn qwen_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.s
     2
 }
 
-pub fn agy_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+pub fn agy_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     let first: str = if args.is_empty() { "".clone() } else { args[0].clone() }
     let second: str = if args.len() > 1 { args[1].clone() } else { "".clone() }
     if first == "--version" || first == "-v" {

@@ -206,18 +206,28 @@ test "while replies are to be simple a note goes after each message and is not s
 }
 
 /// How many times the conversation says that a turn was cut, and how many failures were told.
-priv fn fk_cuts(t: FkSetup, id: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+/// The entry says that the turn was cut with gasho-daemon, and nothing else.
+priv fn fk_is_cut(t: FkSetup, e: gasho.proto.TranscriptEntry) -> bool needs { gasho.c.C } {
+    if !(e.role is .System && e.interrupted == .Some(true) && e.blocks.len() == 1u64) { return false }
     let why = t.flavor.turn_cut()
+    let same = false
+    for b in e.blocks {
+        if b is .Text(x) { same = x.text == why }
+    }
+    same
+}
+
+/// "<the cuts kept> <StopFailure events>"; the browsers were told of each cut as it was kept.
+priv fn fk_cuts(t: FkSetup, id: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let kept: u64 = 0
     for e in fk_page(t, id) {
-        if e.role is .System && e.interrupted == .Some(true) {
-            for b in e.blocks {
-                if b is .Text(x) {
-                    if x.text == why { kept += 1 }
-                }
-            }
-        }
+        if fk_is_cut(t, e) { kept += 1 }
     }
+    let told: u64 = 0
+    for e in t.appended {
+        if fk_is_cut(t, e) { told += 1 }
+    }
+    assert kept == told
     let failures: u64 = 0
     for e in t.events { if e.event == "StopFailure" { failures += 1 } }
     "$kept $failures"
@@ -227,13 +237,18 @@ priv fn fk_cut_once(mut s: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys
     let id = s.launch()
     let _ = s.send(id, "区切りて")
     assert s.until({ x => x.fk.count("session/prompt") == 1 })
+    s.stop()
     s.start_again()
     s.pump()
+    let page = fk_page(s, id)
+    assert page.len() > 0u64 && fk_is_cut(s, page[page.len() - 1u64])
     assert fk_cuts(s, id) == "1 1"
     assert s.info(id).status is .Idle
     for _ in 0..2 {
+        s.stop()
         s.start_again()
-        assert fk_cuts(s, id).starts_with("1 ")
+        s.pump()
+        assert fk_cuts(s, id) == "1 1"
     }
     assert s.fk.count("session/prompt") == 1
 }
