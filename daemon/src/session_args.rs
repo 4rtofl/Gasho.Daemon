@@ -405,6 +405,22 @@ pub trait ScreenKeys: Send + Sync {
     fn bind(&self, key: &str, session: &str);
 }
 
+/// Keys that are bound to nothing, for the tests of the agents' sessions.
+#[cfg(test)]
+pub(crate) struct FakeKeys;
+
+#[cfg(test)]
+impl ScreenKeys for FakeKeys {
+    fn make(&self, _: Option<&str>) -> Option<ScreenEnv> {
+        Some(ScreenEnv {
+            key: "k".into(),
+            socket: "/s".into(),
+        })
+    }
+
+    fn bind(&self, _: &str, _: &str) {}
+}
+
 impl GashoMcp {
     /// The server with `tools`: none when there is no tool to give. The key is not kept: each start is given one of its
     /// own (with_screen).
@@ -430,6 +446,7 @@ impl GashoMcp {
         let env = tools.needs_key().then(|| keys.and_then(|k| k.make(session))).flatten();
         let tools = Tools {
             screen: tools.screen && env.is_some(),
+            browser: tools.browser && env.is_some(),
             orchestration: tools.orchestration && env.is_some(),
             ..tools
         };
@@ -499,9 +516,10 @@ impl GashoMcp {
         }
         let mut server = self.stdio();
         if self.tools.needs_key() {
-            // The screen tools are not asked for in Codex: gasho-daemon asks the person (senju.rs). Nor are the
-            // orchestration tools: a subtask may do no more than the session (daemon/orchestration.rs). Their calls wait
-            // for the person's answer, for the Senju, for the subtasks: longer than Codex waits for a tool by default.
+            // The screen and the browser tools are not asked for in Codex: gasho-daemon asks the person (senju.rs,
+            // browser/leave.rs). Nor are the orchestration tools: a subtask may do no more than the session
+            // (daemon/orchestration.rs). Their calls wait for the person's answer, for the Senju, for the page, for the
+            // subtasks: longer than Codex waits for a tool by default.
             server["default_tools_approval_mode"] = json!("approve");
             server["tool_timeout_sec"] = json!(crate::senju::tools::TOOL_TIMEOUT.as_secs());
         }

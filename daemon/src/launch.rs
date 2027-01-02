@@ -708,6 +708,7 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                browser,
                 g2rusl,
                 orchestration,
                 gassho_mode,
@@ -715,6 +716,7 @@ impl Daemon {
                 let d = self.clone();
                 let options = StartOptions {
                     tables: tables == Some(true),
+                    browser: browser == Some(true),
                     g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
                     gassho_mode: gassho_mode == Some(true),
@@ -1043,8 +1045,8 @@ impl Daemon {
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
-    /// interactive cards of a reply (`launched_by`) has them too; the orchestration tools are only given when asked for,
-    /// not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration and the browser tools are only given
+    /// when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -1106,6 +1108,8 @@ impl Daemon {
         if options.orchestration && chat {
             return error(CHAT_NO_ORCHESTRATION);
         }
+        // Not a chat's, as start_claude gives it.
+        options.browser &= !chat;
         // An agent this version does not know is not started as Claude Code.
         if agent == Some(AgentKind::Unrecognized) {
             return error("この gasho-daemon は、そのエージェントを起動できません。gasho-daemon を更新してください。");
@@ -1207,6 +1211,15 @@ impl Daemon {
             || self.qwen.has_tables(id)
     }
 
+    /// Whether the session `id` (one Gasho started, of any agent) was started with the browser tools.
+    pub(crate) fn has_browser(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.browser)
+            || self.codex.has_browser(id)
+            || self.antigravity.has_browser(id)
+            || self.qwen.has_browser(id)
+            || self.codex_acp.has_browser(id)
+    }
+
     /// Whether it was started with the interactive cards of a reply, as has_tables.
     fn has_g2rusl(&self, id: &str) -> bool {
         self.managed().find(id).is_some_and(|m| m.g2rusl)
@@ -1224,14 +1237,15 @@ impl Daemon {
                 || self.codex.has_no_screen(id)
                 || acp.is_some_and(|a| a.has_no_screen(id)),
             tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
+            browser: self.has_browser(id),
             g2rusl: self.has_g2rusl(id) || acp.is_some_and(|a| a.has_g2rusl(id)),
             ..StartOptions::default()
         }
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, nor the
-    /// orchestration tools: only a start that asks for them gives them (Tools::asked).
+    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, the
+    /// orchestration tools nor the browser tools: only a start that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1392,6 +1406,7 @@ impl Daemon {
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
         let mut tools = self.mcp_tools().asked(&o.options);
         if o.chat || reaction.is_some() {
+            tools.browser = false;
             tools = tools.without_screen();
             tools.orchestration = false;
         }
@@ -3915,8 +3930,8 @@ impl Daemon {
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),
-                        // Not the orchestration tools: only the person's screen gives them (session.launch from the
-                        // Gasho server), not a session that starts another.
+                        // Not the orchestration nor the browser tools: only the person's screen gives them
+                        // (session.launch from the Gasho server), not a session that starts another.
                         StartOptions {
                             no_screen: flag("noScreen"),
                             tables: flag("tables"),

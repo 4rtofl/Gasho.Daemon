@@ -33,9 +33,9 @@ use futures_util::future::Shared;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, BackgroundTask, BackgroundTaskKind, CodexLimits,
     CommandResult, ContextWindow, EffortLevel, HookEvent, Int, PastConversation, PermissionDecision,
-    PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionPermissions,
-    SessionProfile, SessionStatus, SkillInfo, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction,
-    TranscriptEntryRole, TranscriptTurn, WaitingInput,
+    PermissionRequestInfo, QuestionAnswer, SandboxProblem, SessionInfo, SessionInfoHibernation, SessionParent,
+    SessionPermissions, SessionProfile, SessionStatus, SkillInfo, SwitchField, TranscriptBlock, TranscriptEntry,
+    TranscriptEntryCompaction, TranscriptEntryRole, TranscriptTurn, WaitingInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -45,6 +45,7 @@ use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
 use crate::codex_acp::{ModeOption, narrows, permissions_of, widens};
 use crate::codex_map::{TURN_ERROR, stringify_pretty};
 use crate::codex_permissions::{NOT_CODEX, NOT_GIVEN, NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
+use crate::codex_sandbox::{self, Probed};
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
 use crate::g2::cards::{Cards, Order, is_check};
@@ -293,6 +294,10 @@ pub type LoggedOut = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 /// Resolves the account id whose HOME a newly spawned process will run with.
 pub type ResolveAccount = Arc<dyn Fn(Option<&str>) -> String + Send + Sync>;
 
+/// Runs a command that does nothing in Codex's sandbox: in its sandbox_mode (codex_sandbox::sandbox_mode_of), in the
+/// folder of a session, with the account the session runs with (None: the default).
+pub type SandboxProbe = Arc<dyn Fn(&'static str, &str, Option<&str>) -> BoxFuture<'static, Probed> + Send + Sync>;
+
 /// What the daemon gives the sessions.
 pub struct AgyOptions {
     /// The agent the sessions run.
@@ -336,6 +341,8 @@ pub struct AgyOptions {
     /// Resolves the account id whose HOME a newly spawned process will actually run with (`None` for flavors without
     /// accounts). Called once per spawn so the account recorded on the session matches the process's environment.
     pub resolve_account: Option<ResolveAccount>,
+    /// Probes the sandbox of the sessions (codex_sandbox.rs): Codex's over codex-acp, on Linux.
+    pub sandbox_probe: Option<SandboxProbe>,
 }
 
 /// The account of Antigravity that a session runs with (`AgySessions::session_account`).
@@ -725,6 +732,10 @@ struct Session {
     /// Codex's web searches under way (as_codex): what was told of each so far. One shows once it has ended, with what
     /// it searched for, as the app-server's session shows one.
     searching: HashMap<String, Value>,
+    /// Why its sandbox could not start, as its last probe told, and the number of that probe, so that what an older one
+    /// tells is left out (schedule_sandbox_probe). Neither is saved.
+    sandbox_problem: Option<SandboxProblem>,
+    sandbox_check_gen: u64,
 }
 
 /// A subagent of a session (codex-acp's subagent_update): a session of its own, whose updates come over the parent's
@@ -799,6 +810,8 @@ impl Session {
             shell: None,
             told: HashMap::new(),
             searching: HashMap::new(),
+            sandbox_problem: None,
+            sandbox_check_gen: 0,
         };
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
@@ -1003,6 +1016,20 @@ impl Session {
     /// The mode the agent has it in.
     fn mode(&self) -> Option<String> {
         self.select("mode").map(|(current, _)| current)
+    }
+
+    /// The sandbox_mode of Codex to probe: none of a chat, of a hibernated session, nor in a mode without a sandbox.
+    fn sandbox_to_probe(&self) -> Option<&'static str> {
+        if self.saved.profile.is_some() || self.hibernated {
+            return None;
+        }
+        codex_sandbox::sandbox_mode_of(self.mode().as_deref())
+    }
+
+    /// Leaves out what the probe under way will tell, and what the last one told; whether that was a problem.
+    fn forget_sandbox_check(&mut self) -> bool {
+        self.sandbox_check_gen += 1;
+        self.sandbox_problem.take().is_some()
     }
 
     /// Takes the mode that its configOptions say it is in now, after `before`.
@@ -1608,6 +1635,37 @@ fn gasho_tool_in(input: &Value) -> Option<&str> {
     str_at(input, "ToolName").filter(|_| str_at(input, "ServerName") == Some(crate::mcp::SERVER_NAME))
 }
 
+/// A call of a tool of Gasho's MCP server by agy's own tool for MCP (call_mcp_tool), as the other agents' conversations
+/// have it: (mcp__gasho__<tool>, what the tool was given). None for any other call, and for one that is not formed so,
+/// which are shown as they are.
+fn gasho_call(name: &str, input: &Value) -> Option<(String, Value)> {
+    if name != "call_mcp_tool" {
+        return None;
+    }
+    let tool = gasho_tool_in(input).map(str::trim).filter(|t| !t.is_empty())?;
+    let given = match input.get("Arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(given @ Value::Object(_)) => given.clone(),
+        Some(_) => return None,
+    };
+    Some((format!("mcp__{}__{tool}", crate::mcp::SERVER_NAME), given))
+}
+
+/// Names the calls in `entries` as gasho_call does: a gasho-daemon before it kept them as agy told them. An input that
+/// was cut is no longer JSON, and its call is left as it is.
+fn name_kept_calls(entries: &mut [TranscriptEntry]) {
+    for block in entries.iter_mut().flat_map(|e| &mut e.blocks) {
+        if let TranscriptBlock::ToolUse { name, input, .. } = block
+            && name.as_str() == "call_mcp_tool"
+            && let Ok(whole) = serde_json::from_str::<Value>(input)
+            && let Some((tool, given)) = gasho_call(name, &whole)
+        {
+            *name = clip(&tool, MAX_SUMMARY);
+            *input = clip(&stringify_pretty(&given), MAX_TOOL);
+        }
+    }
+}
+
 /// What a call of Gasho's g2_check is given, as far as the update tells: agy names the tool as gasho_tool_in reads it,
 /// Qwen Code in _meta, and codex-acp as codex_acp::tool_call reads it. None for another tool, and for an update that
 /// does not say which it is of.
@@ -1625,7 +1683,7 @@ fn checked_card(codex: bool, update: &Value) -> Option<Value> {
     (gasho_tool_in(input) == Some(crate::g2::CHECK)).then(|| input.get("Arguments").cloned().unwrap_or(Value::Null))
 }
 
-/// A tool's call as the conversation shows it.
+/// A tool's call as the conversation shows it: one of Gasho's MCP server under its own name (gasho_call).
 pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
     let title = str_at(update, "title").unwrap_or("");
@@ -1638,10 +1696,11 @@ pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
         .or_else(|| update.get("args"))
         .cloned()
         .unwrap_or(json!({}));
+    let (name, input) = gasho_call(name, &input).unwrap_or_else(|| (name.into(), input));
     Some(TranscriptBlock::ToolUse {
         id: Some(id.into()),
         input: clip(&stringify_pretty(&input), MAX_TOOL),
-        name: clip(name, MAX_SUMMARY),
+        name: clip(&name, MAX_SUMMARY),
         sent: None,
         summary: (!title.is_empty()).then(|| clip(title, MAX_SUMMARY)),
     })
@@ -2217,10 +2276,13 @@ impl AgySessions {
             let mut inner = self.lock();
             saved
                 .into_iter()
-                .map(|s| {
+                .map(|mut s| {
                     inner.serial += 1;
                     let serial = inner.serial;
                     let id = s.session_id.clone();
+                    if self.o.flavor.kind == AgentKind::Antigravity {
+                        name_kept_calls(&mut s.entries);
+                    }
                     let mut session = Session::new(serial, s, self.o.flavor.kind);
                     // A model without thinking levels shows none (the level is kept for when it switches back).
                     let model = session.saved.model.as_deref();
@@ -2462,6 +2524,9 @@ impl AgySessions {
                 }
             });
         }
+        for (id, serial) in sessions {
+            self.schedule_sandbox_probe(id, *serial);
+        }
         for (id, serial) in rereads {
             let me = self.clone();
             tokio::spawn(async move { me.read_again(&id, serial).await });
@@ -2631,6 +2696,11 @@ impl AgySessions {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
     }
 
+    /// Whether the session `id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
     /// Whether the session `id` was started with the interactive cards of a reply (Tools::g2rusl).
     pub fn has_g2rusl(&self, id: &str) -> bool {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.g2rusl)
@@ -2738,6 +2808,7 @@ impl AgySessions {
             .values()
             .map(|s| {
                 let mut info = s.info.clone();
+                info.sandbox_problem.clone_from(&s.sandbox_problem);
                 info.orchestration = s.orchestration().filter(|on| *on);
                 info.permissions = s.permissions();
                 if self.o.flavor.as_codex {
@@ -3056,6 +3127,7 @@ impl AgySessions {
         self.describe(&id, serial).await;
         self.save().await;
         self.changed();
+        self.schedule_sandbox_probe(&id, serial);
         Ok((id, warning))
     }
 
@@ -3366,19 +3438,66 @@ impl AgySessions {
 
     /// Takes configOptions agy gave a session (see apply_config), and learns its models from them.
     fn take_config(&self, id: &str, serial: u64, options: &Value, remember: bool) {
-        let learnt = {
+        let (learnt, moved) = {
             let mut inner = self.lock();
             let Inner { sessions, models, .. } = &mut *inner;
-            let mut fresh = false;
+            let (mut fresh, mut moved) = (false, false);
             if let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) {
                 fresh = without_levels(&s.config);
+                let before = s.mode();
                 s.apply_config(options, remember);
+                moved = s.mode() != before;
+                if moved {
+                    s.forget_sandbox_check();
+                }
             }
-            learn(models, options, fresh)
+            (learn(models, options, fresh), moved)
         };
         if learnt {
             self.models_learnt();
         }
+        if moved {
+            self.schedule_sandbox_probe(id, serial);
+        }
+    }
+
+    /// Probes the session's sandbox anew without waiting for it (AgyOptions::sandbox_probe): why it did not start, if
+    /// so, shows with the session. What an earlier probe tells is left out from here on. A session without a sandbox to
+    /// probe shows no problem.
+    fn schedule_sandbox_probe(&self, id: &str, serial: u64) {
+        let (Some(probe), Some(me)) = (&self.o.sandbox_probe, self.me.upgrade()) else {
+            return;
+        };
+        let (cleared, asked) = {
+            let mut inner = self.lock();
+            let Some(s) = inner.session(id, serial) else { return };
+            match s.sandbox_to_probe() {
+                Some(mode) => {
+                    s.sandbox_check_gen += 1;
+                    let (cwd, account) = (s.info.cwd.clone(), s.saved.account.clone());
+                    (false, Some((s.sandbox_check_gen, mode, cwd, account)))
+                }
+                None => (s.forget_sandbox_check(), None),
+            }
+        };
+        if cleared {
+            self.changed();
+        }
+        let Some((check, mode, cwd, account)) = asked else {
+            return;
+        };
+        let (probe, id) = (probe.clone(), id.to_string());
+        tokio::spawn(async move {
+            let probed = probe(mode, &cwd, account.as_deref()).await;
+            let changed = me
+                .lock()
+                .session(&id, serial)
+                .filter(|s| s.sandbox_check_gen == check && s.sandbox_to_probe().is_some())
+                .is_some_and(|s| probed.take_into(&id, &mut s.sandbox_problem));
+            if changed {
+                me.changed();
+            }
+        });
     }
 
     /// What is known of agy's models changed: it is kept, and told.
@@ -3655,6 +3774,7 @@ impl AgySessions {
         }
         log!("{}'s session {id} runs again", self.o.flavor.name);
         self.save().await;
+        self.schedule_sandbox_probe(id, serial);
         Ok(())
     }
 
@@ -3668,6 +3788,7 @@ impl AgySessions {
             s.running_account = None;
             s.saved.relay = None;
             s.hibernated = true;
+            s.forget_sandbox_check();
             s.resume_error = Some(e.clone());
         }
         Err(e)
@@ -3707,6 +3828,7 @@ impl AgySessions {
                     return Err(WORKING.to_string());
                 }
                 s.hibernated = true;
+                s.forget_sandbox_check();
                 s.running_account = None;
                 s.saved.relay = None;
                 s.rpc.take()
@@ -4361,6 +4483,7 @@ impl AgySessions {
         let mut events = Vec::new();
         let mut changed = false;
         let mut learnt = false;
+        let mut moved = false;
         let codex = self.o.flavor.as_codex;
         let quiet;
         let chose;
@@ -4607,7 +4730,12 @@ impl AgySessions {
                 "config_option_update" => {
                     let config = update.get("configOptions").unwrap_or(&Value::Null);
                     let fresh = without_levels(&s.config);
+                    let before = s.mode();
                     s.apply_config(config, true);
+                    moved = s.mode() != before;
+                    if moved {
+                        s.forget_sandbox_check();
+                    }
                     learnt = learn(models, config, fresh);
                     changed = true;
                 }
@@ -4617,6 +4745,10 @@ impl AgySessions {
                     };
                     let before = s.mode();
                     s.set_mode_told(mode);
+                    moved = s.mode() != before;
+                    if moved {
+                        s.forget_sandbox_check();
+                    }
                     s.note_modes(before);
                     changed = true;
                 }
@@ -4643,6 +4775,9 @@ impl AgySessions {
         }
         if learnt {
             self.models_learnt();
+        }
+        if moved {
+            self.schedule_sandbox_probe(id, serial);
         }
         if changed {
             self.changed();
@@ -4724,9 +4859,9 @@ impl AgySessions {
         params: &Map<String, Value>,
     ) {
         // Gasho's own tools are not asked for here, for a flavor whose permissions tell them (mcp_server_in):
-        // gasho-daemon asks the person about the screen tools itself (senju.rs), the orchestration tools let a subtask
-        // do no more than the session, and the others change nothing. Codex's sessions without the orchestration tools
-        // still ask the person.
+        // gasho-daemon asks the person about the screen and the browser tools itself (senju.rs, browser/leave.rs), the
+        // orchestration tools let a subtask do no more than the session, and the others change nothing. Codex's sessions
+        // without the orchestration tools still ask the person.
         if let Some(server_in) = self.o.flavor.mcp_server_in
             && method == "session/request_permission"
             && (self.o.flavor.kind != AgentKind::Codex || self.orchestration(id).is_some())
@@ -4816,6 +4951,7 @@ impl AgySessions {
                     }
                     s.background();
                     s.hibernated = true;
+                    s.forget_sandbox_check();
                     s.pending.clear();
                     let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
                     let working = s.turn.take().is_some();
@@ -5277,6 +5413,7 @@ impl AgySessions {
                 })
                 .filter_map(|s| {
                     s.hibernated = true;
+                    s.forget_sandbox_check();
                     s.running_account = None;
                     s.saved.relay = None;
                     s.rpc.take().map(|r| (s.info.session_id.clone(), r))
@@ -5672,6 +5809,7 @@ impl AgySessions {
         self.describe(&fork, serial).await;
         self.save().await;
         self.changed();
+        self.schedule_sandbox_probe(&fork, serial);
         log!("forked {}'s session {id} as {fork}", self.o.flavor.name);
         Ok(fork)
     }
@@ -5826,6 +5964,7 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
         None => (None, None),
     };
     let info = PermissionRequestInfo {
+        browser: None,
         always: always_said,
         answer_as_message: None,
         unanswerable: None,
@@ -5972,6 +6111,7 @@ pub(crate) fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequ
         .map(|q| json!({ "question": q.question, "options": q.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>() }))
         .collect();
     let info = PermissionRequestInfo {
+        browser: None,
         always: None,
         answer_as_message: None,
         unanswerable: None,

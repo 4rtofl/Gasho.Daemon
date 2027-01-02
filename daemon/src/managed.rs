@@ -190,6 +190,10 @@ pub struct ManagedSession {
     /// (mcp::Tools::g2rusl).
     #[serde(default, skip_serializing_if = "is_false")]
     pub g2rusl: bool,
+    /// Started with the browser tools (session.launch's `browser`; 4rtofl/Gasho.Daemon#430): kept when it is woken,
+    /// opened again or forked (mcp::Tools::browser).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub browser: bool,
     /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500), or given them
     /// since with an input: kept as `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -319,6 +323,7 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            browser: false,
             g2rusl: false,
             orchestration: false,
             switched: Switched::default(),
@@ -334,6 +339,7 @@ impl ManagedSession {
         StartOptions {
             no_screen: self.no_screen,
             tables: self.tables,
+            browser: self.browser,
             g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
@@ -346,6 +352,7 @@ impl ManagedSession {
         let StartOptions {
             no_screen,
             tables,
+            browser,
             g2rusl,
             orchestration,
             subtask,
@@ -353,6 +360,7 @@ impl ManagedSession {
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
+        self.browser = browser;
         self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;

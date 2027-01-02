@@ -848,7 +848,7 @@ impl Agent {
                         );
                         break;
                     }
-                    let call = screen_call(&id, &tool, &input, None);
+                    let call = mcp_call(&id, &tool, &input, None);
                     self.update(session, call.clone());
                     // agy asks for every call of a tool of an MCP server: gasho-daemon allows those of Gasho's
                     // (antigravity.rs, gasho_tool_allowed), and the person is asked by gasho-daemon's own question.
@@ -868,7 +868,7 @@ impl Agent {
                         == Some("allow");
                     if !allowed {
                         let said = "The user denied this tool call.";
-                        let mut done = screen_call(&id, &tool, &input, Some(said));
+                        let mut done = mcp_call(&id, &tool, &input, Some(said));
                         done["status"] = json!("failed");
                         self.update(session, done);
                         turn.events.push(Event::Tool {
@@ -888,7 +888,7 @@ impl Agent {
                         .flatten();
                     let Some(called) = called else { break };
                     giving.heard(&tool, &called);
-                    let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
+                    let mut done = mcp_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
                     }
@@ -961,31 +961,15 @@ impl Agent {
     }
 }
 
-/// A call of a screen tool, as mcp_call, with what agy puts in the rawInput of a call of an MCP server's tool (seen in
-/// the spike of 4rtofl/Gasho.Epic#782): the server's name (ServerName), which gasho-daemon allows without asking, and
-/// the tool's (ToolName).
-fn screen_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
-    let mut raw = input.as_object().cloned().unwrap_or_default();
-    raw.insert("ServerName".into(), json!(crate::mcp::SERVER_NAME));
-    raw.insert("ToolName".into(), json!(tool));
-    let mut call = mcp_call(id, tool, input, output);
-    call["rawInput"] = Value::Object(raw);
-    call
-}
-
-/// A call of a tool of Gasho's MCP server, pending until it has `output`. It is named as agy's binary names MCP tools
-/// (mcp_<server>_<tool>), with the tool's name as its title. agy 1.6.2 gives what a tool was given within what its own
-/// tool for MCP was: only g2_check's is written so here, as gasho-daemon reads it (antigravity::checked_card).
+/// A call of a tool of Gasho's MCP server, pending until it has `output`, as agy 1.6.2 to 1.6.7 tell it: a call of agy's
+/// own tool for MCP (call_mcp_tool), whose rawInput has the server's name (ServerName), which gasho-daemon allows
+/// without asking (antigravity.rs, gasho_tool_allowed), the tool's (ToolName) and what the tool was given (Arguments).
 fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
-    let raw = if tool == crate::g2::CHECK {
-        json!({ "ServerName": crate::mcp::SERVER_NAME, "ToolName": tool, "Arguments": input })
-    } else {
-        input.clone()
-    };
     let mut call = json!({
         "sessionUpdate": if output.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": id,
-        "name": format!("mcp_{}_{tool}", crate::mcp::SERVER_NAME), "title": tool, "kind": "other",
-        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": raw,
+        "name": "call_mcp_tool", "title": format!("MCP Tool {tool}"), "kind": "other",
+        "status": if output.is_some() { "completed" } else { "pending" },
+        "rawInput": { "ServerName": crate::mcp::SERVER_NAME, "ToolName": tool, "Arguments": input },
     });
     if let Some(o) = output {
         call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": o } }]);
@@ -1376,22 +1360,28 @@ mod tests {
         );
     }
 
-    // The script of the steps: set_steps as a tool call that gasho-daemon names mcp_gasho_set_steps, with the list as
-    // its input.
+    // The script of the steps: set_steps as a call of agy's call_mcp_tool, which gasho-daemon names
+    // mcp__gasho__set_steps, with the list as its input.
     #[test]
-    fn set_steps_is_a_tool_call_named_as_agy_names_the_tools_of_an_mcp_server() {
+    fn set_steps_is_a_call_of_agys_tool_for_mcp_that_gasho_daemon_names_as_claude_code_does() {
         let input = scenario::testing::set_steps_input(1);
+        let call = mcp_call("c1", "set_steps", &input, None);
+        assert_eq!(call["name"], "call_mcp_tool");
+        assert_eq!(
+            call["rawInput"],
+            json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": input })
+        );
         let Some(gasho_protocol::TranscriptBlock::ToolUse {
             name,
             input: shown,
             summary,
             ..
-        }) = crate::antigravity::tool_use(&mcp_call("c1", "set_steps", &input, None))
+        }) = crate::antigravity::tool_use(&call)
         else {
             panic!("a tool use");
         };
-        assert_eq!(name, "mcp_gasho_set_steps");
-        assert_eq!(summary.as_deref(), Some("set_steps"));
+        assert_eq!(name, "mcp__gasho__set_steps");
+        assert_eq!(summary.as_deref(), Some("MCP Tool set_steps"));
         assert_eq!(serde_json::from_str::<Value>(&shown).unwrap(), input);
         let done = mcp_call("c1", "set_steps", &input, Some("工程を受けました"));
         assert_eq!(done["sessionUpdate"], "tool_call_update");
@@ -1715,7 +1705,8 @@ mod tests {
             .map(|(_, p)| &p["update"])
             .collect();
         assert_eq!(failed.len(), 2);
-        assert_eq!(failed[0]["name"], "mcp_gasho_screen_screenshot");
+        assert_eq!(failed[0]["name"], "call_mcp_tool");
+        assert_eq!(failed[0]["rawInput"]["ToolName"], "screen_screenshot");
         let written: String = h
             .iter()
             .filter(|(_, p)| p["update"]["sessionUpdate"] == "agent_message_chunk")

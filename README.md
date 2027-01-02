@@ -164,6 +164,8 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 セッションごとに画面なしの Chromium を動かし、アプリのパネルにページの画面を送り、マウスとキーを届けます（4rtofl/Gasho.Epic#1554）。capabilities に `canBrowser: true` を言います。Chromium の探し方・データの置き場・開かないアドレスは [docs/browser.md](docs/browser.md) にあります。
 
+起動を頼んだ側が `session.launch` に `browser: true` を付けたセッションには、同じタブを操作する道具（`browser_*`、#430）を渡します。capabilities に `canLaunchBrowser: true` を言います。
+
 ### ハードウェアモニタ（#639）
 
 画面が見ているあいだだけ、CPU・メモリ・GPU・ディスク・ネットワークを読み、2 秒ごとに送ります（4rtofl/Gasho.Epic#2234）。capabilities に `canMonitor: true` を言います。読み方と、出すものの決まりは [docs/monitor.md](docs/monitor.md) にあります。
@@ -241,7 +243,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 - 入力：`{ "steps": [{ "title": 文字列, "status": "pending" | "in_progress" | "completed" }] }`。毎回、工程の一覧をまるごと受ける
 - 断るもの（道具の誤り、`isError`）：`steps` が配列でない・空、`title` が空か無い、知らない `status`、`in_progress` が 2 つ以上。理由を、項目の場所（`steps[1].status` など）つきで返す
-- 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
+- 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity も `mcp__gasho__set_steps`（agy は自分の道具 `call_mcp_tool` に `ServerName`・`ToolName`・`Arguments` を渡して呼び、gasho-daemon がこの名前と `Arguments` の中身にする。前の版が `call_mcp_tool` のまま保存した会話も、読み込むときに同じ形にする）
 - Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
 
 ### ほかのエージェントとモデルに任せる道具 orchestration_*（#500）

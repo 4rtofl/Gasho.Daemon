@@ -4,13 +4,13 @@
 
 // Codex's sessions, against a stand-in for its app-server on a Unix socket (codex-sessions.test.ts).
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
-    SessionStatus, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptTurn,
+    AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SandboxProblem, SandboxProblemKind,
+    SessionInfo, SessionInfoHibernation, SessionStatus, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
             screen: None,
         }),
         mcp_tools: Arc::new(Tools::default),
-        screen_keys: None,
+        screen_keys: Some(Arc::new(crate::session_args::FakeKeys)),
         start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
@@ -233,6 +233,8 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         models_changed: Arc::new(|| {}),
         tokens: Arc::new(|_, _| {}),
         counted_days: Arc::new(|_| IndexMap::new()),
+        probe_sandbox: false,
+        sandbox_probe_timeout: crate::codex_sandbox::RPC_PROBE_TIMEOUT,
     }
 }
 
@@ -4020,6 +4022,46 @@ async fn a_chat_has_set_steps_and_its_paragraph_alone() {
     assert_eq!(t.server.called("thread/start")[0], expected);
 }
 
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them() {
+    let asked = |browser| StartOptions {
+        browser,
+        ..StartOptions::default()
+    };
+    for (chat, browser, given) in [(false, true, true), (false, false, false), (true, true, false)] {
+        let t = Setup::new();
+        let launched = t
+            .sessions
+            .launch("/work", None, None, None, None, None, chat, &asked(browser), None)
+            .await;
+        assert!(launched.is_ok());
+        let start = t.server.called("thread/start")[0].clone();
+        let words = &start["config"]["mcp_servers.gasho"]["args"][2];
+        assert_eq!(*words == json!("browser"), given, "{start}");
+        assert_eq!(t.sessions.has_browser(THREAD), given);
+        if chat {
+            continue;
+        }
+        t.sessions.input(THREAD, said("最初の発言")).await;
+        finish_turn(&t, "turn-1").await;
+        t.sessions.hibernate_idle(0).await;
+        t.server.drop_clients();
+        let again = t.make();
+        again.load().await;
+        assert_eq!(again.has_browser(THREAD), given);
+        assert_eq!(again.input(THREAD, said("続き")).await.queued, Some(true));
+        until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+        assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+        assert_eq!(again.has_browser("fork-1"), given);
+        for call in ["thread/resume", "thread/fork"] {
+            let params = t.server.called(call)[0].clone();
+            let words = &params["config"]["mcp_servers.gasho"]["args"][2];
+            assert_eq!(*words == json!("browser"), given, "{call}: {params}");
+        }
+    }
+}
+
 // ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
 
 /// A finished call of g2_check on `server`, as the app-server lists it.
@@ -5099,6 +5141,25 @@ async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_
     assert_eq!((rules_told(&t).len(), t.server.called("thread/resume").len()), (1, 1));
 }
 
+// 4rtofl/Gasho.Daemon#430, 10
+#[tokio::test]
+async fn a_thread_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    let t = Setup::new();
+    let options = StartOptions {
+        browser: true,
+        ..StartOptions::default()
+    };
+    t.sessions
+        .launch("/work", None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    went(&t.sessions.input(THREAD, said("一つめ")).await);
+    finish_turn(&t, "turn-1").await;
+    went(&t.sessions.input(THREAD, orchestration("任せて", true)).await);
+    assert_eq!(loaded_with(&t), ["browser,orchestration"]);
+    assert!(t.sessions.has_browser(THREAD));
+}
+
 #[tokio::test]
 async fn a_thread_nothing_was_said_in_is_told_the_rule_first_for_codex_to_have_one_to_load_again() {
     let mut t = Setup::new();
@@ -5832,5 +5893,304 @@ async fn full_access_that_another_client_has_ask_goes_on_asking_once_loaded_agai
         assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
         // Only what was chosen at first.
         assert_eq!(t.server.called(SETTINGS), [given(THREAD, "full-access")], "{approval}");
+    }
+}
+
+// ---- whether the sandbox starts (4rtofl/Gasho.Epic#1841) ----
+
+const EXEC: &str = "command/exec";
+const DENIED: &str = "bwrap: setting up uid map: Permission denied";
+
+/// Sessions whose sandbox is probed, as on Linux, with threads in `sandbox` that have a conversation.
+fn probing(sandbox: &str) -> Setup {
+    let mut t = Setup::new();
+    t.sessions = CodexSessions::new(CodexOptions {
+        probe_sandbox: true,
+        ..t.options()
+    });
+    for method in ["thread/start", "thread/resume"] {
+        let sandbox = json!({ "type": sandbox });
+        t.server.handle(method, move |_, _| {
+            let thread = json!({ "id": THREAD, "cwd": "/work", "status": { "type": "idle" }, "preview": "最初の発言" });
+            Ok(json!({ "thread": thread, "model": "gpt-test", "sandbox": sandbox, "approvalPolicy": "never" }))
+        });
+    }
+    t
+}
+
+/// The command run in the sandbox ends with `code`, having written `stderr`.
+fn ends(t: &Setup, code: i32, stderr: &str) {
+    let answer = json!({ "exitCode": code, "stdout": "", "stderr": stderr });
+    t.server.handle(EXEC, move |_, _| Ok(answer.clone()));
+}
+
+fn to_sandbox(t: &Setup, sandbox: &str) {
+    t.server.notify(
+        "thread/settings/updated",
+        json!({ "threadSettings": { "sandboxPolicy": { "type": sandbox }, "approvalPolicy": "never" } }),
+    );
+}
+
+fn denied() -> Option<SandboxProblem> {
+    Some(SandboxProblem {
+        kind: SandboxProblemKind::Bwrap,
+        detail: Some(DENIED.into()),
+    })
+}
+
+async fn until_probed(t: &Setup, times: usize) {
+    until("the probe", 8000, || t.server.called(EXEC).len() == times).await;
+}
+
+async fn until_denied(t: &Setup) {
+    until("the problem", 8000, || t.info().sandbox_problem == denied()).await;
+}
+
+#[tokio::test]
+async fn a_sandbox_that_does_not_start_shows_with_the_session_as_bwraps_problem_or_the_setups() {
+    let setup = "error building bubblewrap command: /tmp/codex-1000 must have mode 0700";
+    for (sandbox, stderr, kind) in [
+        ("readOnly", DENIED, "bwrap"),
+        ("workspaceWrite", DENIED, "bwrap"),
+        ("readOnly", setup, "setup"),
+        ("workspaceWrite", setup, "setup"),
+    ] {
+        let t = probing(sandbox);
+        ends(&t, 1, stderr);
+        t.launch().await;
+        until("the problem", 5000, || t.info().sandbox_problem.is_some()).await;
+        assert_eq!(
+            serde_json::to_value(t.info()).unwrap()["sandboxProblem"],
+            json!({ "kind": kind, "detail": stderr })
+        );
+        assert_eq!(
+            t.server.called(EXEC),
+            [json!({
+                "command": ["/bin/true"], "cwd": "/work", "sandboxPolicy": { "type": sandbox },
+                "timeoutMs": 5000, "outputBytesCap": 4096,
+            })]
+        );
+        // The session's own sandbox is left as it is, and nothing of the probe is kept.
+        assert!(t.server.called("thread/settings/update").is_empty());
+        assert!(!kept(&t).to_string().contains("sandbox"));
+    }
+}
+
+#[tokio::test]
+async fn a_launch_does_not_wait_for_the_probe_of_its_sandbox_whose_problem_is_told_when_it_comes() {
+    let mut t = probing("workspaceWrite");
+    let changes = Arc::new(AtomicUsize::new(0));
+    t.sessions = {
+        let changes = changes.clone();
+        CodexSessions::new(CodexOptions {
+            probe_sandbox: true,
+            changed: Arc::new(move || {
+                changes.fetch_add(1, Ordering::SeqCst);
+            }),
+            ..t.options()
+        })
+    };
+    ends(&t, 1, DENIED);
+    t.server.hold(EXEC);
+    t.launch().await;
+    until_probed(&t, 1).await;
+    // What the launch itself tells is over.
+    until("the models", 5000, || !t.server.called("model/list").is_empty()).await;
+    pause(100).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    let before = changes.load(Ordering::SeqCst);
+    t.server.release(EXEC);
+    until_denied(&t).await;
+    until("the change", 5000, || changes.load(Ordering::SeqCst) > before).await;
+}
+
+#[tokio::test]
+async fn a_sandbox_that_starts_or_of_which_nothing_is_told_shows_no_problem() {
+    for (code, stderr) in [
+        (0, ""),
+        (0, DENIED),
+        (1, "execvp /bin/true: No such file or directory"),
+        (1, "something else"),
+        (1, ""),
+    ] {
+        let t = probing("workspaceWrite");
+        ends(&t, code, stderr);
+        t.launch().await;
+        until_probed(&t, 1).await;
+        pause(50).await;
+        assert_eq!(t.info().sandbox_problem, None, "{code} {stderr}");
+    }
+    // An app-server without command/exec, and an answer that does not say how the command ended.
+    let refused: fn() -> Result<Value, String> = || Err(DENIED.into());
+    let untold: fn() -> Result<Value, String> = || Ok(json!({ "stderr": DENIED }));
+    for answer in [refused, untold] {
+        let t = probing("workspaceWrite");
+        t.server.handle(EXEC, move |_, _| answer());
+        t.launch().await;
+        until_probed(&t, 1).await;
+        pause(50).await;
+        assert_eq!(t.info().sandbox_problem, None);
+    }
+}
+
+#[tokio::test]
+async fn a_probe_that_takes_too_long_shows_no_problem_even_once_it_is_answered() {
+    let mut t = probing("workspaceWrite");
+    t.sessions = CodexSessions::new(CodexOptions {
+        probe_sandbox: true,
+        sandbox_probe_timeout: Duration::from_millis(50),
+        ..t.options()
+    });
+    ends(&t, 1, DENIED);
+    t.server.hold(EXEC);
+    t.launch().await;
+    until_probed(&t, 1).await;
+    pause(200).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    t.server.release(EXEC);
+    pause(50).await;
+    assert_eq!(t.info().sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn a_thread_without_codexs_sandbox_and_a_chat_are_not_probed() {
+    for sandbox in ["dangerFullAccess", "externalSandbox", "somethingNew"] {
+        let t = probing(sandbox);
+        ends(&t, 1, DENIED);
+        t.launch().await;
+        pause(50).await;
+        assert!(t.server.called(EXEC).is_empty(), "{sandbox}");
+        assert_eq!(t.info().sandbox_problem, None, "{sandbox}");
+    }
+    let t = probing("readOnly");
+    ends(&t, 1, DENIED);
+    let options = StartOptions::default();
+    let chat = t
+        .sessions
+        .launch("/work", None, None, None, None, None, true, &options, None)
+        .await;
+    assert!(chat.is_ok());
+    to_sandbox(&t, "workspaceWrite");
+    until("the settings", 5000, || t.sessions.access(THREAD) == Access::Edit).await;
+    pause(50).await;
+    assert!(t.server.called(EXEC).is_empty());
+    assert_eq!(t.info().sandbox_problem, None);
+    // Nor is any where it is not Linux.
+    let mut t = probing("workspaceWrite");
+    t.sessions = t.make();
+    t.launch().await;
+    pause(50).await;
+    assert!(t.server.called(EXEC).is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_that_goes_without_its_sandbox_shows_no_problem_whatever_an_older_probe_tells() {
+    let t = probing("workspaceWrite");
+    ends(&t, 1, DENIED);
+    // While it is probed.
+    t.server.hold(EXEC);
+    t.launch().await;
+    until_probed(&t, 1).await;
+    to_sandbox(&t, "dangerFullAccess");
+    until("the settings", 5000, || t.sessions.access(THREAD) == Access::Auto).await;
+    t.server.release(EXEC);
+    pause(100).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    assert_eq!(t.server.called(EXEC).len(), 1);
+    // And once its problem shows.
+    to_sandbox(&t, "readOnly");
+    until_denied(&t).await;
+    assert_eq!(t.server.called(EXEC)[1]["sandboxPolicy"], json!({ "type": "readOnly" }));
+    to_sandbox(&t, "dangerFullAccess");
+    until("no problem", 5000, || t.info().sandbox_problem.is_none()).await;
+    pause(50).await;
+    assert_eq!(t.server.called(EXEC).len(), 2);
+    assert_eq!(t.info().sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn of_two_probes_of_a_thread_only_the_newer_tells_and_the_same_settings_start_none() {
+    let t = probing("workspaceWrite");
+    // Only the first one fails.
+    t.server.handle(EXEC, |p, _| {
+        let fails = p["sandboxPolicy"]["type"] == "workspaceWrite";
+        Ok(json!({ "exitCode": i32::from(fails), "stdout": "", "stderr": if fails { DENIED } else { "" } }))
+    });
+    t.server.hold(EXEC);
+    t.launch().await;
+    until_probed(&t, 1).await;
+    to_sandbox(&t, "readOnly");
+    until_probed(&t, 2).await;
+    // The first one's answer comes last.
+    t.server.release(EXEC);
+    pause(100).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    to_sandbox(&t, "readOnly");
+    pause(50).await;
+    assert_eq!(t.server.called(EXEC).len(), 2);
+}
+
+#[tokio::test]
+async fn a_thread_loaded_again_is_probed_again_and_its_problem_goes_once_the_sandbox_starts() {
+    let t = probing("workspaceWrite");
+    ends(&t, 1, DENIED);
+    t.launch().await;
+    until_denied(&t).await;
+    ends(&t, 0, "");
+    t.server.drop_clients();
+    until_probed(&t, 2).await;
+    until("no problem", 5000, || t.info().sandbox_problem.is_none()).await;
+    assert_eq!(t.info().status, SessionStatus::Idle);
+    // It shows again where the sandbox stops starting, and not once its app-server is left.
+    ends(&t, 1, DENIED);
+    t.server.drop_clients();
+    until_denied(&t).await;
+    t.sessions.stop_account(HOME).await;
+    assert_eq!(t.info().sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn a_hibernated_thread_shows_no_problem_and_is_probed_again_once_it_is_awake() {
+    let t = probing("workspaceWrite");
+    ends(&t, 1, DENIED);
+    t.server.hold(EXEC);
+    t.launch().await;
+    until_probed(&t, 1).await;
+    t.sessions.hibernate_idle(0).await;
+    assert_eq!(t.info().hibernation, Some(SessionInfoHibernation::Hibernated));
+    t.server.release(EXEC);
+    pause(100).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    t.sessions.wake(THREAD);
+    until_denied(&t).await;
+    assert_eq!(t.server.called(EXEC).len(), 2);
+    t.sessions.hibernate_idle(0).await;
+    assert_eq!(t.info().sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn a_problem_from_before_the_connection_ended_goes_even_when_the_probe_after_it_tells_nothing() {
+    for again in ["no answer", "an error", "something else"] {
+        let mut t = probing("workspaceWrite");
+        t.sessions = CodexSessions::new(CodexOptions {
+            probe_sandbox: true,
+            sandbox_probe_timeout: Duration::from_secs(1),
+            ..t.options()
+        });
+        ends(&t, 1, DENIED);
+        t.launch().await;
+        until_denied(&t).await;
+        match again {
+            "no answer" => t.server.hold(EXEC),
+            "an error" => t.server.handle(EXEC, |_, _| Err("not now".into())),
+            _ => ends(&t, 1, "something else"),
+        }
+        t.server.drop_clients();
+        until("the end of the connection", 5000, || t.info().sandbox_problem.is_none()).await;
+        // Loaded again in the same sandbox.
+        until_probed(&t, 2).await;
+        pause(if again == "no answer" { 1200 } else { 100 }).await;
+        assert_eq!(t.info().status, SessionStatus::Idle, "{again}");
+        assert_eq!(t.info().sandbox_problem, None, "{again}");
     }
 }

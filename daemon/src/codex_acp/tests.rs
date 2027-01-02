@@ -8,18 +8,20 @@ use std::sync::{Arc, Mutex};
 
 use gasho_protocol::{
     AgentDefault, AgentModel, BackgroundTaskKind, HookEvent, Int, PermissionAccess, PermissionDecision, QuestionAnswer,
-    SessionInfo, SessionInfoHibernation, SessionPermissions, SessionStatus, TranscriptBlock, TranscriptEntry,
-    TranscriptEntryCompaction, TranscriptEntryRole,
+    SandboxProblemKind, SessionInfo, SessionInfoHibernation, SessionPermissions, SessionStatus, TranscriptBlock,
+    TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use super::fake::{FakeCodexAcp, MODELS, Modes, VERSION_LINE};
 use super::{CODEX, ModeOption, codex_acp_version_of, merge_models, mode_rank, narrows, permissions_of, widens};
 use crate::acp_relay::tests::fake_launch_of;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, SandboxProbe};
 use crate::codex_permissions::{NOT_GIVEN, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
+use crate::codex_sandbox::Probed;
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
@@ -45,6 +47,8 @@ struct Setup {
     keep: Option<u64>,
     /// With the keys that the orchestration tools are given with (AgyOptions::screen_keys).
     keyed: bool,
+    /// What the sandbox of the sessions is probed with (AgyOptions::sandbox_probe), as on Linux.
+    sandbox: Option<Sandbox>,
 }
 
 impl Setup {
@@ -69,6 +73,7 @@ impl Setup {
             relays: PathBuf::new(),
             keep: None,
             keyed: false,
+            sandbox: None,
         };
         s.relays = s._dir.path().join("acp-relays").join("codex");
         s.sessions = s.make();
@@ -175,6 +180,7 @@ impl Setup {
                 }),
             }),
             resolve_account: None,
+            sandbox_probe: self.sandbox.as_ref().map(Sandbox::probe),
         })
     }
 
@@ -281,6 +287,7 @@ fn blank() -> AgyOptions {
         models_changed: Arc::new(|| {}),
         relay: None,
         resolve_account: None,
+        sandbox_probe: None,
     }
 }
 
@@ -2620,4 +2627,209 @@ async fn a_session_first_seen_in_plan_is_not_widened_when_it_leaves_it_for_a_nar
         assert_eq!(s.mode(&id).as_deref(), Some("read-only"), "{chosen}");
         assert_eq!(s.current(&id).as_deref(), Some("read-only"), "{chosen}");
     }
+}
+
+// ---- whether the sandbox starts (4rtofl/Gasho.Epic#1841) ----
+
+const DENIED: &str = "bwrap: setting up uid map: Permission denied";
+
+/// What a probe asked: (the sandbox_mode, the folder, the account).
+type Asked = (&'static str, String, Option<String>);
+
+/// A stand-in for `codex sandbox`: each probe waits until the test answers it.
+#[derive(Clone, Default)]
+struct Sandbox {
+    /// The probes, in order, and how to answer those not answered yet.
+    asked: Arc<Mutex<Vec<Asked>>>,
+    answers: Arc<Mutex<Vec<Option<oneshot::Sender<Probed>>>>>,
+}
+
+impl Sandbox {
+    fn probe(&self) -> SandboxProbe {
+        let me = self.clone();
+        Arc::new(move |mode: &'static str, cwd: &str, account: Option<&str>| {
+            let (tx, rx) = oneshot::channel();
+            me.answers.lock().unwrap().push(Some(tx));
+            me.asked
+                .lock()
+                .unwrap()
+                .push((mode, cwd.into(), account.map(String::from)));
+            Box::pin(async move { rx.await.unwrap_or(Probed::Unknown) })
+        })
+    }
+
+    fn modes(&self) -> Vec<&'static str> {
+        self.asked.lock().unwrap().iter().map(|(m, _, _)| *m).collect()
+    }
+
+    /// The `n`-th probe (from 0) ends with `code`, having written `stderr`.
+    fn ends(&self, n: usize, code: i32, stderr: &str) {
+        let answer = self.answers.lock().unwrap()[n].take().unwrap();
+        answer.send(Probed::of(code, stderr)).unwrap();
+    }
+}
+
+fn probing() -> (Setup, Sandbox) {
+    let mut s = Setup::new();
+    let sandbox = Sandbox::default();
+    s.sandbox = Some(sandbox.clone());
+    s.sessions = s.make();
+    (s, sandbox)
+}
+
+fn to_mode(s: &Setup, id: &str, mode: &str) {
+    s.sessions.on_test_update(
+        id,
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+    );
+}
+
+async fn pause() {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_sandbox_that_does_not_start_shows_with_the_session_in_each_mode_with_one() {
+    let (s, sandbox) = probing();
+    // The launch does not wait for the probe. codex-acp opens a session in "agent".
+    let id = s.launch_as(Some("work")).await;
+    until(|| sandbox.modes() == ["workspace-write"]).await;
+    assert_eq!(
+        sandbox.asked.lock().unwrap()[0],
+        ("workspace-write", s.cwd.clone(), Some("work".into()))
+    );
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    assert_eq!(
+        serde_json::to_value(s.info(&id)).unwrap()["sandboxProblem"],
+        json!({ "kind": "bwrap", "detail": DENIED })
+    );
+    let setup = "error building bubblewrap command: /tmp/codex-1000 must have mode 0700";
+    for (n, mode, asked) in [
+        (1, "read-only", "read-only"),
+        (2, "workspace-write", "workspace-write"),
+        (3, "agent", "workspace-write"),
+    ] {
+        to_mode(&s, &id, mode);
+        // Nothing is known of the sandbox of the mode yet.
+        assert_eq!(s.info(&id).sandbox_problem, None, "{mode}");
+        until(|| sandbox.modes().len() == n + 1).await;
+        assert_eq!(sandbox.modes()[n], asked, "{mode}");
+        sandbox.ends(n, 1, setup);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        let kind = s.info(&id).sandbox_problem.unwrap().kind;
+        assert_eq!(kind, SandboxProblemKind::Setup, "{mode}");
+    }
+    // The mode is the person's: it is not changed for it.
+    assert!(s.acp.params("session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_sandbox_that_starts_or_of_which_nothing_is_told_shows_no_problem() {
+    for (code, stderr) in [(0, DENIED), (1, "execvp /bin/true: No such file or directory"), (2, "")] {
+        let (s, sandbox) = probing();
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        sandbox.ends(0, code, stderr);
+        pause().await;
+        assert_eq!(s.info(&id).sandbox_problem, None, "{code} {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_chat_is_not_probed_nor_a_session_with_full_access_whatever_an_older_probe_tells() {
+    let (s, sandbox) = probing();
+    let chat = s.launch_with(None, true).await;
+    to_mode(&s, &chat, "read-only");
+    pause().await;
+    assert!(sandbox.modes().is_empty());
+
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    // While it is probed.
+    to_mode(&s, &id, "agent-full-access");
+    sandbox.ends(0, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    assert_eq!(sandbox.modes().len(), 1);
+    // And once its problem shows.
+    to_mode(&s, &id, "agent");
+    until(|| sandbox.modes().len() == 2).await;
+    sandbox.ends(1, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    to_mode(&s, &id, "agent-full-access");
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    pause().await;
+    assert_eq!(sandbox.modes().len(), 2);
+}
+
+#[tokio::test]
+async fn over_codex_acp_only_the_newest_probe_tells_when_gasho_puts_a_session_in_another_mode() {
+    let (s, sandbox) = probing();
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            elsewhere: false,
+            base: Some("c0ffee".into()),
+            commander: false,
+        }),
+        ..StartOptions::default()
+    };
+    // Put in "read-only" as it starts: probed as its mode changes and as its start ends.
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    until(|| sandbox.modes() == ["read-only", "read-only"]).await;
+    sandbox.ends(1, 0, "");
+    sandbox.ends(0, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_hibernated_session_shows_no_problem_and_is_probed_again_once_it_is_back() {
+    let (s, sandbox) = probing();
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.info(&id).sandbox_problem, None);
+
+    s.sessions.wake(&id);
+    until(|| sandbox.modes().len() == 2).await;
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    s.sessions.wake(&id);
+    until(|| sandbox.modes().len() == 3).await;
+    // The sandbox starts now; the probe from before the session hibernated tells nothing of it.
+    sandbox.ends(2, 0, "");
+    sandbox.ends(1, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    assert_eq!(s.info(&id).hibernation, None);
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_session_that_goes_on_in_its_relay_is_probed_again_after_a_restart() {
+    let mut s = Setup::relayed(None);
+    let sandbox = Sandbox::default();
+    s.sandbox = Some(sandbox.clone());
+    s.sessions = s.make();
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    s.restart().await;
+    assert_eq!(s.info(&id).hibernation, None);
+    until(|| sandbox.modes().len() == 2).await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    sandbox.ends(1, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
 }

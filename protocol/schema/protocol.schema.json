@@ -852,6 +852,20 @@
       ],
       "type": "string"
     },
+    "BrowserAsk": {
+      "additionalProperties": false,
+      "description": "What a question with `browser` asks for (PermissionRequestInfo.browser).",
+      "properties": {
+        "site": {
+          "description": "Scheme, host (Punycode) and port only: \"https://docs.example.com\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site"
+      ],
+      "type": "object"
+    },
     "BrowserConsoleEntry": {
       "additionalProperties": false,
       "properties": {
@@ -2906,6 +2920,10 @@
             },
             "canLaunchAgentModel": {
               "description": "Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model` (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the session without it.",
+              "type": "boolean"
+            },
+            "canLaunchBrowser": {
+              "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
               "type": "boolean"
             },
             "canLaunchG2rusl": {
@@ -5595,6 +5613,9 @@
             },
             "agent": {
               "$ref": "#/definitions/AgentKind"
+            },
+            "browser": {
+              "type": "boolean"
             },
             "cwd": {
               "type": "string"
@@ -8847,7 +8868,7 @@
       "description": "A permission Claude Code asks for before using a tool.",
       "properties": {
         "always": {
-          "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
+          "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
           "type": "string"
         },
         "answerAsMessage": {
@@ -8856,6 +8877,10 @@
         },
         "at": {
           "$ref": "#/definitions/Int"
+        },
+        "browser": {
+          "$ref": "#/definitions/BrowserAsk",
+          "description": "A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are \"allow\" (while the tab is at the site), \"always\" (this session) and \"deny\"."
         },
         "id": {
           "description": "Given by gasho-daemon; answers name it.",
@@ -14263,6 +14288,31 @@
       ],
       "type": "object"
     },
+    "SandboxProblem": {
+      "additionalProperties": false,
+      "description": "The sandbox of a Codex session could not start on this machine (4rtofl/Gasho.Epic#1841). Absent while the sandbox works, is not used, could not be probed, and from an older gasho-daemon.",
+      "properties": {
+        "detail": {
+          "description": "The clipped stderr of the failed probe, when non-empty.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/SandboxProblemKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SandboxProblemKind": {
+      "description": "Why a session's sandbox could not start (SessionInfo.sandboxProblem).",
+      "enum": [
+        "bwrap",
+        "setup"
+      ],
+      "type": "string"
+    },
     "ScheduledMessage": {
       "additionalProperties": false,
       "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
@@ -15377,6 +15427,10 @@
         "resumeError": {
           "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
           "type": "string"
+        },
+        "sandboxProblem": {
+          "$ref": "#/definitions/SandboxProblem",
+          "description": "The sandbox of a session of Codex could not start on this machine: see SandboxProblem for when it is absent."
         },
         "screenGrants": {
           "description": "The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",

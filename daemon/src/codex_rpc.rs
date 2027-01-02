@@ -98,6 +98,23 @@ pub struct CodexRpc {
     closing: AtomicBool,
 }
 
+/// A request under way: no longer waited for once this is dropped, as where it took too long or was given up on.
+struct Waits<'a> {
+    rpc: &'a CodexRpc,
+    id: u64,
+    answered: bool,
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        if !self.answered
+            && let Ok(mut waiting) = self.rpc.waiting.lock()
+        {
+            waiting.remove(&self.id);
+        }
+    }
+}
+
 /// The longest path of a Unix socket that can be connected to (sun_path, less its terminating NUL).
 const SOCKET_PATH_MAX: usize = 107;
 
@@ -173,20 +190,43 @@ impl CodexRpc {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.request_with_timeout(method, params, REQUEST_TIMEOUT).await
+    }
+
+    /// `request`, which may take `timeout`. An answer that comes after it, or after the request was given up on, is
+    /// passed over.
+    pub async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
         if !self.open() {
             return Err(RpcError::Closed("Codex との接続が切れています。".into()));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
-        self.send(&json!({ "id": id, "method": method, "params": params }));
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(RpcError::Closed("Codex との接続が切れました。".into())),
-            Err(_) => {
-                self.waiting.lock().unwrap().remove(&id);
-                Err(RpcError::Other(format!("Codex が {method} に答えませんでした。")))
+        {
+            let mut waiting = self.waiting.lock().unwrap();
+            // It may have ended since: on_close fails what waits only once, under this lock.
+            if !self.open() {
+                return Err(RpcError::Closed("Codex との接続が切れました。".into()));
             }
+            waiting.insert(id, tx);
+        }
+        let mut waits = Waits {
+            rpc: self,
+            id,
+            answered: false,
+        };
+        self.send(&json!({ "id": id, "method": method, "params": params }));
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(r)) => {
+                waits.answered = true;
+                r
+            }
+            Ok(Err(_)) => Err(RpcError::Closed("Codex との接続が切れました。".into())),
+            Err(_) => Err(RpcError::Other(format!("Codex が {method} に答えませんでした。"))),
         }
     }
 

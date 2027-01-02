@@ -2396,6 +2396,37 @@ impl ::std::convert::TryFrom<::std::string::String> for BrowserAgentState {
         value.parse()
     }
 }
+///What a question with `browser` asks for (PermissionRequestInfo.browser).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a question with `browser` asks for (PermissionRequestInfo.browser).",
+///  "type": "object",
+///  "required": [
+///    "site"
+///  ],
+///  "properties": {
+///    "site": {
+///      "description": "Scheme, host (Punycode) and port only: \"https://docs.example.com\".",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct BrowserAsk {
+    ///Scheme, host (Punycode) and port only: "https://docs.example.com".
+    pub site: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserAsk> for BrowserAsk {
+    fn from(value: &BrowserAsk) -> Self {
+        value.clone()
+    }
+}
 ///`BrowserConsoleEntry`
 ///
 /// <details><summary>JSON schema</summary>
@@ -5141,6 +5172,9 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///        "agent": {
 ///          "$ref": "#/definitions/AgentKind"
 ///        },
+///        "browser": {
+///          "type": "boolean"
+///        },
 ///        "cwd": {
 ///          "type": "string"
 ///        },
@@ -7666,6 +7700,8 @@ pub enum ClientToHub {
         account: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agent: ::std::option::Option<AgentKind>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        browser: ::std::option::Option<bool>,
         cwd: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
@@ -17433,7 +17469,7 @@ impl ::std::convert::From<&PermissionOption> for PermissionOption {
 ///  ],
 ///  "properties": {
 ///    "always": {
-///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
+///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
 ///      "type": "string"
 ///    },
 ///    "answerAsMessage": {
@@ -17442,6 +17478,10 @@ impl ::std::convert::From<&PermissionOption> for PermissionOption {
 ///    },
 ///    "at": {
 ///      "$ref": "#/definitions/Int"
+///    },
+///    "browser": {
+///      "description": "A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are \"allow\" (while the tab is at the site), \"always\" (this session) and \"deny\".",
+///      "$ref": "#/definitions/BrowserAsk"
 ///    },
 ///    "id": {
 ///      "description": "Given by gasho-daemon; answers name it.",
@@ -17484,7 +17524,7 @@ impl ::std::convert::From<&PermissionOption> for PermissionOption {
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct PermissionRequestInfo {
-    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
+    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub always: ::std::option::Option<::std::string::String>,
     ///A question that gasho-daemon holds no hook for (it restarted while the question was open, the hook timed out, or it was spent): shown from the transcript, for a session started from Gasho. Answering it closes Claude Code's dialog (Claude is told the person declined it) and sends the answers as the next message.
@@ -17495,6 +17535,9 @@ pub struct PermissionRequestInfo {
     )]
     pub answer_as_message: ::std::option::Option<bool>,
     pub at: crate::int::Int,
+    ///A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are "allow" (while the tab is at the site), "always" (this session) and "deny".
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub browser: ::std::option::Option<BrowserAsk>,
     ///Given by gasho-daemon; answers name it.
     pub id: ::std::string::String,
     ///The tool's input as pretty JSON, clipped.
@@ -29620,6 +29663,109 @@ impl ::std::convert::From<&Root> for Root {
         value.clone()
     }
 }
+///The sandbox of a Codex session could not start on this machine (4rtofl/Gasho.Epic#1841). Absent while the sandbox works, is not used, could not be probed, and from an older gasho-daemon.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The sandbox of a Codex session could not start on this machine (4rtofl/Gasho.Epic#1841). Absent while the sandbox works, is not used, could not be probed, and from an older gasho-daemon.",
+///  "type": "object",
+///  "required": [
+///    "kind"
+///  ],
+///  "properties": {
+///    "detail": {
+///      "description": "The clipped stderr of the failed probe, when non-empty.",
+///      "type": "string"
+///    },
+///    "kind": {
+///      "$ref": "#/definitions/SandboxProblemKind"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SandboxProblem {
+    ///The clipped stderr of the failed probe, when non-empty.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub detail: ::std::option::Option<::std::string::String>,
+    pub kind: SandboxProblemKind,
+}
+impl ::std::convert::From<&SandboxProblem> for SandboxProblem {
+    fn from(value: &SandboxProblem) -> Self {
+        value.clone()
+    }
+}
+///Why a session's sandbox could not start (SessionInfo.sandboxProblem).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why a session's sandbox could not start (SessionInfo.sandboxProblem).",
+///  "type": "string",
+///  "enum": [
+///    "bwrap",
+///    "setup"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SandboxProblemKind {
+    #[serde(rename = "bwrap")]
+    Bwrap,
+    #[serde(rename = "setup")]
+    Setup,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SandboxProblemKind {
+    fn from(value: &SandboxProblemKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SandboxProblemKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Bwrap => f.write_str("bwrap"),
+            Self::Setup => f.write_str("setup"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SandboxProblemKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bwrap" => Ok(Self::Bwrap),
+            "setup" => Ok(Self::Setup),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SandboxProblemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SandboxProblemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SandboxProblemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.
 ///
 /// <details><summary>JSON schema</summary>
@@ -31401,6 +31547,10 @@ impl ::std::convert::From<&SessionHandoff> for SessionHandoff {
 ///      "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
 ///      "type": "string"
 ///    },
+///    "sandboxProblem": {
+///      "description": "The sandbox of a session of Codex could not start on this machine: see SandboxProblem for when it is absent.",
+///      "$ref": "#/definitions/SandboxProblem"
+///    },
 ///    "screenGrants": {
 ///      "description": "The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
 ///      "type": "array",
@@ -31650,6 +31800,13 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
+    ///The sandbox of a session of Codex could not start on this machine: see SandboxProblem for when it is absent.
+    #[serde(
+        rename = "sandboxProblem",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sandbox_problem: ::std::option::Option<SandboxProblem>,
     ///The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer "always" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.
     #[serde(
         rename = "screenGrants",
