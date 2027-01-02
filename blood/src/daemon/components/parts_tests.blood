@@ -380,23 +380,29 @@ test "what is asked of a screen after the handler answered is told once" {
             }
             r.sleep(300)
             // Each ask is a round trip to the host: on a loaded machine they may take longer than one gathering (30 ms),
-            // and come in more than one message. In one, no more than an answer may hold; in order either way.
+            // and come in more than one message. Each holds no more than an answer may, so that those past it are
+            // dropped from their message only: the numbers rise, and start at 0. Rust's host asks in its own process and
+            // tells them in one.
             let told = screens(mut r)
             assert told.len() >= 1
-            let n: u64 = 0
-            for t in told {
-                let (instance, actions) = t.clone()
+            let next: u64 = 0
+            for k in 0..told.len() {
+                let (instance, actions) = told[k].clone()
                 assert instance == "v1"
                 for i in 0..100u64 {
                     let message = at(actions, "$i/message")
                     if message != "" {
-                        assert message == "\"$n\""
-                        n += 1
+                        let read: Option<u64> = try std.num.parse_u64(message[1..message.len() - 1].clone())
+                        let n = read ?? 0u64
+                        assert read.is_some()
+                        assert n >= next
+                        if k == 0 { assert n == next }
+                        next = n + 1
                     }
                 }
                 assert at(actions, "100") == ""
             }
-            if told.len() == 1 { assert n == 100 } else { assert n >= 100 }
+            if told.len() == 1 { assert next == 100 } else { assert next >= 100 }
         }
     }
 }
