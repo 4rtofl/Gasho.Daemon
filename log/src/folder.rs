@@ -19,9 +19,22 @@ pub(crate) struct Folder {
     /// Whether it was looked for before: the first time is when the log is opened.
     #[cfg(windows)]
     looked: bool,
-    /// The one that is written to. As this is open, no other gets its number, even once it is gone.
+    /// The one that is written to. It is not kept open for this: one that is removed may keep its name until all have closed
+    /// it, and could not be made again.
     #[cfg(windows)]
-    known: Option<File>,
+    known: Option<Stamp>,
+}
+
+/// What a folder is known again by: its number, which another may get once it is gone, and when it was made.
+#[cfg(windows)]
+type Stamp = ((u64, u64), u64);
+
+/// Of the folder, or of the link, at `dir`, whoever has it open. None: it is not told.
+#[cfg(windows)]
+fn stamp_at(dir: &Path) -> Option<Stamp> {
+    use std::os::windows::fs::MetadataExt;
+    let made = std::fs::symlink_metadata(dir).ok()?.creation_time();
+    Some((gasho_os::fs::id_at(dir).ok()?, made))
 }
 
 #[cfg(not(windows))]
@@ -43,7 +56,7 @@ impl Folder {
     pub(crate) fn ready(&mut self, dir: &Path) -> io::Result<Option<File>> {
         let at_start = !std::mem::replace(&mut self.looked, true);
         if !make(dir)? && at_start {
-            self.known = Some(gasho_os::fs::pin(dir)?);
+            self.known = stamp_at(dir);
         }
         self.hold(dir).map(Some)
     }
@@ -51,16 +64,14 @@ impl Folder {
     /// The folder, if it is there. Another than the one that is written to must be this user's alone, and no link, also when
     /// it was just made: else it is an Err. Until what this gives is closed, nobody puts another in its place.
     pub(crate) fn hold(&mut self, dir: &Path) -> io::Result<File> {
-        use gasho_os::fs::{hold_dir, hold_private_dir, id_of, pin};
-        let held = hold_dir(dir)?;
-        let is_held = |known: &File| matches!((id_of(known), id_of(&held)), (Ok(a), Ok(b)) if a == b);
-        if self.known.as_ref().is_some_and(is_held) {
-            return Ok(held);
+        // All that follows is of this one.
+        let held = gasho_os::fs::hold_dir(dir)?;
+        let stamp = stamp_at(dir);
+        if stamp.is_none() || stamp != self.known {
+            gasho_os::fs::hold_private_dir(dir)?;
+            self.known = stamp;
         }
-        // The same one, as that is held to the end of this.
-        let private = hold_private_dir(dir)?;
-        self.known = Some(pin(dir)?);
-        Ok(private)
+        Ok(held)
     }
 }
 

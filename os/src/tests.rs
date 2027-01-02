@@ -299,13 +299,7 @@ fn a_folder_is_held_only_when_it_is_this_users_alone_and_stays_in_its_place_then
         assert!(std::fs::rename(any, &moved).is_err());
         assert_eq!(fs::id_of(&held).unwrap(), fs::id_at(any).unwrap());
     }
-    // Who only pins it does not keep it there, and knows it from the next of its name.
-    let pinned = fs::pin(&mine).unwrap();
     std::fs::rename(&mine, &moved).unwrap();
-    assert_eq!(fs::id_of(&pinned).unwrap(), fs::id_at(&moved).unwrap());
-    std::fs::remove_dir_all(&moved).unwrap();
-    fs::create_private_dir(&mine).unwrap();
-    assert!(!fs::id_of(&pinned).is_ok_and(|id| id == fs::id_at(&mine).unwrap()));
 }
 
 #[test]

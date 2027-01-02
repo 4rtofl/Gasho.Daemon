@@ -254,8 +254,13 @@ fn lets_only(sddl: &str, user: &str) -> bool {
     list.split('(').skip(1).all(|ace| {
         let fields: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
         let who = fields.get(5).copied().unwrap_or_default();
-        // The administrator that Windows comes with is written by a name of its own.
-        let own = who == user || (who == "LA" && user.ends_with("-500"));
+        // Some are written by a name of their own: the administrator that Windows comes with, and two that services run as.
+        let own = match who {
+            "LA" => user.ends_with("-500"),
+            "LS" => user == "S-1-5-19",
+            "NS" => user == "S-1-5-20",
+            _ => who == user,
+        };
         fields[0].starts_with('D') || own || ["SY", "BA", "S-1-5-18", "S-1-5-32-544"].contains(&who)
     })
 }

@@ -346,16 +346,11 @@ pub fn id_of(file: &File) -> io::Result<(u64, u64)> {
 
 /// As `id_of`, of what is at `path` (a link itself, not where it leads).
 pub fn id_at(path: &Path) -> io::Result<(u64, u64)> {
-    id_of(&pin(path)?)
-}
-
-/// Opens what is at `path` (a link itself) to know it again by `id_of`: until this is closed, no other gets its number, even
-/// once it is gone. It keeps nobody from anything.
-pub fn pin(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+        .open(path)?;
+    id_of(&file)
 }
 
 /// The permissions of a file, as chmod takes them: Windows has none of them, and a file is its user's to read and
