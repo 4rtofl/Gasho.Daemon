@@ -616,12 +616,18 @@ const MOVING_ON: &str = r#"<!doctype html><title>moving</title><body style="marg
 // nothing of it: the page as it was at last never came.
 #[tokio::test]
 async fn the_last_picture_arrives_though_those_before_it_were_taken_late_however_fast_the_page_is_drawn() {
-    for draws in ["0", "80"] {
-        let page = MOVING_ON.replace("DRAWS", draws);
-        let s = site(&[("/", page.as_str())]);
-        let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
-            return;
-        };
+    let (fast, slow) = (MOVING_ON.replace("DRAWS", "0"), MOVING_ON.replace("DRAWS", "80"));
+    let s = site(&[("/fast", fast.as_str()), ("/slow", slow.as_str())]);
+    let Some(mut rig) = Rig::page(format!("{}/fast", s.url)).await else {
+        return;
+    };
+    for page in ["fast", "slow"] {
+        if page == "slow" {
+            let tab = rig.states["v"].tab.clone();
+            let url = format!("{}/slow", s.url);
+            rig.ask("v", "navigate", json!({ "tab": tab, "url": url }));
+            rig.title("moving").await;
+        }
         for _ in 0..3 {
             rig.picture("a moving page", |p| p.data.len() > 30_000).await;
         }
