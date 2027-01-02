@@ -4481,6 +4481,104 @@ fn while_replies_are_to_be_simple_the_hook_of_a_message_tells_claude_so_and_what
     });
 }
 
+// ---- the Gassho mode (4rtofl/Gasho.Daemon#651) ----
+
+#[test]
+fn in_the_gassho_mode_the_hook_of_a_message_tells_claude_its_rule_and_out_of_it_nothing() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let told = || {
+            d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }))
+                .map(|t| {
+                    t["hookSpecificOutput"]["additionalContext"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+        };
+        let mode = |on: bool| Switches {
+            gassho_mode: Some(on),
+            ..Switches::default()
+        };
+        let saved = |f: &Fixture| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap()
+        };
+        // Never asked for.
+        d.input("r0", SID, "はじめ", Switches::default(), Vec::new()).await;
+        assert_eq!(told(), None);
+        let r = d.input("r1", SID, "一つめ", mode(true), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+        assert_eq!(told().as_deref(), Some(crate::gassho_mode::ON_RULE));
+        assert_eq!(saved(&f)[0]["gasshoMode"], true);
+        // With 「回答を簡略化」, both.
+        let both = Switches {
+            simplify: Some(true),
+            ..Switches::default()
+        };
+        d.input("r2", SID, "二つめ", both, Vec::new()).await;
+        let (simple, rule) = (crate::g2::simplify::TOLD, crate::gassho_mode::ON_RULE);
+        assert_eq!(told(), Some(format!("{simple}\n\n{rule}")));
+        d.input("r3", SID, "三つめ", mode(false), Vec::new()).await;
+        assert_eq!(told().as_deref(), Some(simple));
+        assert!(saved(&f)[0].get("gasshoMode").is_none());
+        // Nothing of it is typed.
+        assert_eq!(c.submitted(), ["はじめ", "一つめ", "二つめ", "三つめ"]);
+    });
+}
+
+// One an older gasho-daemon started has no hook to tell it with: said as the mode is turned on, not with each message.
+#[test]
+fn a_session_without_the_hook_is_said_once_not_to_hear_of_the_gassho_mode() {
+    rt().block_on(async {
+        let f = fixture();
+        let d = typing(&f, FakeClaude::new());
+        d.managed().get_mut(SID).unwrap().prompt_hook = false;
+        let on = || Switches {
+            gassho_mode: Some(true),
+            ..Switches::default()
+        };
+        let r = d.input("r1", SID, "一つめ", on(), Vec::new()).await;
+        assert!(r.ok && r.warning.unwrap().contains("合掌モード"));
+        let r = d.input("r2", SID, "二つめ", on(), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+    });
+}
+
+#[test]
+fn a_session_is_in_the_gassho_mode_when_its_launch_asks_and_neither_its_child_nor_an_automations_is() {
+    rt().block_on(async {
+        for (more, on) in [
+            (json!({ "gasshoMode": true }), true),
+            (json!({ "gasshoMode": false }), false),
+            (json!({}), false),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more.clone()).await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(d.managed().get(SID).unwrap().gassho_mode, on, "{more}");
+            let told = d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }));
+            assert_eq!(told.is_some(), on, "{more}");
+        }
+        for by in [json!({ "launchedBy": "parent" }), json!({ "reactionId": "a1" })] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_mcp(fake.clone());
+            let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+            parent.gassho_mode = true;
+            d.managed().add(parent);
+            let mut launch = json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true });
+            launch.as_object_mut().unwrap().extend(by.as_object().unwrap().clone());
+            let r = d.on_control(launch).await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert!(!d.managed().get(SID).unwrap().gassho_mode, "{by}");
+        }
+    });
+}
+
 /// session.launch from the Gasho server, with the fields of `more`: its answer.
 async fn launched_from_the_screen(
     d: &Arc<Daemon>,

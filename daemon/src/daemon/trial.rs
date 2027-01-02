@@ -539,6 +539,18 @@ pub(super) mod tests {
         assert!(!now.again(asked).g2rusl);
     }
 
+    // 4rtofl/Gasho.Daemon#651: an app sends `gasshoMode` only where both have it.
+    #[tokio::test]
+    async fn the_gassho_mode_is_among_what_an_input_takes_and_what_claude_codes_sessions_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        let has = |v: &Value| v.as_array().is_some_and(|a| a.contains(&json!("gasshoMode")));
+        assert!(has(&told["features"]), "{told}");
+        assert!(super::super::CLAUDE_OPERATIONS.contains(&gasho_protocol::AgentOperation::GasshoMode));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn the_repositories_gh_can_clone_are_listed() {

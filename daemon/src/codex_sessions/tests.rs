@@ -4181,6 +4181,153 @@ async fn while_replies_are_to_be_simple_codex_is_told_so_before_each_message_and
     assert_eq!(t.info().simplify, None);
 }
 
+// ---- the Gassho mode (4rtofl/Gasho.Daemon#651) ----
+
+fn in_the_mode(text: &str, on: Option<bool>) -> CodexInput {
+    CodexInput {
+        gassho_mode: on,
+        ..said(text)
+    }
+}
+
+/// The rules of the Gassho mode given to the threads, each as (the thread, its text), in the order they were.
+fn modes_told(t: &Setup) -> Vec<(String, String)> {
+    let all = t.server.called("thread/inject_items");
+    all.iter()
+        .map(|p| {
+            assert_eq!(p["items"][0]["role"], "developer");
+            let text = p["items"][0]["content"][0]["text"].as_str().unwrap();
+            (p["threadId"].as_str().unwrap().to_string(), text.to_string())
+        })
+        .collect()
+}
+
+fn told_to(thread: &str, rule: &str) -> (String, String) {
+    (thread.into(), rule.into())
+}
+
+#[tokio::test]
+async fn codex_is_told_of_the_gassho_mode_once_as_it_is_turned_on_and_once_as_it_is_turned_off() {
+    use crate::gassho_mode::{OFF_RULE, ON_RULE};
+    let t = Setup::new();
+    t.launch().await;
+    let mut expected = Vec::new();
+    for (n, (on, told)) in [
+        (None, None),
+        (Some(false), None),
+        (Some(true), Some(ON_RULE)),
+        (Some(true), None),
+        (None, None),
+        (Some(false), Some(OFF_RULE)),
+        (Some(false), None),
+        (None, None),
+        (Some(true), Some(ON_RULE)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("発言 {n}");
+        assert!(t.sessions.input(THREAD, in_the_mode(&text, on)).await.ok);
+        expected.extend(told.map(|rule| told_to(THREAD, rule)));
+        assert_eq!(modes_told(&t), expected, "{n}");
+        // The message goes as it was typed, after what is told.
+        assert_eq!(text_of_input(&t.server.called("turn/start")[n]), text);
+        finish_turn(&t, &format!("turn-{}", n + 1)).await;
+    }
+    let order = t.server.order(&["thread/inject_items", "turn/start"]);
+    assert_eq!(order[2..4], ["thread/inject_items", "turn/start"]);
+}
+
+#[tokio::test]
+async fn a_gassho_mode_codex_could_not_be_told_of_leaves_the_message_to_go_and_is_told_with_the_next() {
+    use crate::gassho_mode::{OFF_RULE, ON_RULE};
+    let t = Setup::new();
+    t.launch().await;
+    let mut turn = 0;
+    for (on, rule) in [(true, ON_RULE), (false, OFF_RULE)] {
+        let before = modes_told(&t).len();
+        t.server
+            .handle("thread/inject_items", |_, _| Err("unknown method".into()));
+        turn += 1;
+        assert!(t.sessions.input(THREAD, in_the_mode("断られる", Some(on))).await.ok);
+        assert_eq!(t.server.called("turn/start").len(), turn);
+        finish_turn(&t, &format!("turn-{turn}")).await;
+        t.server.handle("thread/inject_items", |_, _| Ok(json!({})));
+        for text in ["もう一度", "その次"] {
+            turn += 1;
+            assert!(t.sessions.input(THREAD, in_the_mode(text, None)).await.ok);
+            // The one refused, and the one taken: no more.
+            assert_eq!(modes_told(&t)[before..], [told_to(THREAD, rule), told_to(THREAD, rule)]);
+            finish_turn(&t, &format!("turn-{turn}")).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_tells_codex_nothing_of_the_gassho_mode_and_the_message_after_it_does() {
+    let t = Setup::new();
+    t.launch().await;
+    for (n, text) in ["!ls", "/compact"].into_iter().enumerate() {
+        let command = CodexInput {
+            gassho_mode: Some(true),
+            ..typed(text)
+        };
+        assert!(t.sessions.input(THREAD, command).await.ok);
+        assert!(modes_told(&t).is_empty());
+        finish_turn(&t, &format!("command-{n}")).await;
+    }
+    t.sessions.input(THREAD, said("一つめ")).await;
+    assert_eq!(modes_told(&t), [told_to(THREAD, crate::gassho_mode::ON_RULE)]);
+}
+
+#[tokio::test]
+async fn what_codex_was_told_of_the_gassho_mode_is_kept_over_a_restart_and_in_a_fork() {
+    use crate::gassho_mode::{OFF_RULE, ON_RULE};
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, in_the_mode("一つめ", Some(true))).await;
+    finish_turn(&t, "turn-1").await;
+    assert_eq!(
+        (&kept(&t)[0]["gasshoMode"], &kept(&t)[0]["gasshoTold"]),
+        (&json!(true), &json!(true))
+    );
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    again.input(THREAD, said("続き")).await;
+    until("the message", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(modes_told(&t), [told_to(THREAD, ON_RULE)]);
+
+    // The copy has what the thread was told in its conversation: not told again, and told when it is turned off.
+    assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(
+        (&kept(&t)[1]["gasshoMode"], &kept(&t)[1]["gasshoTold"]),
+        (&json!(true), &json!(true))
+    );
+    again.input("fork-1", in_the_mode("写しへ", Some(false))).await;
+    until("the message", 5000, || t.server.called("turn/start").len() == 3).await;
+    assert_eq!(modes_told(&t), [told_to(THREAD, ON_RULE), told_to("fork-1", OFF_RULE)]);
+}
+
+#[tokio::test]
+async fn a_thread_started_in_the_gassho_mode_is_told_with_its_first_message_and_another_is_not() {
+    for on in [true, false] {
+        let t = Setup::new();
+        let options = StartOptions {
+            gassho_mode: on,
+            ..StartOptions::default()
+        };
+        t.sessions
+            .launch("/work", None, None, None, None, None, false, &options, None)
+            .await
+            .unwrap();
+        assert!(modes_told(&t).is_empty());
+        t.sessions.input(THREAD, said("一つめ")).await;
+        assert_eq!(modes_told(&t).len(), usize::from(on));
+    }
+}
+
 /// 4rtofl/Gasho.Daemon#410: what was said while the connection was gone is read beside what comes on the new one.
 #[tokio::test]
 async fn what_a_thread_appends_waits_for_what_it_appended_before() {

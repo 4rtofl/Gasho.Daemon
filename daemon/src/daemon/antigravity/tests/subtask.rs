@@ -164,3 +164,31 @@ async fn a_subtask_is_told_as_given_by_the_session_that_gave_it_once_that_has_an
     assert_eq!(told_of(&d, id).launched_by.unwrap().session_id, "claude-2");
     assert_eq!(mark(&d, id), json!({ "firstSessionId": id, "outcome": "done" }));
 }
+
+// 4rtofl/Gasho.Daemon#651: the Gassho mode of a session asked for on the screen is its own.
+#[tokio::test]
+async fn a_subtask_is_not_in_the_gassho_mode_of_the_session_that_gives_it() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity", "orchestration": true, "gasshoMode": true });
+    let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let giver = r["sessionId"].as_str().unwrap().to_string();
+    let prompts_of = |id: &str| -> Vec<String> {
+        let all = f.agy.received("session/prompt");
+        let own = all.iter().filter(|p| p["params"]["sessionId"] == id);
+        own.map(|p| p["params"]["prompt"].to_string()).collect()
+    };
+    let noted = |p: &String| p.contains("gassho-mode");
+    said_to_mock(&d, &mut sent, &giver, "任せて").await;
+    assert!(prompts_of(&giver).iter().all(noted));
+    let key = f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0]["env"][0]["value"].clone();
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]);
+    let given = delegated(&d, &key, task).await;
+    assert_eq!(given[0]["status"], "started", "{}", given[0]);
+    let child = given[0]["session"].as_str().unwrap();
+    super::ended(&d, child, "done").await;
+    let told = prompts_of(child);
+    assert!(!told.is_empty() && !told.iter().any(noted), "{told:?}");
+}

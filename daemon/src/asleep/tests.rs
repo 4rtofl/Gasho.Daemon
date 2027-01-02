@@ -1007,6 +1007,26 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
 }
 
 // 4rtofl/Gasho.Daemon#500
+// 4rtofl/Gasho.Daemon#651
+#[test]
+fn a_session_in_the_gassho_mode_is_in_it_still_when_it_comes_back_and_so_is_its_fork() {
+    rt().block_on(async {
+        for on in [true, false] {
+            let s = setup().await;
+            s.d.managed().get_mut(SID).unwrap().gassho_mode = on;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            assert!(s.d.fork(SID, None, None, None).await.ok);
+            assert_eq!(s.d.managed().get(FORK).unwrap().gassho_mode, on);
+            let of = |id: &str| s.saved().into_iter().find(|m| m.session_id == id).unwrap().gassho_mode;
+            assert_eq!((of(SID), of(FORK)), (on, on));
+        }
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().gassho_mode = true;
+        typed(&s, "続き", Switches::default()).await;
+        assert_eq!(told(&s.d).as_deref(), Some(crate::gassho_mode::ON_RULE));
+    });
+}
+
 #[test]
 fn a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_in_its_fork() {
     rt().block_on(async {

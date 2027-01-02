@@ -194,6 +194,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -247,6 +248,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             files: None,
             via: None,
             simplify: None,
+            gassho_mode: None,
             plan: None,
             goal: None,
             orchestration: None,
@@ -313,6 +315,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             "fork",
             "background",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration"
@@ -433,6 +436,7 @@ fn input(request_id: &str, text: &str) -> HubToDaemon {
         files: None,
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -462,6 +466,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -613,6 +618,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         account: None,
         tables: None,
         g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
@@ -634,6 +640,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
                 "fork",
                 "background",
                 "simplify",
+                "gasshoMode",
                 "plan",
                 "goal",
                 "orchestration"
@@ -657,6 +664,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             "fork",
             "background",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -684,6 +692,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         files: None,
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -767,6 +776,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             files: None,
             via: None,
             simplify: None,
+            gassho_mode: None,
             plan: None,
             goal: None,
             orchestration: None,
@@ -801,6 +811,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             }]),
             via: None,
             simplify: None,
+            gassho_mode: None,
             plan: None,
             goal: None,
             orchestration: None,
@@ -872,6 +883,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -943,6 +955,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1366,6 +1379,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         files: Some(files),
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -1459,6 +1473,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1482,6 +1497,7 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
             "fork",
             "background",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration"
@@ -1681,6 +1697,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1754,6 +1771,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         account: account.map(String::from),
         tables: None,
         g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     };
 
@@ -1995,6 +2013,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         account: account.map(String::from),
         tables: None,
         g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     }
 }
@@ -2013,6 +2032,7 @@ fn typed(id: &str, session_id: &str, text: &str) -> HubToDaemon {
         files: None,
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -2741,6 +2761,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -3406,6 +3427,7 @@ async fn codexs_operations_have_fast_once_a_model_has_it_and_an_input_switches_w
             "fork",
             "background",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -3569,4 +3591,23 @@ async fn why_codex_acp_does_not_switch_to_the_model_of_a_launch_has_its_code_in_
         &format!("{why}session/set_config_option: … (code -32603)"),
     );
     assert_eq!(crate::util::kept_with("Liberty"), Vec::<String>::new());
+}
+
+// 4rtofl/Gasho.Daemon#651: from the message of the screen to Codex.
+#[tokio::test]
+async fn the_gassho_mode_asked_for_on_the_screen_reaches_codex_when_it_is_switched() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let launch =
+        json!({ "type": "session.launch", "requestId": "l", "cwd": f.folder, "agent": "codex", "gasshoMode": true });
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let input =
+        json!({ "type": "session.input", "requestId": "i", "sessionId": THREAD, "text": "一つめ", "gasshoMode": true });
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(input).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let told = f.server.called("thread/inject_items");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["items"][0]["content"][0]["text"], crate::gassho_mode::ON_RULE);
 }
