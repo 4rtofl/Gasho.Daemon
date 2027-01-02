@@ -106,3 +106,57 @@ SPDX-License-Identifier: MPL-2.0
 ## 順の試験（`a message sent while agy works joins the turn`）
 
 変えていません。Blood 版は、出力を読むスレッドがそのまま状態のロックを取って記録し、主スレッドを経由する列はありません。手本（`acp_rpc.rs` の読み手がハンドラーを直接呼ぶ。`input` は届いた行を先に処理しない）にも、本番では同じ競争があります。手本の試験が落ちないのは、代役と daemon が 1 本のスレッドで動くためと読んでいます（実行では確かめていません）。
+
+## 差の仕分け（仕上げ、2027-01-03）
+
+`status/blood-*.md` の「違うまま残したもの」「Rust 版との違い」「unported」「残り」を、今のコードと手本に当てて分けました。「済」は直したか、古くなって済んでいたものです。
+
+### 済んだもの（今回直した）
+
+| 差 | 出所 | 確かめた試験 |
+| --- | --- | --- |
+| component の `files.*` と `sessions.messages` の記録の読み、前の会話の値の読み、長い返答の送信を主ループの外へ | review・final | `imports_tests`・`sessions_tests`・`listen_tests`（`sessions.messages` は試験なし） |
+| `process` の `run` の出力の上限の止め方、` (core dumped)` | final | `components/process_tests` |
+| zellij の印（入力のスレッドが zellij と知らなかった） | review | `sessions_busy_tests` |
+| OS と I/O と JSON のエラー文の後半 | review・session-read | `io_words_tests` ほか。`attach` の文とログだけの所は試験なし |
+| `wasm-check` の出力のキーの順 | plugins | `components/check_tests` |
+| plugin-host の `check` の木、終了時の待ち、`attach` の書き込み失敗の文、`repo_files` の O_NOFOLLOW、`Views.resume` | review | 終了の待ち以外は試験なし（起こす部品が無い） |
+| 添付の 200 以外で 8 MiB 超の文、retire 中の部品が早く閉じる | plugins・review | `attachments_tests`・`replace_tests` |
+| hooks の応答の `date` | foundation | `hooks_in_tests` |
+| G2RUSL の誤った名前の小文字化、`createTarget` と `stopScreencast` の順 | visual | `unit_tests`・`behaviour_tests` |
+| `file.get`・`media.get` が最初の会話の読みを待たない | repo | `sessions_tests` |
+| 保存の一覧から消えたアカウントの app-server が止まらない | review | `codex_daemon_tests` |
+| セッション・会話・managed の検索を表引きに | final（計算量） | 見え方は変わらないので、既存の試験 |
+| 対応表の `tests-mcp.tsv` の 8 行 | — | 名前の突き合わせで 0 件 |
+| `usage.get` の codex-acp の経路、`SessionWire.run`、`Poll.wait`、タイマーの上限、大きすぎる hook、作れない正規表現の専用の試験 | review・final | 各 `_tests` |
+
+### 済んでいたもの（直す必要が無かった）
+
+release の manifest の不正な platform の名前、`daemon.status` の `home` と `update`、usage の自分の呼び方、`AskCopies.stop_all()`、`github_of`・`repos_of`・`worktree_of` の git（別スレッドで、手本と同じ秒数を覚える）、`unported:`（`grep` で 0 件）。
+
+### まだ違うもの
+
+| 差 | なぜ残したか |
+| --- | --- |
+| hooks の応答の `connection: close`（手本は keep-alive） | `core/listen` の接続の持ち方を作り替える必要がある |
+| orchestration の記録の読みが主スレッド（手本は `spawn_blocking`） | 同期の状態の処理から呼んでいて、作り替えが大きい |
+| 追記の読みで、手本は 1 MiB ごとに yield する | 言語に yield が無い（解析は手本も主スレッド） |
+| daemon.mjs の保存と古い版の削除が同期（手本は `tokio::fs`） | 量が小さい |
+| `make_dir_all` の失敗が「File exists」になる場合がある（手本は「Not a directory」） | 標準ライブラリーの作り |
+| 保存ファイルの任意の欄の型違いを、その欄だけ無視する | 今回は直していない |
+| codex-acp のアカウント用プロセスをすぐ SIGKILL する、中継の Hello の型違いと不正な UTF-8 を通す、Antigravity・Qwen のターンは最後のものだけ | Codex・ACP の担当の範囲 |
+| 中断の 3 場面（`agents/*-interrupt`） | 代役との時間の違い（`blood-agents.md`） |
+| macOS は型の検査だけ | 実機が無い |
+
+### 言語の作りが違うだけで、外から見えないもの
+
+接続と中継をタスクでなく poll の 1 スレッドで回す。会話のロックと G2RUSL の `Order` が無い（状態は主スレッドだけが触り、カードの検査も手本と同じスレッド）。スレッドを起こせないときの道（手本は tokio の task）。panic hook が作れない。component の import が host のスレッドを往復する。shell の端末を主ループが fd で読む。
+
+### 仕上げの確かめ（2027-01-03）
+
+- 全試験（通常の版、2 組並列、`GASHO_PROBES` あり）：ほか 1,564 件は 1 回で通りました。daemon の 784 件は、1 回目に 3 件が**落ち**（表引きの直しの誤り）、直して流し直し、784 件が通りました。その後に足した `media.get` と app-server の試験は、単独で通りました
+- `--asan`：daemon 786 件のうち 1 件が**落ち**ました（`wasm-check` が wasm の host を解放していなかった漏れ。直して単独で確かめた）。ほか 1,564 件のうち 1 件が**落ち**ました（`gasho.mock` の 1 件が 60 秒を超えた。単独では 35 秒で通る）。直した後の全試験の流し直しはしていません
+- macOS の型の検査：3 つの実行ファイルとも通りました（daemon は 1 回目に書き方の誤りで拒まれ、直して流し直した）
+- 突き合わせ（全 331 場面、`--jobs 4`）：328 が一度で一致、3 が流し直しで一致（`control/483`・`launch/829`・`codex-sessions/445`）、3 回とも不一致は 0。この実行の後に `media.get` の待ち、app-server の停止、`check_main` の解放を直していて、その分は流し直していません
+- `codex-sessions/445` は揺れます。単独 5 回で、一度で一致 3、流し直しで一致 1、3 回とも不一致 1。手本の Rust 版は 8 回とも一度で一致しました。`thread/name/set` の呼び出しと `thread/status/changed` の通知の順が入れ替わります。Codex の範囲で、原因は調べていません。今回の直しで起きるようになったかも確かめていません
+- 足した試験のうち、直す前に落ちることを流して確かめたのは、component の `files.*` の読みと前の会話の読みの 2 件だけです。ほかは、直す前の形で流していません（`Poll.wait` の試験は、流そうとした回がビルドの段で止まりました）

@@ -186,6 +186,7 @@ pub fn check_main(args: Vec<str>) -> Result<str, str> needs { gasho.wasm.Shim, g
     let after = gasho.wasm.Sys.max_rss()
     let _ = try std.sys.Fs.remove_tree(dir)
     check_logs(mut h)
+    h.close()
     match r {
         .Ok(said) => {
             let (echo, tree, ran) = said.clone()

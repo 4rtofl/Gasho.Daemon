@@ -1800,3 +1800,37 @@ test "the sessions without a removed codex session are told before the result of
         fake.stop()
     }
 }
+
+// daemon/codex.rs stop_server: the command is made from the account's id, so one the saved list lost is stopped too.
+test "the app server of an account the saved list lost is stopped once no session runs with it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let l2 = lt_loop()?
+        defer lt_close(move l2)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let work = cd_work(f.dir)
+        cd_ended_with_work(mut l, f)
+        lt_write("${f.dir}/codex-threads.json", "[]")
+
+        let d = cd_daemon(f)
+        d.accounts.book.saved.codex.accounts = Vec.new()
+        let c = gasho.daemon.codex.open(mut d, mut l2)
+        cd_found(mut d, mut l2, c)
+        c.sessions.host.with_mutex { mut h => h.idle_stop_ms = 0i64 }
+        let asked = "".clone()
+        for _ in 0..1000u64 {
+            c.sessions.stop_idle()
+            asked = cd_asked(f.dir)
+            if !asked.is_empty() { break }
+            cd_pump(mut d, mut l2, c, 5u64)
+        }
+        assert asked == "stop\n"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+        work.stop()
+    }
+}

@@ -96,6 +96,11 @@ pub fn first_reading(d: gasho.daemon.Daemon, id: str) -> bool {
     false
 }
 
+/// Holds `w` until the session's first read ends (what waits is then served again).
+pub fn wait_first_read(mut d: gasho.daemon.Daemon, id: str, move w: Waiter) {
+    if conv_index(d, id) is .Some(i) { d.sessions.convs[i].waiting.push(move w) }
+}
+
 /// Claude Code's own state of a session: its registry's, else its list's.
 pub fn claude_state(row: gasho.sessions.sessions.AgentRow, reg: Option<gasho.sessions.sessions.RegistryInfo>) -> gasho.sessions.transcript.ClaudeState {
     if reg is .Some(r) {
