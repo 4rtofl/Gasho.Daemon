@@ -2,9 +2,10 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# Runs check-windows.ps1, then check-direct-update.ts without a registration, on a runner as a new user without the rights
-# of an administrator, in a home folder of its own, with the release in dist\release and the next version in
+# Runs check-windows.ps1, then, without a registration, check-windows-tools.ts (with -Tools) and check-direct-update.ts, on
+# a runner as a new user without the rights of an administrator, in a home folder of its own, with the release in dist\release and the next version in
 # dist\releases. The registration of the first is to a Gasho server that is not there. CI's job "install.ps1 (windows-x64)" runs it; the user lives as long as the runner.
+param([switch]$Tools)
 $ErrorActionPreference = 'Stop'
 $from = (Get-Content -Raw dist\release\manifest.json | ConvertFrom-Json).version
 $to = (Get-ChildItem dist\releases -Directory).Name
@@ -14,7 +15,7 @@ $shared = "$env:SystemDrive\gasho-check"
 New-Item -ItemType Directory "$shared\releases", "$shared\scripts" | Out-Null
 Copy-Item -Recurse dist\release "$shared\releases\$from"
 Copy-Item -Recurse "dist\releases\$to" "$shared\releases\$to"
-Copy-Item scripts\check-windows.ps1, scripts\serve-releases.ts, scripts\check-direct-update.ts "$shared\scripts"
+Copy-Item scripts\check-windows.ps1, scripts\serve-releases.ts, scripts\check-direct-update.ts, scripts\check-windows-tools.ts, scripts\direct-screen.ts "$shared\scripts"
 Set-Content "$shared\run.ps1" @"
 `$ErrorActionPreference = 'Stop'
 # What the process that started this left is another user's.
@@ -31,6 +32,15 @@ Set-Content "`$home_\.config\gasho\daemon.json" '{"server":"http://127.0.0.1:9",
 & '$shared\scripts\check-windows.ps1' '$shared\releases' '$from' '$to'
 '=== the direct way, without a registration'
 Remove-Item -Recurse -Force "`$home_\.config\gasho"
+if ('$Tools' -eq 'True') {
+    '=== the agents, Git and the GitHub CLI, from their makers'
+    node '$shared\scripts\check-windows-tools.ts' '$shared\releases' '$from'
+    if (`$LASTEXITCODE -ne 0) {
+        Get-Content "`$env:LOCALAPPDATA\gasho\daemon\gasho-daemon.log" -Tail 120 -ErrorAction SilentlyContinue
+        throw 'check-windows-tools.ts failed'
+    }
+    Remove-Item -Recurse -Force "`$home_\.config\gasho"
+}
 node '$shared\scripts\check-direct-update.ts' '$shared\releases' '$from' '$to'
 if (`$LASTEXITCODE -ne 0) {
     Get-Content "`$env:LOCALAPPDATA\gasho\daemon\gasho-daemon.log" -Tail 120 -ErrorAction SilentlyContinue
@@ -46,6 +56,7 @@ $p = Start-Process pwsh -Credential $as -LoadUserProfile -WorkingDirectory $shar
     -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$shared\run.ps1'; if (-not `$?) { exit 1 }"
 $null = $p.Handle
 # Before the time of CI's step is over, which would show nothing of what it said.
-if (-not $p.WaitForExit(720000)) { Stop-Process -Id $p.Id -Force; 'it took more than 12 minutes' }
+$minutes = if ($Tools) { 22 } else { 12 }
+if (-not $p.WaitForExit($minutes * 60000)) { Stop-Process -Id $p.Id -Force; "it took more than $minutes minutes" }
 Get-Content $out, $err -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) { throw "the checks ended with $($p.ExitCode)" }
