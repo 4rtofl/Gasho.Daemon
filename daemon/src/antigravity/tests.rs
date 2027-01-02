@@ -3695,3 +3695,20 @@ async fn a_model_agy_has_no_longer_is_not_named_in_the_files_of_the_log_as_its_s
     until(|| !shown_with(&shown).is_empty()).await;
     assert_logged(&shown, &format!("{line}：…"));
 }
+
+// 4rtofl/Gasho.Epic#1842
+#[tokio::test]
+async fn the_permissions_of_a_session_that_is_not_codexs_are_neither_shown_nor_changed() {
+    let s = Setup::new();
+    let id = s.sessions.launch(&s.cwd, None, None, None).await.unwrap();
+    let info = || s.sessions.sessions().into_iter().find(|i| i.session_id == id).unwrap();
+    assert_eq!(info().permissions, None);
+    let before = mode_of(&s, &id);
+    for permission in ["auto", "default", "read-only", "full-access"] {
+        let r = s.sessions.set_permissions(&id, permission).await;
+        assert!(!r.ok, "{r:?}");
+        assert_eq!(r.error.as_deref(), Some(crate::codex_permissions::NOT_CODEX));
+    }
+    assert_eq!(mode_of(&s, &id), before);
+    assert_eq!(info().permissions, None);
+}

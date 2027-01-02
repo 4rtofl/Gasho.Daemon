@@ -1954,6 +1954,45 @@ mod tests {
         );
     }
 
+    // 4rtofl/Gasho.Epic#1842
+    #[tokio::test]
+    async fn the_sandbox_and_approvals_of_a_thread_are_changed_as_codexs_and_told_as_it_is_loaded_again() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].clone();
+        assert_eq!(
+            (&t["sandbox"]["type"], &t["approvalPolicy"], &t["approvalsReviewer"]),
+            (&json!("workspaceWrite"), &json!("on-request"), &json!("user"))
+        );
+        let given = json!({ "threadId": id, "sandboxPolicy": { "type": "readOnly" }, "approvalPolicy": "untrusted",
+            "approvalsReviewer": "auto_review" });
+        let r = rpc.request("thread/settings/update", given).await.unwrap();
+        assert_eq!(r, json!({}));
+        // What is given later leaves it as it is.
+        let fast = json!({ "threadId": id, "serviceTier": FAST_TIER });
+        rpc.request("thread/settings/update", fast).await.unwrap();
+        let told = || -> Vec<Value> {
+            let heard = heard.lock().unwrap();
+            let settings = heard.iter().filter(|(m, _)| m == "thread/settings/updated");
+            settings.map(|(_, p)| p["threadSettings"].clone()).collect()
+        };
+        for _ in 0..200 {
+            if told().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(told().len(), 2);
+        for settings in told() {
+            assert_eq!(settings["sandboxPolicy"], json!({ "type": "readOnly" }));
+            assert_eq!(settings["approvalPolicy"], "untrusted");
+            assert_eq!(settings["approvalsReviewer"], "auto_review");
+        }
+        let again = rpc.request("thread/resume", json!({ "threadId": id })).await.unwrap();
+        assert_eq!(again["sandbox"], json!({ "type": "readOnly" }));
+        assert_eq!(again["approvalPolicy"], "untrusted");
+    }
+
     // 4rtofl/Gasho.Daemon#585
     #[tokio::test]
     async fn fast_plan_a_goal_and_the_orchestration_tools_are_switched_as_codexs_and_told() {

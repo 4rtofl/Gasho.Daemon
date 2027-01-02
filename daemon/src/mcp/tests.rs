@@ -449,3 +449,34 @@ fn the_tools_for_a_reply_alone_are_marked_to_load_from_the_start() {
         assert!(t["_meta"].get("anthropic/alwaysLoad").is_none(), "{t}");
     }
 }
+
+// 4rtofl/Gasho.Epic#1842: an agent would widen its own permissions.
+#[test]
+fn no_tool_changes_the_permissions_of_a_session() {
+    let all = Tools {
+        screen: true,
+        ..Tools::ALL
+    }
+    .asked(&StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    });
+    let listed = ask_of(all, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for t in tools {
+        let name = t["name"].as_str().unwrap();
+        assert!(!name.to_lowercase().contains("permission"), "{name}");
+        let takes = t["inputSchema"]["properties"].as_object();
+        assert!(takes.is_none_or(|p| !p.contains_key("permission")), "{name}");
+    }
+    for name in ["session.setPermissions", "session_set_permissions", "set_permissions"] {
+        let arguments = json!({ "sessionId": "s", "permission": "full-access" });
+        let params = json!({ "name": name, "arguments": arguments });
+        let a = ask_of(
+            all,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params }),
+        );
+        assert_eq!(a["error"]["code"], -32602, "{name}");
+    }
+}

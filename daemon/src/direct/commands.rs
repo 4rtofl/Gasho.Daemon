@@ -458,6 +458,87 @@ mod tests {
         assert!(refused("file.write", json!({ "sessionId": "s", "path": "../x", "content": "" })).contains("中のパス"));
     }
 
+    // 4rtofl/Gasho.Epic#1842
+    #[test]
+    fn a_permission_is_asked_for_by_an_id_of_its_form_and_recorded_with_the_session() {
+        let kind = "session.setPermissions";
+        assert!(is_command(kind) && !only_lists(kind));
+        let asks = |permission: Value| {
+            let cmd = json!({ "sessionId": "s", "permission": permission });
+            check(kind, &cmd, &Value::Null)
+        };
+        let longest = "p".repeat(MAX_PERMISSION);
+        for good in [
+            "read-only",
+            "full-access",
+            "agent",
+            "permission-profile:custom",
+            "a.b_c:d/e-1",
+            "1",
+            longest.as_str(),
+        ] {
+            assert_eq!(asks(json!(good)), Ok(()), "{good}");
+        }
+        for wrong in [
+            json!(""),
+            json!(" "),
+            json!("read only"),
+            json!(" read-only"),
+            json!("read-only\n"),
+            json!("read\u{0}only"),
+            json!("-read-only"),
+            json!(":workspace"),
+            json!("読み取り"),
+            json!("a\u{200b}"),
+            json!(format!("{longest}p")),
+            json!(1),
+            json!(["read-only"]),
+            Value::Null,
+        ] {
+            assert_eq!(
+                asks(wrong.clone()),
+                Err("権限の指定が正しくありません。".to_string()),
+                "{wrong}"
+            );
+        }
+        assert!(check(kind, &json!({ "sessionId": "s" }), &Value::Null).is_err());
+        assert_eq!(
+            check(kind, &json!({ "sessionId": "", "permission": "agent" }), &Value::Null),
+            Err("セッションの指定が正しくありません。".to_string())
+        );
+        let machine = json!({ "sessions": [{ "sessionId": "s", "name": "直す" }] });
+        let cmd = json!({ "sessionId": "s", "permission": "full-access" });
+        assert_eq!(summary(kind, &cmd, &machine), "直す [permission: full-access]");
+        let of_none = json!({ "sessionId": "other", "permission": "read-only" });
+        assert_eq!(summary(kind, &of_none, &machine), "[permission: read-only]");
+    }
+
+    // 4rtofl/Gasho.Epic#1842: a plugin sends inputs too.
+    #[test]
+    fn an_input_with_a_permission_is_none_that_gasho_daemon_reads() {
+        use gasho_protocol::HubToDaemon;
+        let input = json!({ "type": "session.input", "requestId": "r", "sessionId": "s", "text": "x" });
+        assert!(serde_json::from_value::<HubToDaemon>(input.clone()).is_ok());
+        for (key, value) in [
+            ("permission", json!("full-access")),
+            ("permissions", json!({ "current": "full-access" })),
+        ] {
+            let mut with = input.clone();
+            with[key] = value;
+            assert!(serde_json::from_value::<HubToDaemon>(with).is_err(), "{key}");
+        }
+        let change = json!({ "type": "session.setPermissions", "requestId": "r", "sessionId": "s",
+            "permission": "read-only" });
+        assert_eq!(
+            serde_json::from_value::<HubToDaemon>(change).unwrap(),
+            HubToDaemon::SessionSetPermissions {
+                request_id: "r".into(),
+                session_id: "s".into(),
+                permission: "read-only".into(),
+            }
+        );
+    }
+
     #[test]
     fn a_folder_is_an_absolute_path_of_this_system() {
         let (good, wrong) = if cfg!(windows) {
