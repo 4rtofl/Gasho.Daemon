@@ -5,15 +5,21 @@
 // Measures building the implementations of a table of commands (build.json), the dependencies fetched before: the first
 // build of the release and of the development profile, the build after a one-line change (in a leaf, a central and a
 // type-defining file) and checking only, each with its time, CPU time and largest memory (memory.peak of the command's
-// cgroup). Each starts with empty caches, cargo's, Zig's and Blood's all under $CACHE. The Rust crates that Zig and
-// Blood use as glue (with wasm-shim) are built and measured apart, so that the tables give both with and without them;
-// for the Rust version, its own crates with the dependencies already built. All run with the same jobs and CPUs.
+// cgroup). Each starts with empty caches, cargo's, Zig's and Blood's all under $CACHE. The changes are made one on top
+// of the other (each is one line from the state before it) and put back at the end of the profile. The release profile
+// measures the central change only. The Rust crates that Zig and Blood use as glue (with wasm-shim) are built apart:
+// their release build is measured once a run, their development build once; the other builds that need the same get a
+// copy. For the Rust version, its own crates with the dependencies already built are measured in the first run. All run
+// with the same jobs and CPUs.
 //
 //   node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<worktree> [--only <entry>,…]
-//                       [--runs 5] [--profiles release,dev,check] [--edits leaf,central,types] --out <file>
+//                       [--runs 3] [--profiles release,dev,check] [--edits leaf,central,types]
+//                       [--release-edits central] --out <file>
 //
 // With an existing --out, the entries' runs that ended are not measured again. A file that is changed is put back also
 // when a build fails or the measurement is stopped.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -43,7 +49,7 @@ export interface Entry {
   dev?: string;
   check?: string;
   ownClean?: string;
-  /** Only the first build is measured (not a part of an implementation whose lines are changed). */
+  /** Only the first build is measured (an implementation that differs from another in the release build alone). */
   firstOnly?: boolean;
   /** The entry whose dev and check are the same commands. */
   sameDevAndCheck?: string;
@@ -54,7 +60,8 @@ export interface Table {
   entries: Record<string, Entry>;
 }
 
-export type Step = Partial<Measured> & { error?: string };
+/** `copiedFrom`: the values are those of another build, whose output this one was given. */
+export type Step = Partial<Measured> & { error?: string; copiedFrom?: string };
 
 export interface BuildResult {
   jobs: number;
@@ -69,9 +76,10 @@ const { values } = parseArgs({
     table: { type: "string", default: path.join(import.meta.dirname, "build.json") },
     src: { type: "string", multiple: true, default: [] },
     only: { type: "string" },
-    runs: { type: "string", default: "5" },
+    runs: { type: "string", default: "3" },
     profiles: { type: "string", default: "release,dev,check" },
     edits: { type: "string", default: "leaf,central,types" },
+    "release-edits": { type: "string", default: "central" },
     out: { type: "string" },
   },
 });
@@ -80,6 +88,7 @@ const sources: Record<string, string> = Object.fromEntries(values.src.map((s) =>
 const names = values.only ? values.only.split(",") : Object.keys(table.entries);
 const profiles = values.profiles.split(",");
 const places = values.edits.split(",");
+const releasePlaces = values["release-edits"].split(",");
 const runs = Number(values.runs);
 if (!values.out || names.some((n) => !table.entries[n]) || !(runs >= 1)) {
   console.error(`usage: node bench/build.ts --src rust=<dir> … --out <file>\nentries: ${Object.keys(table.entries).join(" ")}`);
@@ -117,6 +126,9 @@ process.on("exit", () => {
   restore();
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+/** Where the built glues are kept, to be given to the other builds that need the same. */
+const glues = `${out.replace(/\.json$/, "")}.glue`;
 
 async function one(name: string, i: number): Promise<void> {
   const e = table.entries[name]!;
@@ -171,7 +183,23 @@ async function one(name: string, i: number): Promise<void> {
       let libTime = 0;
       const glue = profile === "release" ? e.glueRelease : profile === "dev" ? e.glueDev : undefined;
       if (glue) {
-        const g = await sh(glue);
+        // The same glue: of the same source, by the same command. The release one anew every run, the development one once.
+        const key = createHash("sha256").update(`${result.sources[e.src]!.commit}\0${e.cwd}\0${glue}`).digest("hex").slice(0, 12);
+        const kept = path.join(glues, `${e.src}-${profile}${profile === "release" ? `-${i}` : ""}-${key}`);
+        const target = path.join(cache, "cargo");
+        let g = readJson<Step>(path.join(kept, "step.json"));
+        if (g) {
+          // cargo goes by the times of the files, so they are kept.
+          execFileSync("cp", ["-a", path.join(kept, "cargo"), target]);
+        } else {
+          g = await sh(glue);
+          if (!g.error) {
+            fs.rmSync(kept, { recursive: true, force: true });
+            fs.mkdirSync(kept, { recursive: true });
+            execFileSync("cp", ["-a", target, path.join(kept, "cargo")]);
+            writeJson(path.join(kept, "step.json"), { ...g, copiedFrom: `${name} run ${i}` });
+          }
+        }
         save(`${profile}.glue`, g);
         if (g.error) {
           save(`${profile}.first`, { error: "the glue did not build" });
@@ -185,11 +213,11 @@ async function one(name: string, i: number): Promise<void> {
       if (!first.error && lib && fs.statSync(lib).mtimeMs !== libTime) first.error = "the glue was built again by the build";
       save(`${profile}.first`, first);
       if (first.error) continue;
-      if (e.ownClean && profile !== "check") {
+      if (e.ownClean && profile === "release" && i === 1) {
         const clean = await sh(`${e.ownClean}${profile === "release" ? " --release" : ""}`);
         save(`${profile}.own`, clean.error ? { error: `cargo clean ${clean.error}` } : await sh(command));
       }
-      for (const place of e.firstOnly ? [] : places) {
+      for (const place of e.firstOnly ? [] : profile === "release" ? places.filter((p) => releasePlaces.includes(p)) : places) {
         const edit = edits[place]!;
         const file = path.join(dir, edit.file);
         const text = fs.readFileSync(file, "utf8");
@@ -197,25 +225,17 @@ async function one(name: string, i: number): Promise<void> {
           save(`${profile}.${place}`, { error: `${edit.file} does not have the text to change exactly once` });
           continue;
         }
-        changed.set(file, text);
-        try {
-          fs.writeFileSync(file, text.replace(edit.find, () => edit.replace));
-          const step = await sh(command);
-          const binary = edit.inBinary && profile !== "check" ? e.daemon?.[profile as "release" | "dev"].replace("$CACHE", cache).replace("$SRC", dir) : undefined;
-          if (!step.error && binary && !(fs.existsSync(binary) && fs.readFileSync(binary).includes(edit.inBinary!))) step.error = `the built gasho-daemon does not have the change (${binary})`;
-          save(`${profile}.${place}`, step);
-        } finally {
-          fs.writeFileSync(file, text);
-          changed.delete(file);
-        }
-        // Back to where the next change starts from.
-        const back = await sh(command);
-        if (back.error) {
-          save(`${profile}.${place}.restore`, back);
-          break;
-        }
+        if (!changed.has(file)) changed.set(file, text);
+        fs.writeFileSync(file, text.replace(edit.find, () => edit.replace));
+        const step = await sh(command);
+        const binary = edit.inBinary && profile !== "check" ? e.daemon?.[profile as "release" | "dev"].replace("$CACHE", cache).replace("$SRC", dir) : undefined;
+        if (!step.error && binary && !(fs.existsSync(binary) && fs.readFileSync(binary).includes(edit.inBinary!))) step.error = `the built gasho-daemon does not have the change (${binary})`;
+        save(`${profile}.${place}`, step);
+        // A change that does not build is taken back, so that the next one is measured on one that did.
+        if (step.error) fs.writeFileSync(file, text);
       }
     } finally {
+      restore();
       fs.rmSync(cache, { recursive: true, force: true });
       for (const c of e.clean ?? []) fs.rmSync(path.join(dir, c), { recursive: true, force: true });
     }
@@ -226,7 +246,10 @@ async function one(name: string, i: number): Promise<void> {
 
 for (let i = 1; i <= runs; i++) {
   for (const name of names) await one(name, i);
+  // This run's release glues have been used.
+  for (const d of fs.existsSync(glues) ? fs.readdirSync(glues) : []) if (d.includes(`-release-${i}-`)) fs.rmSync(path.join(glues, d), { recursive: true, force: true });
 }
+fs.rmSync(glues, { recursive: true, force: true });
 const failed = Object.values(result.runs).some((r) => Object.values(r).some((x) => Object.values(x.steps).some((s) => s.error)));
 console.log(out);
 process.exit(failed ? 1 : 0);

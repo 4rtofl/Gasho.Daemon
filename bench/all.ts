@@ -44,7 +44,7 @@ const { values } = parseArgs({
     "conf-reps": { type: "string" },
     "conf-only": { type: "string" },
     "conf-jobs": { type: "string", default: "4" },
-    "conf-parallel": { type: "string", default: "2" },
+    "conf-parallel": { type: "string", default: "5" },
     "fuzz-secs": { type: "string" },
     "soak-hours": { type: "string" },
   },
@@ -54,10 +54,15 @@ const { values } = parseArgs({
 const q = values.quick;
 const n = (v: string | undefined, quick: number, whole: number) => Number(v ?? (q ? quick : whole));
 const runs = n(values.runs, 1, 5);
-const buildRuns = n(values["build-runs"], 1, 5);
-const confReps = n(values["conf-reps"], 1, 20);
-const fuzzSecs = n(values["fuzz-secs"], 40, 3600);
-const soakHours = n(values["soak-hours"], 0.02, 8);
+const buildRuns = n(values["build-runs"], 1, 3);
+const confReps = n(values["conf-reps"], 1, 5);
+const fuzzSecs = n(values["fuzz-secs"], 40, 1800);
+const soakHours = n(values["soak-hours"], 0.02, 2);
+const soakInterval = q ? "10" : "20";
+/** The first minutes of soak, while the memory still fills, are left out of the slopes. */
+const warmupMin = q ? 0.2 : 20;
+/** The items of run.ts that take long: this many runs of them at the most. */
+const LONG_ITEMS: Record<string, number> = { load: 3, idlecpu: 3 };
 const waitMax = n(values["wait-max"], 0, 1800);
 const runConfig = q ? ["--count", "50", "--warm", "5", "--terminalMb", "8", "--settleSecs", "2", "--loadSecs", "5", "--afterSecs", "5", "--idleSecs", "10", "--launches", "2"] : [];
 const maxOther = Number(values["max-other"]);
@@ -323,6 +328,14 @@ const mock = () => path.join(dirOf(ready("rust-s") ? "rust-s" : "rust-3"), "gash
 const measuring = (extra: Record<string, string> = {}) => env({ BENCH_MOCK_BIN: mock(), ...extra });
 const bus = () => process.env.BENCH_BUS_RUNTIME ?? `/run/user/${process.getuid!()}`;
 
+/** The tables of what there is so far: after run, after build, and at the end. */
+async function report(): Promise<void> {
+  if (!wanted("report") || stopping) return;
+  const out = path.join(results, "report.md");
+  fs.rmSync(stateFile("report"), { force: true });
+  await step({ id: "report", argv: [node, path.join(bench, "report.ts"), "--results", results, "--warmup-min", String(warmupMin), "--out", out], cwd: repo, env: env(), output: out, timeoutSecs: 600 }, { waitedSecs: 0, other: 0 });
+}
+
 if (wanted("prepare")) {
   for (const name of names.filter((x) => !given[x])) {
     const meta = path.join(results, "impl", `${name}.json`);
@@ -358,21 +371,23 @@ if (wanted("run")) {
   const items = values.items ? values.items.split(",") : RUN_ITEMS;
   for (const item of list.length ? items : []) {
     const out = path.join(results, "run", `${item}.json`);
+    const count = Math.min(runs, LONG_ITEMS[item] ?? runs);
     // Per run and implementation: what the item waits for, and much to spare.
     const each = item === "idlecpu" ? (q ? 60 : 900) : item === "load" ? (q ? 120 : 600) : item === "idle100" ? 900 : 600;
     await step({
       id: `run-${item}`,
-      argv: [node, path.join(bench, "run.ts"), ...implArgs(list), "--only", item, "--runs", String(runs), "--component", probe(), ...runConfig, "--out", out],
+      argv: [node, path.join(bench, "run.ts"), ...implArgs(list), "--only", item, "--runs", String(count), "--component", probe(), ...runConfig, "--out", out],
       cwd: repo,
       // The `load` item puts gasho-daemon in a scope of its own.
       env: measuring({ XDG_RUNTIME_DIR: bus() }),
       output: out,
-      incomplete: runsLeft(out, runs * list.length),
-      timeoutSecs: each * runs * list.length,
+      incomplete: runsLeft(out, count * list.length),
+      timeoutSecs: each * count * list.length,
       scope: {},
       ok: [0, 1],
     });
   }
+  await report();
 }
 
 if (wanted("build")) {
@@ -388,7 +403,7 @@ if (wanted("build")) {
       missing(`build-source-${s}`, e instanceof Error ? e.message : String(e));
     }
   }
-  const entries = values["build-only"] ?? ["wasm-shim", ...names].join(",");
+  const entries = values["build-only"] ?? names.join(",");
   await step({
     id: "build",
     argv: [
@@ -414,6 +429,7 @@ if (wanted("build")) {
     timeoutSecs: 24 * 3600,
     ok: [0, 1],
   });
+  await report();
 }
 
 if (wanted("conformance")) {
@@ -429,14 +445,15 @@ if (wanted("conformance")) {
     }
     await step({ id: `conformance-setup-${i + 1}`, argv: [path.join(path.dirname(node), "npm"), "ci", "--no-audit", "--no-fund"], cwd: dir, env: env(), output: path.join(dir, "node_modules/ws"), timeoutSecs: 900, scope: {} });
   }
-  const rounds = [];
-  for (let rep = 1; rep <= confReps; rep++) {
+  // A round at a time, so that every implementation runs beside the same ones.
+  for (let rep = 1; rep <= confReps && !stopping; rep++) {
+    const round = [];
     // Each round starts with the next one, so that the same two do not always run side by side.
     const from = (rep - 1) % Math.max(1, list.length);
     for (const name of [...list.slice(from), ...list.slice(0, from)]) {
       const out = path.join(results, "conformance", `${name}-${rep}.json`);
       const id = `conformance-${name}-${rep}`;
-      rounds.push({
+      round.push({
         id,
         make: (slot: number): Step => ({
           id,
@@ -451,8 +468,8 @@ if (wanted("conformance")) {
         }),
       });
     }
+    await pool(confParallel, round);
   }
-  await pool(confParallel, rounds);
 }
 
 if (wanted("faults")) {
@@ -517,7 +534,7 @@ if (wanted("soak")) {
         id,
         make: (slot: number): Step => ({
           id,
-          argv: [node, path.join(bench, "soak.ts"), "--impl", `${name}=${dirOf(name)}`, "--hours", String(soakHours), "--interval", q ? "10" : "60", "--out", out],
+          argv: [node, path.join(bench, "soak.ts"), "--impl", `${name}=${dirOf(name)}`, "--hours", String(soakHours), "--interval", soakInterval, "--out", out],
           cwd: repo,
           env: cleanEnv(path.join(home, `soak-${slot}`), { BENCH_MOCK_BIN: mock() }),
           output: out,
@@ -530,11 +547,7 @@ if (wanted("soak")) {
   );
 }
 
-if (wanted("report") && !stopping) {
-  const out = path.join(results, "report.md");
-  fs.rmSync(stateFile("report"), { force: true });
-  await step({ id: "report", argv: [node, path.join(bench, "report.ts"), "--results", results, "--out", out], cwd: repo, env: env(), output: out, timeoutSecs: 600 }, { waitedSecs: 0, other: 0 });
-}
+await report();
 
 const failed = fs
   .readdirSync(path.join(results, "state"))

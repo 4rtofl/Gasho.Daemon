@@ -6,12 +6,15 @@
 // the median, the range, the ratio to rust-s and a verdict (「差なし」 where the ranges overlap). Fewer than 3 runs or a
 // failure is said so; nothing is filled in for what was not measured.
 //
-//   node bench/report.ts [--results bench/results] [--out <file>]
+// The slopes of soak leave out its first --warmup-min minutes and come with their 95 % intervals. What was measured how
+// many times and for how long is listed as it was.
+//
+//   node bench/report.ts [--results bench/results] [--warmup-min 20] [--out <file>]
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { type Result, type Run, verdict } from "./compare.ts";
-import { median } from "./lib/stats.ts";
+import { median, slopeInterval } from "./lib/stats.ts";
 import { readJson } from "./lib/sh.ts";
 import type { BuildResult, Step } from "./build.ts";
 import type { State } from "./all.ts";
@@ -19,7 +22,8 @@ import type { State } from "./all.ts";
 const BASE = "rust-s";
 const ORDER = ["rust-s", "rust-3", "zig-safe", "zig-fast", "blood"];
 
-const { values } = parseArgs({ options: { results: { type: "string", default: path.join(import.meta.dirname, "results") }, out: { type: "string" } } });
+const { values } = parseArgs({ options: { results: { type: "string", default: path.join(import.meta.dirname, "results") }, out: { type: "string" }, "warmup-min": { type: "string", default: "20" } } });
+const warmupMin = Number(values["warmup-min"]);
 const results = path.resolve(values.results);
 
 const json = <T>(dir: string): [string, T][] => {
@@ -42,7 +46,7 @@ const build = readJson<BuildResult>(path.join(results, "build.json"));
 const conformance = json<{ passedFirst: number; passedOnRetry: string[]; failed: string[]; results: unknown[] }>("conformance");
 const faults = json<{ results: Record<string, { seen: Record<string, unknown>; matches: boolean }> }>("faults");
 const fuzz = json<{ results: Record<string, { inputs: number; seconds: number; findings: { input: number; what: string }[]; error?: string }> }>("fuzz");
-const soak = json<{ done: boolean; hours: number; samples: { hours: number }[]; slopes: Record<string, number | null>; errors: string[]; failed?: string; rounds?: number; failedRounds?: number; abnormalExits?: number }>("soak");
+const soak = json<{ done: boolean; hours: number; samples: ({ hours: number } & Record<string, number>)[]; errors: string[]; failed?: string; rounds?: number; failedRounds?: number; abnormalExits?: number }>("soak");
 const states = json<State>("state").map(([, s]) => s);
 
 const names = ORDER.filter((n) => runs.some((r) => r.impl === n) || metas.some(([m, v]) => m === n && v) || build?.runs[n] || conformance.some(([f]) => f.replace(/-\d+$/, "") === n) || [faults, fuzz, soak].some((l) => l.some(([f]) => f === n)));
@@ -200,11 +204,15 @@ function otherStability(): string[] {
         .join("、");
     }),
     ...(["daemonPssKb", "fds", "threads", "hostsPssKb"] as const).map((k) =>
-      per(`長く動かす：${k} の 1 時間あたりの傾き`, (n) => {
+      per(`長く動かす：${k} の 1 時間あたりの傾き ±95 % の幅（最初の ${warmupMin} 分を除く）`, (n) => {
         const r = get(soak, n);
         if (!r) return not("soak", n) ? "失敗" : "—";
-        const v = r.slopes[`${k}PerHour`];
-        return r.failed || v === null || v === undefined || !Number.isFinite(v) ? "測れず" : `${v.toFixed(1)}${r.samples.length < 10 ? `［${r.samples.length} 点］` : ""}`;
+        if (r.failed) return "測れず";
+        const after = r.samples.filter((s) => s.hours * 60 >= warmupMin);
+        const { slope, half } = slopeInterval(after.map((s) => s.hours), after.map((s) => s[k]!));
+        if (!Number.isFinite(slope) || !Number.isFinite(half)) return `測れず（除いた後が ${after.length} 点）`;
+        const said = slope - half > 0 ? "増え続けている" : slope + half < 0 ? "減っている" : "増え続けているとは言えない";
+        return `${slope.toFixed(1)} ± ${half.toFixed(1)}：${said}［${after.length} 点］`;
       }),
     ),
     per("長く動かす：時間・周・失敗した周・求めていない終了", (n) => {
@@ -253,12 +261,17 @@ const KINDS = [
   ["check.types", "検査だけ（型の定義を直したあと）"],
 ] as const;
 
-const same = (impl: string, kind: string) => (kind.startsWith("release") ? undefined : impl === "rust-3" ? "rust-s" : impl === "zig-fast" ? "zig-safe" : undefined);
+/** What is said in place of a value that is not measured of this implementation. */
+const unmeasured = (impl: string, kind: string) => {
+  if (impl !== "rust-3" && impl !== "zig-fast") return undefined;
+  if (!kind.startsWith("release")) return `${impl === "rust-3" ? "rust-s" : "zig-safe"} と同じ`;
+  return kind === "release.first" ? undefined : "測らない";
+};
 
 /** `withGlue`: the glue's build added to the language's (seconds and CPU added, memory the larger). */
 function buildSample(impl: string, kind: string, field: "seconds" | "cpuSeconds" | "peakMb", withGlue: boolean): Sample {
-  const s = same(impl, kind);
-  if (s) return { xs: [], failed: 0, total: 0, instead: `${s} と同じ` };
+  const instead = unmeasured(impl, kind);
+  if (instead) return { xs: [], failed: 0, total: 0, instead };
   const entry = Object.values(build?.runs[impl] ?? {});
   const [profile, what] = kind.split(".") as [string, string];
   const xs: number[] = [];
@@ -300,26 +313,61 @@ function buildTable(field: "seconds" | "cpuSeconds" | "peakMb", title: string, u
     rows.push({ label: kind.endsWith("first") ? `${label}（接着層込み）` : label, measure: "x", unit: u, of: (n) => buildSample(n, kind, field, true) });
     if (kind === "release.first" || kind === "dev.first") {
       rows.push({
-        label: `${label}（接着層なし。Rust は依存を作り済み）`,
+        label: `${label}（接着層なし${kind === "release.first" ? "。Rust は依存を作り済みで 1 回" : ""}）`,
         measure: "x",
         unit: u,
-        of: (n) => buildSample(n, n.startsWith("rust") ? kind.replace("first", "own") : kind, field, false),
+        of: (n) => {
+          if (!n.startsWith("rust")) return buildSample(n, kind, field, false);
+          const own = buildSample(n, kind.replace("first", "own"), field, false);
+          return own.total || own.instead ? own : { ...own, instead: "測らない" };
+        },
       });
     }
   }
   return table(title, unit, rows);
 }
 
-function shimTable(): string {
-  const entry = Object.values(build?.runs["wasm-shim"] ?? {});
-  if (!entry.length) return "";
-  const line = (k: string) => {
-    const xs = (f: "seconds" | "cpuSeconds" | "peakMb") => entry.flatMap((r) => (r.steps[k]?.error === undefined && r.steps[k] ? [r.steps[k]![f]!] : []));
-    const failed = entry.filter((r) => r.steps[k]?.error).length;
-    const c = (u: string, v: number[]) => cell(u, { xs: v, failed, total: entry.length });
-    return `| ${k === "release.first" ? "release" : "開発用"} | ${c("s", xs("seconds"))} | ${c("s", xs("cpuSeconds"))} | ${c("", xs("peakMb"))} |`;
-  };
-  return ["### wasm の接着層（wasm-shim）だけの初回ビルド", "", "| 種類 | 時間（秒） | CPU 時間（秒） | 最大メモリー（MB） |", "|---|---:|---:|---:|", line("release.first"), line("dev.first")].join("\n");
+/** The glues alone, as often as they were built (the copies are not counted again). */
+function glueTable(): string {
+  const rows = (["zig", "blood"] as const).flatMap((lang) =>
+    (["release", "dev"] as const).flatMap((profile) => {
+      const steps = Object.entries(build?.runs ?? {}).flatMap(([impl, byRun]) => (impl.startsWith(lang) ? Object.values(byRun).flatMap((r) => r.steps[`${profile}.glue`] ?? []) : []));
+      const built = steps.filter((s) => !s.copiedFrom);
+      if (!built.length) return [];
+      const c = (u: string, f: "seconds" | "cpuSeconds" | "peakMb") => cell(u, { xs: built.flatMap((s) => (s.error ? [] : [s[f]!])), failed: built.filter((s) => s.error).length, total: built.length });
+      return [`| ${lang} | ${profile === "release" ? "release" : "開発用"} | ${built.length} | ${c("s", "seconds")} | ${c("s", "cpuSeconds")} | ${c("", "peakMb")} |`];
+    }),
+  );
+  if (!rows.length) return "";
+  return ["### 接着層だけの初回ビルド（上の「接着層込み」に足してある。写して使った所にも、同じ値を足してある）", "", "| 言語 | 種類 | 測った回数 | 時間（秒） | CPU 時間（秒） | 最大メモリー（MB） |", "|---|---|---:|---:|---:|---:|", ...rows].join("\n");
+}
+
+// ---- how much was measured ----
+
+function amounts(): string {
+  const lines: string[] = [];
+  const count = new Map<string, number>();
+  for (const r of runRuns) count.set(r.item, runRuns.filter((x) => x.item === r.item && x.impl === r.impl).length);
+  if (count.size) {
+    const by = new Map<number, string[]>();
+    for (const [item, c] of count) by.set(c, [...(by.get(c) ?? []), item]);
+    const config = runFiles.find(([f]) => f !== "sizes")?.[1].config as Record<string, unknown> | undefined;
+    lines.push(`速さ・メモリー：${[...by].sort((a, b) => b[0] - a[0]).map(([c, items]) => `${c} 回（${items.join("、")}）`).join("、")}。負荷をかけた後の待ち ${config?.afterSecs} 秒、負荷なしの CPU を測る時間 ${config?.idleSecs} 秒。`);
+  }
+  if (build) {
+    const rounds = Math.max(0, ...Object.values(build.runs).map((r) => Object.values(r).filter((x) => x.done).length));
+    lines.push(`ビルド時間：${rounds} 回。1 行の変更は、末端・中心・型の定義の順に重ねる（それぞれ直前の状態からの 1 行）。release は中心だけ。rust-3 と zig-fast は release の初回だけ。Rust の自分の crate だけの作り直しは 1 回。開発用の接着層は 1 回。`);
+  }
+  const reps = names.map((n) => conformance.filter(([f]) => f.replace(/-\d+$/, "") === n).length);
+  if (conformance.length) lines.push(`突き合わせ：実装ごとに ${Math.min(...reps) === Math.max(...reps) ? `${reps[0]}` : `${Math.min(...reps)}–${Math.max(...reps)}`} 回。`);
+  const fuzzed = fuzz.map(([, v]) => Object.values(v.results).reduce((a, t) => a + t.seconds, 0) / 60);
+  if (fuzzed.length) lines.push(`fuzz：実装ごとに ${median(fuzzed).toFixed(1)} 分。`);
+  if (soak.length) {
+    const hours = soak.map(([, v]) => v.samples.at(-1)?.hours ?? 0);
+    const gaps = soak.flatMap(([, v]) => v.samples.slice(1).map((s, i) => (s.hours - v.samples[i]!.hours) * 3600));
+    lines.push(`長く動かす：${Math.min(...hours).toFixed(2)} 時間${gaps.length ? `、${median(gaps).toFixed(0)} 秒ごとに記録` : ""}、傾きは最初の ${warmupMin} 分を除く。`);
+  }
+  return lines.length ? ["## 測った量", "", ...lines.map((l) => `- ${l}`)].join("\n") : "";
 }
 
 const buildTables = build
@@ -327,7 +375,7 @@ const buildTables = build
       buildTable("seconds", "ビルド時間", "秒"),
       buildTable("cpuSeconds", "ビルドの CPU 時間", "秒"),
       buildTable("peakMb", "ビルドの最大メモリー", "MB。cgroup の memory.peak。ページキャッシュを含む"),
-      shimTable(),
+      glueTable(),
       `並列は ${build.jobs}（CPU ${build.cpus}）、1 コマンドのメモリーの上限は ${build.memoryMax}。元：${Object.entries(build.sources)
         .map(([k, v]) => `${k} \`${v.commit.slice(0, 8)}\``)
         .join("、")}。`,
@@ -346,6 +394,8 @@ const report = [
   "",
   `基準は ${BASE}。値は中央値（最小–最大）。「差なし」は回の幅が重なるとき。［n 回］は 3 回に満たず判定しないもの、［失敗 k/n］は失敗した回です。`,
   ...(commits.length ? ["", "| 実装 | コミット | コンパイラ | コマンド |", "|---|---|---|---|", ...commits] : []),
+  "",
+  amounts(),
   "",
   speed,
   "",

@@ -29,14 +29,6 @@
     }
   },
   "entries": {
-    "wasm-shim": {
-      "src": "zig",
-      "firstOnly": true,
-      "cwd": "wasm-shim",
-      "fetch": "\"$CARGO\" fetch --locked",
-      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS",
-      "dev": "\"$CARGO\" build --locked --offline -j$JOBS"
-    },
     "rust-s": {
       "daemon": { "release": "$CACHE/cargo/release/gasho-daemon", "dev": "$CACHE/cargo/debug/gasho-daemon" },
       "src": "rust",
@@ -50,9 +42,9 @@
       "daemon": { "release": "$CACHE/cargo/release/gasho-daemon", "dev": "$CACHE/cargo/debug/gasho-daemon" },
       "src": "rust",
       "sameDevAndCheck": "rust-s",
+      "firstOnly": true,
       "fetch": "\"$CARGO\" fetch --locked",
-      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host --config profile.release.opt-level=3",
-      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p g2rusl -p gasho-protocol -p gasho-wasm-host"
+      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host --config profile.release.opt-level=3"
     },
     "zig-safe": {
       "daemon": { "release": "$CACHE/prefix/bin/gasho-daemon", "dev": "$CACHE/prefix/bin/gasho-daemon" },
@@ -72,6 +64,7 @@
       "src": "zig",
       "cwd": "zig",
       "sameDevAndCheck": "zig-safe",
+      "firstOnly": true,
       "fetch": "\"$CARGO\" fetch --locked --manifest-path shim/Cargo.toml",
       "glueRelease": "\"$CARGO\" build --offline --locked --quiet -j$JOBS --manifest-path shim/Cargo.toml --target-dir \"$CACHE/cargo\" --release",
       "libRelease": "cargo/release/libgasho_zig_shim.a",

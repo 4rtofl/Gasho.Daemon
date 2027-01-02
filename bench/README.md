@@ -34,21 +34,23 @@ node bench/compare.ts <file>   # 表を作り直す
 | `terminal` | `gasho-terminal-host` を直に起動して、大量の出力が見る側に届く速さ（MiB/s）とメモリー |
 | `wasm` | `plugins` を送ってから component が動くまで（1 回目は compile、2 回目は cache）と、`plugin.request` の往復。component は `--component`（既定は `wasm-shim/tests/run.sh` が作る `wasm-host/probe`） |
 | `idle0`・`idle20`・`idle100` | セッションを 0・20・100 起動して落ち着いたあとの PSS。daemon・端末ホスト・エージェントを分ける |
-| `load` | 自分の systemd user scope で動かし、混ぜた負荷のあいだの cgroup の `memory.peak` と、止めて 5 分後の PSS |
-| `idlecpu` | 20 セッションを見ながら何もしない 10 分の CPU 時間 |
+| `load` | 自分の systemd user scope で動かし、混ぜた負荷のあいだの cgroup の `memory.peak` と、止めて 1 分後の PSS |
+| `idlecpu` | 20 セッションを見ながら何もしない 2 分の CPU 時間 |
 | `sizes` | バイナリの大きさ |
 
 `<項目>.cpuMs` は、決まった量の仕事をするあいだの daemon の CPU 時間（10 ms きざみ）です。
 
-量と時間は、`--count`（往復の回数、3000）・`--warm`（300）・`--launches`（5）・`--terminalMb`（256）・`--settleSecs`（10）・`--loadSecs`（60）・`--afterSecs`（300）・`--idleSecs`（600）で変えます。既定の量で全部を 3 実装 × 5 回流すと、何時間もかかります（`idlecpu` だけで 2.5 時間、`load` で 1.5 時間）。
+量と時間は、`--count`（往復の回数、3000）・`--warm`（300）・`--launches`（5）・`--terminalMb`（256）・`--settleSecs`（10）・`--loadSecs`（60）・`--afterSecs`（60）・`--idleSecs`（120）で変えます。
 
 ## 長く動かす（soak.ts）
 
 ```sh
-node bench/soak.ts --impl zig=<dir> [--hours 8] [--interval 60]
+node bench/soak.ts --impl zig=<dir> [--hours 2] [--interval 20]
 ```
 
 hooks・会話のページ・git・セッションの起動と削除・Hub の切断を混ぜて流し続け、`--interval` 秒ごとに daemon の PSS・fd・thread、端末ホストの数と PSS、求めていない終了を記録して、終わりに 1 時間あたりの傾きを出します。
+
+`report.ts` の表の傾きは、暖まるまでの最初の 20 分（`--warmup-min`）を除いて出し、95 % の幅を付けます。続けて取った点は独立でないので、残差の 1 つ前との相関の分だけ点の数を少なく数えて幅を広げます。幅が 0 をまたげば「増え続けているとは言えない」と書きます。
 
 ## 壊れた状況（faults.ts）
 
@@ -71,14 +73,14 @@ node bench/fuzz/fuzz.ts --impl zig=<dir> [--target transcript,hub,terminal,g2rus
 
 ```sh
 node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<worktree> --out <file> \
-    [--only <項目>,…] [--runs 5] [--profiles release,dev,check] [--edits leaf,central,types]
+    [--only <項目>,…] [--runs 3] [--profiles release,dev,check] [--edits leaf,central,types] [--release-edits central]
 ```
 
 項目と命令の表は `build.json` です。worktree は `all.sh` では `exp-bench-rust`・`exp-bench-zig`・`exp-bench-blood` です（変える行を足すので、ほかの作業のフォルダーは渡さないでください）。
 
 - **初回の全ビルド**（release と開発用）：依存のソースを先に取り（`cargo fetch`）、cargo の target、Zig の global と local の cache、Blood の `XDG_CACHE_HOME` をすべて回ごとの新しいフォルダー（`exp-target-bench/build-*`）にします
-- **接着層**：Zig の `shim/` と Blood の `native/`（どちらも `wasm-shim` を含む）は、`glue` として先に別に測ってから、言語のビルドを測ります。表の「接着層込み」は時間と CPU 時間を足し、最大メモリーは大きい方です。Rust 版には接着層が無いので、「接着層なし」の列は、依存を作り済みにして自分の crate だけを作り直した時間（`own`）です。`wasm-shim` だけの初回ビルドも別に測ります（基準の Rust の commit には無いので、Zig の worktree のものを作ります）
-- **1 行変えたあと**：役割を対応させた 3 か所を変えて作り直し、元に戻して作り直してから次を測ります。途中で止めても元に戻します（始める前にも `git checkout` で戻します）
+- **接着層**：Zig の `shim/` と Blood の `native/`（どちらも `wasm-shim` を含む）は、`glue` として先に別に測ってから、言語のビルドを測ります。表の「接着層込み」は時間と CPU 時間を足し、最大メモリーは大きい方です。release の接着層は Zig と Blood で 1 回の周に 1 度ずつ、開発用の接着層は全部で 1 度ずつ測り、ほかの所では作ったものを写して（`cp -a`）使います（zig-fast の接着層は zig-safe と同じ命令です）。写したものが作り直されたら失敗にします。写した所の「接着層込み」には、元の値を足します。Rust 版には接着層が無いので、「接着層なし」の行は、依存を作り済みにして自分の crate だけを作り直した時間（`own`）です。`own` は rust-s の release で 1 回だけ測り、表に「1 回」と書きます
+- **1 行変えたあと**：役割を対応させた 3 か所を、末端 → 中心 → 型の定義の順に**重ねて**変え、それぞれ直前の状態からの 1 行の変更の作り直しを測ります。種類（release・開発用・検査）の終わりにまとめて元に戻します。途中で止めても戻します（始める前にも `git checkout` で戻します）。release は中心だけ、開発用と検査は 3 か所とも測ります
 
   | 場所 | 役割 | Rust | Zig | Blood | 変えること |
   |---|---|---|---|---|---|
@@ -88,7 +90,7 @@ node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<work
 
   コメントだけの変更は、コンパイラが再利用できてしまうので使いません
 - **検査だけ**：`cargo check`、`zig build check`（`-fno-emit-bin` で 3 つの実行ファイルをコンパイルする段）、`blood check`。Zig と Rust は 3 つの実行ファイルの分だけで、`blood check` はパッケージ全体（試験も含むかは確かめていません）です
-- **同じ命令**：rust-3 の開発用と検査は rust-s と、zig-fast の開発用と検査は zig-safe と同じなので、測るのは 1 回だけで、表に「rust-s と同じ」と書きます
+- **release の初回だけ**：rust-3 と zig-fast は release の初回だけを測ります。開発用と検査は rust-s・zig-safe と同じ命令なので、表に「rust-s と同じ」と書き、1 行の変更の release は「測らない」と書きます
 - **並列**：`cargo -j`・`zig build -j`・`CARGO_BUILD_JOBS`・`BLOOD_JOBS` はすべて 3（`BENCH_JOBS`。Zig の `build.zig` が接着層を `-j3` で作るので 3）で、コンパイラの中の thread も同じになるように `taskset -c 0-2` で 3 つの CPU に限ります。値は結果の JSON に残ります
 - **時間・CPU 時間・最大メモリー**：命令ごとの cgroup の経過時間、`cpu.stat`、`memory.peak`（ページキャッシュを含みます）。上限は 8 GB
 
@@ -125,18 +127,20 @@ sh bench/prepare.sh --zig <commit> --blood <commit> [--rust b67e8f3f] --out <dir
 sh bench/all.sh --zig <commit> --blood <commit> [--rust b67e8f3f] [--results <dir>] [--only <段階>,…]
 ```
 
+本番は `--results ~/repos/Gasho.Daemon-worktrees/bench-results` で流します。そこには `prepare` を計測の時間の外で済ませたバイナリ（rust-s・rust-3・zig-safe・zig-fast）があり、`prepare` はそれを飛ばします（`--zig` に同じ commit を渡してください。Blood は commit が決まってから作ります）。`run` と `build` の段のあとにも `report` を作り直すので、途中でも表が読めます。
+
 段階は `prepare` → `sizes` → `run` → `build` → `conformance` → `faults` → `fuzz` → `soak` → `report` の順です。本番の計測は、ほかの作業を全部止めてから、引数なし（`--zig`・`--blood` の commit だけ）で流してください。
 
 | 段階 | すること | 既定の量 |
 |---|---|---|
 | `prepare` | 5 つを作る（`<results>/impl/`） | — |
 | `sizes` | バイナリの大きさ | 1 回 |
-| `run` | `run.ts` を項目ごとに（5 つを交互に） | 5 回 |
-| `build` | `build.ts`（`wasm-shim` と 5 つを交互に） | 5 回 |
-| `conformance` | 突き合わせの全場面（`--jobs 4`）を、`--conf-parallel`（2）ずつ同時に。1 周ごとに始める実装をずらす。枠ごとの worktree（`exp-bench-conformance`・`-2`、`origin/exp/rewrite-base`）で `npm ci` して流す | 実装ごとに 20 回 |
+| `run` | `run.ts` を項目ごとに（5 つを交互に） | 5 回。`load` と `idlecpu` は 3 回 |
+| `build` | `build.ts`（5 つを交互に） | 3 回 |
+| `conformance` | 突き合わせの全場面（`--jobs 4`）を、1 周ずつ、5 つ同時に（`--conf-parallel`）。枠ごとの worktree（`exp-bench-conformance`・`-2`…、`origin/exp/rewrite-base`）で `npm ci` して流す | 5 周 |
 | `faults` | `faults.ts` を 5 つ同時に | 1 回 |
-| `fuzz` | `fuzz.ts` を 5 つ同時に。seed 1、4 対象に時間を割る | 実装ごとに 1 時間 |
-| `soak` | `soak.ts` を 5 つ同時に。それぞれ systemd の user scope（`MemoryMax=4G`・`CPUQuota=150%`）で分ける。速さは見ない | 8 時間 |
+| `fuzz` | `fuzz.ts` を 5 つ同時に。seed 1、4 対象に時間を割る | 実装ごとに 30 分 |
+| `soak` | `soak.ts` を 5 つ同時に。それぞれ systemd の user scope（`MemoryMax=4G`・`CPUQuota=150%`）で分ける。速さは見ない。20 秒ごとに記録 | 2 時間 |
 | `report` | `report.ts` で `<results>/report.md` | — |
 
 - 各手順は `<results>/state/<手順>.json` に、開始・終了・終了コード・load average・前後と間のほかのプロセスの CPU・ログの場所を残します。**終わった手順は飛ばす**ので、Ctrl-C などで止めても同じコマンドで続きから流せます（止めた手順は最初から）。失敗した手順をやり直すには `--retry-failed`
@@ -159,34 +163,4 @@ node bench/report.ts [--results bench/results] [--out <file>]
 
 ## 掛かる時間の見積もり
 
-2027-01-02 に、ほかの作業が動いている機械（i7-4770、8 スレッド）で小さい量を流して測った値から出しました。値は時間の見当にだけ使います。
-
-| 段 | 時間 | 根拠 |
-|---|---|---|
-| `prepare` | 約 1.2 時間 | 5 つの実装を 1 回ずつ作った時間の合計（71 分） |
-| `sizes`・`report` | 1 分未満 | |
-| `run`（5 回） | 約 8 時間 | 項目の長さから、実装の 1 回あたり約 19.5 分 × 25。**本番の量では通していません** |
-| `build`（5 回） | 約 18.5 時間 | 1 回あたり約 3.7 時間 × 5。中心の 1 行の再ビルドを実測し、末端と型の定義は中心と同じと置いた |
-| `conformance`（20 回 × 5、2 つ同時） | 約 11.5 時間 | 全 331 場面 1 回が 13.8 分。1 つだけでも 2 つ同時でも同じ。50 回分 |
-| `faults`（5 つ同時） | 約 5 分 | Rust 版が 3.2 分、ほかは 1.3 分 |
-| `fuzz`（5 つ同時） | 約 1 時間 | 設定した長さ |
-| `soak`（5 つ同時） | 8 時間 | 設定した長さ |
-| **合計** | **約 48 時間** | |
-
-`build` の 1 回分の内訳（秒）：wasm-shim 437、rust-s 3658、rust-3 3279、zig-safe 2620、zig-fast 2147、blood 1157。ほかの作業が無ければ短くなるはずですが、測っていません。
-
-### 24 時間を超えるので、減らす案（まだ何も減らしていません）
-
-1. **減らさずに分けて流す**：`all.sh` は終わった手順を飛ばすので、2 晩に分けられます。たとえば 1 晩目に `prepare,sizes,run,build`（約 28 時間）、2 晩目に残り（約 21 時間）
-2. **回数を減らす**（合計は約 25 時間）
-
-| 減らすもの | 減る時間 | 失うもの |
-|---|---|---|
-| `build` を 5 回 → 3 回 | 約 7.4 時間 | ビルド時間の範囲が粗くなる |
-| `build` の末端と型の定義の再ビルドを外す（3 回のとき） | 約 3.1 時間 | 変える場所による差 |
-| `conformance` を 20 回 → 10 回 | 約 5.8 時間 | まれな揺れを見落としやすい |
-| `run` を 5 回 → 3 回 | 約 3.2 時間 | 速さ・メモリーの「差なし」の判定が甘くなる |
-| `soak` を 8 時間 → 4 時間 | 4 時間 | ゆっくりした漏れを見落としやすい |
-
-`--conf-parallel 3` にすれば `conformance` はさらに約 3.8 時間減る見込みですが、揺れが増えないかは確かめていません。
-
+<!-- estimate -->

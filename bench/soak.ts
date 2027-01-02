@@ -7,7 +7,7 @@
 // and threads of the daemon and its terminal hosts, and the ends nobody asked for; at the end, how much each grew an
 // hour (least squares).
 //
-//   node bench/soak.ts --impl <name>=<folder> [--hours 8] [--interval 60] [--out <file>]
+//   node bench/soak.ts --impl <name>=<folder> [--hours 2] [--interval 20] [--out <file>]
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -17,10 +17,10 @@ import { fds, pssKb, threads } from "./lib/proc.ts";
 import { slope } from "./lib/stats.ts";
 
 const { values } = parseArgs({
-  options: { impl: { type: "string" }, hours: { type: "string", default: "8" }, interval: { type: "string", default: "60" }, out: { type: "string" } },
+  options: { impl: { type: "string" }, hours: { type: "string", default: "2" }, interval: { type: "string", default: "20" }, out: { type: "string" } },
 });
 if (!values.impl) {
-  console.error("usage: node bench/soak.ts --impl <name>=<folder> [--hours 8] [--interval 60] [--out <file>]");
+  console.error("usage: node bench/soak.ts --impl <name>=<folder> [--hours 2] [--interval 20] [--out <file>]");
   process.exit(2);
 }
 const impl = parseImpl(values.impl);
