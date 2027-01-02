@@ -57,7 +57,11 @@ priv fn ac_codex(x: AcFix, servers: str, body: str) needs { std.sys.Fs, gasho.c.
 
 /// An `agy` that forks a conversation into f1 (with its brain/f1/), and does `prompted` when it is asked.
 priv fn ac_agy(x: AcFix, forking: str, prompted: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    let brain = ac_brain(x)
+    ac_agy_at(x, ac_brain(x), forking, prompted)
+}
+
+/// …with its conversations under `brain`, which the shell reads (so that it may name $$HOME).
+priv fn ac_agy_at(x: AcFix, brain: str, forking: str, prompted: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let body = "[ \"$$1\" = acp ] || exit 0\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$$line\" >> \"$$n/stdin\"\n  id=$${line#*'\"id\":'}; id=$${id%%,*}\n  case \"$$line\" in\n  *'\"method\":\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"protocolVersion\":1}}';;\n  *'\"method\":\"session/fork\"'*)\n    $forking\n    mkdir -p \"$brain/f1\"\n    echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"sessionId\":\"f1\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"gemini-a\",\"options\":[{\"value\":\"gemini-a\"},{\"value\":\"gemini-b\"}]}]}}';;\n  *'\"method\":\"session/set_config_option\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{}}';;\n  *'\"method\":\"session/prompt\"'*)\n    $prompted\n    ;;\n  esac\ndone"
     ac_agent(x, "agy", body)
 }
@@ -799,6 +803,45 @@ test "a plugin's component asks a copy, and letting go of it stops the copy" {
         assert "${args[8u64]} ${args[9u64]} ${args[10u64]} ${args[11u64]}" == "--model haiku --effort high"
         ac_agent(x, "claude", AC_HANGS)
         assert ac_component(x, mut d, mut l, 2u64, true) == "err 覗くのを止めました。"
+        ac_nothing_left(x)
+    }
+}
+
+// Rust: ask_copy::tests::a_copy_runs_with_the_account_of_its_session_and_its_conversation_is_removed_with_it
+test "a copy runs with the account of its session and its conversation is removed with it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let id = "0b8f7a2c-9d1e-4f3a-8b6c-5e4d3c2b1a09"
+        let d = ac_daemon(x)
+        let state = d.cfg.accounts_state_dir()
+        lt_mkdirs("$state/accounts/antigravity/$id")
+        lt_write("$state/accounts.json", "{\"antigravity\":{\"default\":\"home\",\"accounts\":[\"$id\"]}}")
+        d.accounts.book.o.claude_json = "${x.dir}/.claude.json"
+        let o = d.accounts.book.o.clone()
+        d.accounts.book = gasho.accounts.load(move o)
+        let info = new_session("a1", "/work/app")
+        info.agent = .Some(.Antigravity)
+        info.account = .Some(id.clone())
+        d.antigravity.agy.push(move info)
+        // The copy is forked, and its brain is under the account's own HOME.
+        ac_agy_at(x, "$$HOME/.gemini/antigravity-cli/brain", "", AC_CHUNKS)
+        assert can_ask_copy(mut d, "a1") is .None
+        match prepare_ask_copy(mut d, "a1", "いまの様子は？", AskCopyOptions {}, "/nonexistent/stop") {
+            .Ready(j) => assert ac_run(move j) == "ok いま: sleep 25 の完了待ち"
+            .No(_) => assert false
+        }
+        let env = lt_read("${ac_only(x, "agy", "acp").dir}/env")
+        let home = ""
+        for line in env.split("\n") {
+            if line.starts_with("HOME=") { home = line[5u64..line.len()].clone() }
+        }
+        assert home.ends_with(id)
+        assert lt_read("${ac_only(x, "agy", "conversations").dir}/env").contains("HOME=$home\n")
+        let brain = "$home/.gemini/antigravity-cli/brain"
+        assert (std.sys.Fs.exists(brain) ?? false) == true
+        assert ac_joined(brain) == ""
         ac_nothing_left(x)
     }
 }

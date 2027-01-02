@@ -441,3 +441,22 @@ test "a session of Antigravity is not switched to another account" {
         ag_close(move f)
     }
 }
+
+// The chat's half: sessions_launch_tests.blood "a chat is not started with the orchestration tools".
+test "a chat and a session of qwen code are not started with the orchestration tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.None)?
+        let cases: Vec<(str, str)> = [
+            (",\"profile\":\"chat\"".clone(), "チャットのセッションでは".clone()),
+            (",\"agent\":\"qwen\"".clone(), "Qwen Code のセッションでは".clone()),
+        ]
+        for c in cases {
+            let r = ag_ask(mut f, "no", "{\"type\":\"session.launch\",\"requestId\":\"no\",\"cwd\":\"${f.folder}\",\"trust\":true,\"orchestration\":true${c.0}}")
+            let line = gasho.json.write(r)
+            assert line.contains("\"ok\":false")
+            assert line.contains(c.1)
+        }
+        assert f.a.agy.sessions().is_empty() && f.a.qwen.sessions().is_empty()
+        ag_close(move f)
+    }
+}

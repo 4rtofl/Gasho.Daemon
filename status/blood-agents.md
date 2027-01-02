@@ -1,0 +1,45 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
+# blood-agents：Antigravity・Qwen Code・代役
+
+## できたこと
+
+- Antigravity と Qwen Code のセッション（ACP。hook・使用量・モデル・許可・質問・画像・再開・Plan・ゴール・引き継ぎ・オーケストレーション）。`codex-acp` の道もこの層を使う（`blood/src/antigravity/`、`daemon/antigravity.blood`）
+- `antigravity-hooks`・`antigravity-hook` のコマンド
+- `mock-agent` の代役の全部（claude・codex・agy・qwen・senju・login・limits・orchestration・reactions）。シナリオは `daemon/src/mock_agents/` のものをビルドのときに埋め込む（`blood/src/mock_agents/`、`blood/gen-mock.sh`）
+- 直したこと（土台とほかの作業の分）：
+  - Rust の `std::fs::write` と同じ権限で書く `gasho.util.write_plain`（`core/fs.blood`）。hooks の入れ方・プラグイン・導入の `.bak` が 0600 になっていた
+  - 知らない考える深さを、起動の `unapplied` に入れる
+
+## 試験
+
+- `status/tests-agents.tsv`：ported 202、skipped 1
+- `status/tests-agents-mock.tsv`：ported 108
+- ほかの作業の `tsv` に `unported` で残っていた 3 件（ピン留め、qwen のオーケストレーションの拒否、アカウントを持つ agy の覗き見の写し）を移した
+
+## 確かめたこと
+
+- release のビルド：通り
+- 全試験（`GASHO_PROBES` あり）：2318 件中 2317 件が通り、skipped 1（Rust でも `#[ignore]`）、失敗 1。失敗は時間に依る `the hooks before a write have the transcript read 200 ms after the first and after the last` で、単体では 3 回とも通った
+- そのあと、上の 3 件の試験を足して単体で通した
+- ASan の全試験（上より前の状態）：2248 件中 2247 件が通り、漏れ・不正なメモリの報告は無し。失敗 1 は ASan で遅くなったときだけの時間の失敗（単体で 2 回通り）
+- 突き合わせ（全 331 場面）：328 が一致（そのまま 318、流し直しで 10）
+
+## 突き合わせで違う 3 場面
+
+`agents/antigravity-interrupt`・`agents/codex-interrupt`・`agents/qwen-interrupt`。中断が代役の最初の出力（150 ms）より前に届く、時間の違い。代役に 1 秒の遅れを入れた写しを Rust 版で録り直すと一致した。場面と記録は変えていない。
+
+## 弱いところ
+
+- 代役の試験は、待ちを 150 ms から 5 ms に縮めた
+- 引き継ぎの試験は `resetsAt` が null でないことだけを見る。既定のアカウントの試験は capabilities を見ない。代役の許可の試験は、部分一致で見る
+- `codex-acp` を通す、任せる・引き継ぐ試験は無い
+- 本物の agy・Qwen Code・codex-acp では動かしていない
+
+## unported
+
+`grep -rn "unported:" blood/src` は 0 件。`status/tests-*.tsv` の `unported` の行も無い。

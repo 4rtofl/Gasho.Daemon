@@ -383,3 +383,36 @@ test "Qwen Code says when it is missing" {
         ag_close(move f)
     }
 }
+
+// 4rtofl/Gasho.Daemon#417
+test "a session of qwen code or of codex over codex acp is pinned and unpinned" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.None)?
+        // Listed from what was kept of them, as when gasho-daemon starts again: no agent runs.
+        let kept: Vec<(str, str)> = [("q1".clone(), "qwen-sessions.json".clone()), ("c1".clone(), "codex-acp-sessions.json".clone())]
+        for k in kept {
+            gasho.daemon.sessions.lt_write("${f.d.cfg.state_dir}/${k.1}", "[{\"sessionId\":\"${k.0}\",\"cwd\":\"/x\",\"launchedAt\":1}]")
+        }
+        ag_load(mut f)
+        let cases: Vec<(str, str)> = [("q1".clone(), "qwen".clone()), ("c1".clone(), "codex".clone())]
+        for c in cases {
+            for pinned in [true, false] {
+                let r = gasho.daemon.sessions.pin(mut f.d, c.0, pinned)
+                assert r.ok
+                // The list as the screens are told it.
+                let found: Option<gasho.proto.SessionInfo> = .None
+                for x in gasho.daemon.sessions.sessions_view(mut f.d, Vec.new()) {
+                    if x.session_id == c.0 { found = .Some(x.clone()) }
+                }
+                match move found {
+                    .Some(x) => {
+                        assert x.agent == .Some(if c.1 == "qwen" { gasho.proto.AgentKind.Qwen } else { gasho.proto.AgentKind.Codex })
+                        assert x.pinned == if pinned { Option<bool>.Some(true) } else { .None }
+                    }
+                    .None => assert false
+                }
+            }
+        }
+        ag_close(move f)
+    }
+}
