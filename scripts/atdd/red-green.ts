@@ -133,9 +133,10 @@ async function at(commit: string, when: string, list: Target[], end: (t: Target,
 /** What is the same for both commits: a test that neither passed nor failed. */
 function notRun(t: Target, state: string | undefined, when: string): boolean {
   if (state === "ok" || state === "FAILED") return false;
-  if (state === undefined) Object.assign(t, { verdict: "流れなかった", why: `${when}の試験の一覧に無い（0 件）` });
+  // Without time, the list of the tests is empty too.
+  if (state === "timeout" || (state === undefined && left() <= 0)) Object.assign(t, { verdict: "時間切れ", why: `${when}の試験が、時間の上限までに終わらない` });
+  else if (state === undefined) Object.assign(t, { verdict: "流れなかった", why: `${when}の試験の一覧に無い（0 件）` });
   else if (state === "ignored") Object.assign(t, { verdict: "流れなかった", why: "ignore が付いている" });
-  else if (state === "timeout") Object.assign(t, { verdict: "時間切れ", why: `${when}の試験が、時間の上限までに終わらない` });
   else Object.assign(t, { verdict: "途中で終了", why: `${when}の試験のプロセスが、この試験の結果を言わずに終わった` });
   return true;
 }
