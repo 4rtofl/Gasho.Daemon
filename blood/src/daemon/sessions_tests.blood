@@ -365,6 +365,8 @@ test "the hooks before a write have the transcript read 200 ms after the first a
     }
 }
 
+// Rust's runs on paused time. On the real clock here, the answer is written only once the read for the PostToolUse was
+// made, and the time from the Stop is measured, so that a stalled machine moves neither.
 test "the answer written after the read for an earlier hook is sent 200 ms after its stop" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
@@ -375,16 +377,24 @@ test "the answer written after the read for an earlier hook is sent 200 ms after
         let from = mark(d)
         event(mut d, mut l, "PostToolUse")
         pump(mut d, mut l, 150u64)
+        let stopped = std.sys.Clock.now()
         event(mut d, mut l, "Stop")
-        // The read for the PostToolUse, at 200 ms, finds nothing.
-        pump(mut d, mut l, 80u64)
+        // The read for the PostToolUse finds nothing, and asks for the one for the Stop.
+        let tries = 0u64
+        while d.sessions.read_for.lookup("s1") != d.sessions.read_due.lookup("s1") && tries < 1000u64 {
+            pump(mut d, mut l, 5u64)
+            tries += 1
+        }
         assert appended(d, from) == ""
         // The answer is written after it.
         append_line(file, user_line("answer"))?
-        pump(mut d, mut l, 60u64)
-        assert appended(d, from) == ""
-        pump(mut d, mut l, 120u64)
+        tries = 0
+        while appended(d, from) == "" && tries < 1000u64 {
+            pump(mut d, mut l, 5u64)
+            tries += 1
+        }
         assert appended(d, from) == "answer"
+        assert std.sys.Clock.now() - stopped >= 200000000u64
     }
 }
 
