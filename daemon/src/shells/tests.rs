@@ -829,3 +829,85 @@ fn the_end_tells_the_code_or_the_signal_as_a_shell_does_and_none_when_it_was_end
     assert_eq!(clamp_size(1, 0), (2, 1));
     assert_eq!(clamp_size(900, 900), (500, 200));
 }
+
+/// A host that answers `attach`, sends a screen too large for one line, then output; and the same again when asked to
+/// redraw.
+fn host_of_a_huge_screen(listener: std::os::unix::net::UnixListener) {
+    use std::io::{BufRead, Write};
+    std::thread::spawn(move || {
+        let Ok((mut c, _)) = listener.accept() else { return };
+        let mut asked = std::io::BufReader::new(c.try_clone().unwrap()).lines();
+        if asked.next().is_none() {
+            return;
+        }
+        let huge = format!("{{\"out\":\"{}\"}}\n", "x".repeat(65 * 1024 * 1024));
+        _ = c.write_all(b"{\"ok\":true}\n");
+        _ = c.write_all(huge.as_bytes());
+        _ = c.write_all(b"{\"out\":\"after\"}\n");
+        for line in asked.map_while(Result::ok) {
+            if line.contains("redraw") {
+                _ = c.write_all(huge.as_bytes());
+                _ = c.write_all(b"{\"out\":\"again\"}\n");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_screen_too_large_for_one_line_is_told_and_what_follows_is_shown() {
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(PathBuf::from("/nonexistent"), state.path().join("shells"), work.path());
+        std::fs::create_dir_all(&f.dir).unwrap();
+        let name = "gasho-shell-huge";
+        let socket = f.shells.terminals.socket_of(name);
+        host_of_a_huge_screen(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let o = f.shells.begin("t".into());
+        assert_eq!(f.shells.attach(&o, name, 80, 24).await, Ok(true));
+
+        f.until("what follows", |f| f.screen_of("t").ends_with("after")).await;
+        let screen = f.screen_of("t");
+        assert!(screen.len() < 1000, "{} bytes", screen.len());
+        assert!(screen.contains("画面が大きすぎて描けません"), "{screen}");
+        assert_eq!(f.resets_of("t"), 1);
+
+        // The screen asked for again is too large as well: the output is not held back for it.
+        f.shells.redraw("t");
+        f.until("what follows the redraw", |f| f.screen_of("t").ends_with("again"))
+            .await;
+        assert!(f.screen_of("t").contains("画面が大きすぎて描けません"));
+        assert_eq!(f.resets_of("t"), 2);
+        assert_eq!(f.exit_of("t"), None);
+        f.shells.close("t");
+        std::fs::remove_file(socket).unwrap();
+    });
+}
+
+#[test]
+fn much_output_is_cut_into_chunks_without_copying_what_is_left() {
+    // Each chunk: its text, the memory it holds, and its `reset`.
+    let sent: Arc<Mutex<Vec<(String, usize, Option<bool>)>>> = Arc::default();
+    let to = sent.clone();
+    let text = "a漢🙂\x1b[31m".repeat(3 * 1024 * 1024);
+    let mut out = Output {
+        terminal: "t".into(),
+        buf: text.clone(),
+        reset: true,
+        send: Arc::new(move |m| {
+            if let DaemonToHub::TerminalOutput { data, reset, .. } = m {
+                to.lock().unwrap().push((data.clone(), data.capacity(), reset));
+            }
+        }),
+    };
+    out.flush();
+    let sent = sent.lock().unwrap();
+    let mut joined = String::new();
+    for (i, (data, held, reset)) in sent.iter().enumerate() {
+        assert!(data.len() <= OUTPUT_CHUNK);
+        assert!(*held <= OUTPUT_CHUNK, "chunk {i} holds {held} bytes");
+        assert_eq!(*reset, (i == 0).then_some(true));
+        joined.push_str(data);
+    }
+    assert!(joined == text);
+}

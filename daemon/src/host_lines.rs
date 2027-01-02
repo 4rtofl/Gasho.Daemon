@@ -42,3 +42,6 @@ impl<R: AsyncRead + Unpin> HostLines<R> {
         self.buf.capacity()
     }
 }
+
+#[cfg(test)]
+mod tests;

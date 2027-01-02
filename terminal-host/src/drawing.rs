@@ -34,3 +34,6 @@ impl Drawing {
         self.parser.advance(term, bytes);
     }
 }
+
+#[cfg(test)]
+mod tests;
