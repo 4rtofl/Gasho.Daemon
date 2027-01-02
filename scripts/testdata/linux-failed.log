@@ -1,0 +1,59 @@
+﻿2027-01-02T15:38:08.2061822Z Current runner version: '2.338.2'
+2027-01-02T15:38:08.2082574Z ##[group]Runner Image Provisioner
+2027-01-02T15:41:46.5257350Z    |
+2027-01-02T15:41:46.5257521Z 13 | regress = "0.10"
+2027-01-02T15:41:46.5257758Z    | ^^^^^^^^^^^^^^^^
+2027-01-02T15:41:46.5257935Z    |
+2027-01-02T15:41:46.5441205Z    = note: `cargo::unused_dependencies` is set to `warn` by default
+2027-01-02T15:41:46.5441831Z help: consider removing the dependency on `regress`
+2027-01-02T15:41:46.5442193Z warning: `gasho-protocol` (manifest) generated 1 warning
+2027-01-02T15:41:46.5442578Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 48s
+2027-01-02T15:41:46.5516545Z      Running unittests src/lib.rs (target/debug/build/g2rusl/4f39d4fc0a12cb2c/out/g2rusl-4f39d4fc0a12cb2c)
+2027-01-02T15:41:46.5530492Z 
+2027-01-02T15:41:46.5530965Z running 11 tests
+2027-01-02T15:41:46.5537296Z test format::tests::a_half_is_rounded_away_from_zero_by_the_digits_written ... ok
+2027-01-02T15:41:46.5537916Z test format::tests::numbers_are_grouped_and_rounded_as_they_are_written ... ok
+2027-01-02T15:41:46.5538384Z test format::tests::styles ... ok
+2027-01-02T15:41:46.5538699Z test look::tests::contrasts ... ok
+2027-01-02T15:41:46.5539504Z test tree::tests::colors_are_read_and_written ... ok
+2027-01-02T15:41:46.5539910Z test tree::tests::pitches ... ok
+2027-01-02T15:41:46.5540245Z test types::rules::tests::paths ... ok
+2027-01-02T15:41:46.5540631Z test types::tests::every_group_has_parts ... ok
+2027-01-02T15:41:46.5541409Z test types::rules::tests::what_asks_for_work ... ok
+2027-01-02T15:41:46.5543733Z test types::tests::pull_requests ... ok
+2027-01-02T15:41:47.0702116Z test types::tests::names_are_compared_within_the_steps ... ok
+2027-01-02T15:41:47.0702477Z 
+2027-01-02T15:41:47.0703075Z test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+2027-01-02T15:41:47.0703360Z 
+2027-01-02T15:41:50.7423862Z      Running unittests src/main.rs (target/debug/build/gasho-daemon/ab150b9eb2d33ac1/out/gasho_daemon-ab150b9eb2d33ac1)
+2027-01-02T15:41:50.7474383Z 
+2027-01-02T15:41:50.7474547Z running 2336 tests
+2027-01-02T15:41:50.7534356Z test account_cli::tests::list_prints_the_accounts ... ok
+2027-01-02T15:41:50.7547655Z test account_cli::tests::add_api_sends_the_key_read_from_a_file_or_standard_input_and_prints_the_account_without_it ... ok
+2027-01-02T15:41:50.7548763Z test accounts::guard::tests::a_logged_line_keeps_a_urls_host_and_path_and_hides_its_query_and_codes ... ok
+2027-01-02T15:41:50.7549749Z test account_cli::tests::remove_names_the_api_connection_and_passes_on_why_the_daemon_refused ... ok
+2027-01-02T15:44:36.8036428Z test wasm_plugins::tests::what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log ... FAILED
+2027-01-02T15:44:36.8616642Z test worktrees::tests::a_branch_that_cannot_be_deleted_leaves_a_warning_with_the_worktree_gone ... ok
+2027-01-02T15:44:36.8979336Z test wasm_plugins::tests::the_views_of_a_part_replaced_by_the_same_component_are_asked_to_be_drawn_again ... ok
+2027-01-02T15:44:42.2202015Z 
+2027-01-02T15:44:42.2202135Z failures:
+2027-01-02T15:44:42.2202315Z 
+2027-01-02T15:44:42.2202645Z ---- wasm_plugins::tests::what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log stdout ----
+2027-01-02T15:44:42.2203314Z 2027-01-02T15:44:36.741Z [gasho-daemon] plugin says: compiled its component
+2027-01-02T15:44:42.2203833Z 2027-01-02T15:44:36.768Z [gasho-daemon] plugin says (info): probe: init
+2027-01-02T15:44:42.2204187Z 
+2027-01-02T15:44:42.2204695Z thread 'wasm_plugins::tests::what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log' (37247) panicked at daemon/src/wasm_plugins/tests.rs:1198:5:
+2027-01-02T15:44:42.2205632Z assertion failed: kept.iter().any(|(_, _, l)| l.starts_with("plugin says: its component "))
+2027-01-02T15:44:42.2206271Z 2027-01-02T15:44:36.783Z [gasho-daemon] plugin says: its component 6e4fee653ea7 runs
+2027-01-02T15:44:42.2206644Z 
+2027-01-02T15:44:42.2206648Z 
+2027-01-02T15:44:42.2206751Z failures:
+2027-01-02T15:44:42.2207157Z     wasm_plugins::tests::what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log
+2027-01-02T15:44:42.2207541Z 
+2027-01-02T15:44:42.2207801Z test result: FAILED. 2334 passed; 1 failed; 1 ignored; 0 measured; 53 filtered out; finished in 171.47s
+2027-01-02T15:44:42.2208101Z 
+2027-01-02T15:44:42.3459148Z error: test failed, to rerun pass `-p gasho-daemon --bin gasho-daemon`
+2027-01-02T15:44:42.3542976Z ##[error]Process completed with exit code 101.
+2027-01-02T15:44:42.3675590Z Post job cleanup.
+2027-01-02T15:44:43.3318584Z [command]/usr/bin/git version
+2027-01-02T15:44:43.3362961Z git version 2.56.1

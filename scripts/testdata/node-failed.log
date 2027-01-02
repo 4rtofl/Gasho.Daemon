@@ -1,0 +1,63 @@
+2027-01-01T16:49:23.4378038Z ✔ notarytool submits with the App Store Connect API key and waits; its log is asked for with the same key (0.241002ms)
+2027-01-01T16:49:23.4379243Z ✔ the notarization's answer: Accepted, another status, or none (0.31471ms)
+2027-01-01T16:49:23.4380494Z ✔ Developer ID's designated requirement names the identifier and the team, quoted or not (0.492823ms)
+2027-01-01T16:49:23.4381433Z ✔ a trial's designated requirement names the identifier and a certificate (0.261691ms)
+2027-01-01T16:49:23.4382244Z ✔ the signature has the hardened runtime, and for Developer ID its authority and a timestamp (0.569497ms)
+2027-01-01T16:49:23.4382738Z ℹ tests 77
+2027-01-01T16:49:23.4383003Z ℹ suites 0
+2027-01-01T16:49:23.4383390Z ℹ pass 74
+2027-01-01T16:49:23.4383783Z ℹ fail 3
+2027-01-01T16:49:23.4384190Z ℹ cancelled 0
+2027-01-01T16:49:23.4384639Z ℹ skipped 0
+2027-01-01T16:49:23.4384939Z ℹ todo 0
+2027-01-01T16:49:23.4385182Z ℹ duration_ms 4785.356949
+2027-01-01T16:49:23.4395261Z 
+2027-01-01T16:49:23.4395558Z ✖ failing tests:
+2027-01-01T16:49:23.4395792Z 
+2027-01-01T16:49:23.4396079Z test at scripts/release.test.ts:284:1
+2027-01-01T16:49:23.4397026Z ✖ every crate the programs are built with is in both SOURCES: that of the hash, and that of the release (2.675723ms)
+2027-01-01T16:49:23.4397748Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+2027-01-01T16:49:23.4398162Z   + actual - expected
+2027-01-01T16:49:23.4398390Z   
+2027-01-01T16:49:23.4398871Z   + [
+2027-01-01T16:49:23.4399139Z   +   'machine/Cargo.toml',
+2027-01-01T16:49:23.4406439Z 
+2027-01-01T16:49:23.4406604Z test at scripts/release.test.ts:291:1
+2027-01-01T16:49:23.4407266Z ✖ a crate of a path dependency that SOURCES lacks is found, however Cargo.toml says it (0.789138ms)
+2027-01-01T16:49:23.4407898Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+2027-01-01T16:49:23.4409290Z   + actual - expected
+2027-01-01T16:49:23.4420181Z 
+2027-01-01T16:49:23.4420397Z test at scripts/serve-releases.test.ts:60:1
+2027-01-01T16:49:23.4421072Z ✖ next-release.ts copies every crate of the workspace (2.003934ms)
+2027-01-01T16:49:23.4421655Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+2027-01-01T16:49:23.4422096Z   + actual - expected
+2027-01-01T16:49:23.4422334Z   
+2027-01-01T16:49:23.4422534Z   + [
+2027-01-01T16:49:23.4422721Z   +   'machine'
+2027-01-01T16:49:23.4422941Z   + ]
+2027-01-01T16:49:23.4423143Z   - []
+2027-01-01T16:49:23.4423322Z   
+2027-01-01T16:49:23.4423912Z       at TestContext.<anonymous> (file:///home/runner/work/Gasho.Daemon/Gasho.Daemon/scripts/serve-releases.test.ts:65:10)
+2027-01-01T16:49:23.4424637Z       at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+2027-01-01T16:49:23.4425138Z       at Test.run (node:internal/test_runner/test:1432:25)
+2027-01-01T16:49:23.4425664Z       at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+2027-01-01T16:49:23.4426212Z       at Test.postRun (node:internal/test_runner/test:1572:19)
+2027-01-01T16:49:23.4426654Z       at Test.run (node:internal/test_runner/test:1497:12)
+2027-01-01T16:49:23.4427206Z       at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2027-01-01T16:49:23.4427882Z       at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+2027-01-01T16:49:23.4428358Z     generatedMessage: true,
+2027-01-01T16:49:23.4428902Z     code: 'ERR_ASSERTION',
+2027-01-01T16:49:23.4429148Z     actual: [ 'machine' ],
+2027-01-01T16:49:23.4429410Z     expected: [],
+2027-01-01T16:49:23.4429658Z     operator: 'deepStrictEqual',
+2027-01-01T16:49:23.4429914Z     diff: 'simple'
+2027-01-01T16:49:23.4430118Z   }
+2027-01-01T16:49:23.4481252Z ##[error]Process completed with exit code 1.
+2027-01-01T16:49:23.4643045Z Post job cleanup.
+2027-01-01T16:49:23.5543933Z [command]/usr/bin/git version
+2027-01-01T16:49:23.5595286Z git version 2.56.1
+2027-01-01T16:49:23.5642645Z Temporarily overriding HOME='/home/runner/work/_temp/775edc20-4973-4869-b7a0-abc648006bb5' before making global git config changes
+2027-01-01T16:49:23.5644178Z Adding repository directory to the temporary git global config as a safe directory
+2027-01-01T16:49:23.5649028Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Gasho.Daemon/Gasho.Daemon
+2027-01-01T16:49:23.5697535Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2027-01-01T16:49:23.5741949Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"

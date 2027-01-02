@@ -1,0 +1,38 @@
+2027-01-02T04:23:18.7667306Z     |
+2027-01-02T04:23:18.7718060Z 395 |     SenjuToHub::Status {
+2027-01-02T04:23:18.7747131Z     |     ^^^^^^^^^^^^^^^^^^ missing `can_read_logs`
+2027-01-02T04:23:18.7747606Z 
+2027-01-02T04:23:24.5955544Z    Compiling gasho-daemon-service v0.1.0 (/home/runner/work/Gasho.Daemon/Gasho.Daemon/service)
+2027-01-02T04:23:25.7757465Z error[E0004]: non-exhaustive patterns: `HubToDaemon::LogGet { .. }` not covered
+2027-01-02T04:23:25.7777108Z      --> daemon/src/daemon.rs:1997:27
+2027-01-02T04:23:25.7806883Z       |
+2027-01-02T04:23:25.7807688Z  1997 |         let reply = match m {
+2027-01-02T04:23:25.7808273Z       |                           ^ pattern `HubToDaemon::LogGet { .. }` not covered
+2027-01-02T04:23:25.7808807Z       |
+2027-01-02T04:23:25.7809118Z note: `HubToDaemon` defined here
+2027-01-02T04:23:25.7809534Z      --> protocol/src/generated.rs:13266:1
+2027-01-02T04:23:25.7809933Z       |
+2027-01-02T04:23:30.5041114Z Some errors have detailed explanations: E0004, E0063.
+2027-01-02T04:23:30.5042324Z For more information about an error, try `rustc --explain E0004`.
+2027-01-02T04:23:30.6146530Z error: could not compile `gasho-daemon` (bin "gasho-daemon") due to 2 previous errors
+2027-01-02T04:23:30.6147304Z warning: build failed, waiting for other jobs to finish...
+2027-01-02T04:23:34.3047735Z error[E0004]: non-exhaustive patterns: `gasho_protocol::HubToDaemon::LogGet { .. }` not covered
+2027-01-02T04:23:34.3048886Z      --> daemon/src/daemon.rs:1997:27
+2027-01-02T04:23:34.3049454Z       |
+2027-01-02T04:23:34.3049891Z  1997 |         let reply = match m {
+2027-01-02T04:23:34.3051169Z       |                           ^ pattern `gasho_protocol::HubToDaemon::LogGet { .. }` not covered
+2027-01-02T04:23:34.3080264Z  2192 ~             gasho_protocol::HubToDaemon::LogGet { .. } => todo!(),
+2027-01-02T04:23:34.3080816Z       |
+2027-01-02T04:23:34.3080998Z 
+2027-01-02T04:23:43.4633666Z error: could not compile `gasho-daemon` (bin "gasho-daemon" test) due to 4 previous errors
+2027-01-02T04:23:43.4634899Z warning: unused dependency `regress`
+2027-01-02T04:23:43.4635374Z   --> protocol/Cargo.toml:13:1
+2027-01-02T04:23:43.4635752Z    |
+2027-01-02T04:23:43.4636031Z 13 | regress = "0.10"
+2027-01-02T04:23:43.4636566Z    | ^^^^^^^^^^^^^^^^
+2027-01-02T04:23:43.4636890Z    |
+2027-01-02T04:23:43.4637334Z    = note: `cargo::unused_dependencies` is set to `warn` by default
+2027-01-02T04:23:43.4637960Z help: consider removing the dependency on `regress`
+2027-01-02T04:23:43.4638978Z warning: `gasho-protocol` (manifest) generated 1 warning
+2027-01-02T04:23:43.4915321Z ##[error]Process completed with exit code 101.
+2027-01-02T04:23:43.5097114Z Post job cleanup.

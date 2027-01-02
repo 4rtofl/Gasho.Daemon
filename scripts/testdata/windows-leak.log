@@ -1,0 +1,33 @@
+2027-01-01T19:14:43.3346697Z     Starting 988 tests across 33 binaries (1 test skipped)
+2027-01-01T19:15:09.3859609Z  FAIL + LEAK [  21.325s] (110/988) gasho-daemon::windows the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown
+2027-01-01T19:15:09.6321713Z     test the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown ... FAILED
+2027-01-01T19:15:09.6324006Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 21.11s
+2027-01-01T19:15:10.1962226Z         LEAK [  24.908s] (117/988) gasho-daemon::windows a_session_of_claude_code_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-01T19:15:13.1561813Z         LEAK [  26.918s] (159/988) gasho-daemon::windows the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server
+2027-01-01T19:15:13.6386148Z         FAIL [   0.033s] (175/988) gasho-daemon::bin/gasho-daemon antigravity::tests::files_go_as_images_and_links_and_the_conversation_shows_them_as_paths
+2027-01-01T19:15:13.6463929Z     test antigravity::tests::files_go_as_images_and_links_and_the_conversation_shows_them_as_paths ... FAILED
+2027-01-01T19:15:13.6466460Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 784 filtered out; finished in 0.02s
+2027-01-01T19:15:15.7898806Z  FAIL + LEAK [  30.455s] (274/988) gasho-daemon::windows a_session_that_is_ended_leaves_no_process
+2027-01-01T19:15:15.8366194Z     test a_session_that_is_ended_leaves_no_process ... FAILED
+2027-01-01T19:15:15.8369109Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 30.23s
+2027-01-01T19:15:15.9049470Z         LEAK [  30.544s] (281/988) gasho-daemon::windows a_terminal_takes_what_is_typed_follows_its_size_and_ends_with_all_it_started
+2027-01-01T19:15:27.7143736Z         FAIL [   0.095s] (701/988) gasho-daemon::bin/gasho-daemon release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256
+2027-01-01T19:15:27.7307063Z     test release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256 ... FAILED
+2027-01-01T19:15:27.7694319Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 784 filtered out; finished in 0.07s
+2027-01-01T19:15:27.8081634Z     test release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256 ... FAILED
+2027-01-01T19:15:27.8818012Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 784 filtered out; finished in 0.05s
+2027-01-01T19:16:07.9763557Z  FAIL + LEAK [  82.660s] (987/988) gasho-daemon::windows a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-01T19:16:07.9775898Z     test a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese ... FAILED
+2027-01-01T19:16:07.9777052Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 82.44s
+2027-01-01T19:16:08.6411407Z  FAIL + LEAK [  82.403s] (988/988) gasho-daemon::windows sessions_go_on_while_gasho_daemon_is_started_again
+2027-01-01T19:16:08.6433770Z     test sessions_go_on_while_gasho_daemon_is_started_again ... FAILED
+2027-01-01T19:16:08.6434877Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 82.11s
+2027-01-01T19:16:08.6442297Z      Summary [  85.340s] 988 tests run: 982 passed (3 leaky), 6 failed, 1 skipped
+2027-01-01T19:16:08.6443055Z  FAIL + LEAK [  21.325s] (110/988) gasho-daemon::windows the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown
+2027-01-01T19:16:08.6443732Z         FAIL [   0.033s] (175/988) gasho-daemon::bin/gasho-daemon antigravity::tests::files_go_as_images_and_links_and_the_conversation_shows_them_as_paths
+2027-01-01T19:16:08.6444355Z  FAIL + LEAK [  30.455s] (274/988) gasho-daemon::windows a_session_that_is_ended_leaves_no_process
+2027-01-01T19:16:08.6445191Z         FAIL [   0.095s] (701/988) gasho-daemon::bin/gasho-daemon release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256
+2027-01-01T19:16:08.6445880Z  FAIL + LEAK [  82.660s] (987/988) gasho-daemon::windows a_session_of_codex_answers_and_asks_in_a_folder_with_spaces_and_japanese
+2027-01-01T19:16:08.6446420Z  FAIL + LEAK [  82.403s] (988/988) gasho-daemon::windows sessions_go_on_while_gasho_daemon_is_started_again
+2027-01-01T19:16:08.6574107Z error: test run failed
+2027-01-01T19:16:13.9180004Z ##[error]Process completed with exit code 100.
