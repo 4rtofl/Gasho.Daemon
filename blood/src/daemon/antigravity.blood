@@ -1487,7 +1487,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 reply_to(mut d, mut l, move to, failure("Codex のセッションを起動できませんでした。"))
             }
         }
-        .NeedServerModels => d.codex.due.push("codex.models".clone())
+        .NeedServerModels => d.codex.due.push("codex.server-models".clone())
         .CodexLoggedOut => d.codex.due.push("codex.detect".clone())
         .Reply { to, result } => reply_to(mut d, mut l, move to, move result)
         .Page { id, p } => {

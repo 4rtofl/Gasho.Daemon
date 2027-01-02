@@ -478,7 +478,9 @@ pub fn serve_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
             }
         }
         .HistoryMore { request_id, conversations, folder, subfolders } => {
-            if gasho.daemon.antigravity.available(d.antigravity) {
+            // Also Codex's while its sessions start over codex-acp: codex-acp lists them.
+            let codex = match d.codex.info { .Some(i) => i.status == .Available, .None => false }
+            if gasho.daemon.antigravity.available(d.antigravity) || (codex && gasho.settings.read(d.cfg.state_dir).codex_acp) {
                 d.antigravity.requests.push(.History { request_id: request_id.clone(), conversations: move conversations, folder: folder.clone(), subfolders: subfolders })
             } else {
                 let none: Vec<gasho.proto.PastConversation> = []

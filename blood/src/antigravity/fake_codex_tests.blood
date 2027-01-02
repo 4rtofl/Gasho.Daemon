@@ -36,6 +36,8 @@ pub struct FkCx {
     pub answers: Vec<str>
     /// The process each message received came over, in `received`'s order.
     pub by: Vec<u64>
+    /// The program standing for codex-acp (Fk.serve) is given up.
+    unserved: bool = false
 }
 
 pub fn fk_cx_new() -> FkCx {
@@ -799,4 +801,142 @@ fn fk_cx_message(mut w: FkWorld, p: u64, m: gasho.json.Value) needs { gasho.c.C 
     } else {
         fk_error(mut w, p, id, -32601, "Method not found: $method")
     }
+}
+
+// ---- as a program ---------------------------------------------------------------------------------------------------
+
+// For what runs codex_acp_bin itself (gasho-daemon): a script in its place, which passes its input and output over
+// two connections of a socket to the stand-in here, and answers --version itself.
+
+pub const FK_ACP_VERSION: str = "@agentclientprotocol/codex-acp 2.16.1"
+
+const FK_BRIDGE: str = "import json, os, socket, sys, threading\ndef connect(side):\n    s = socket.socket(socket.AF_UNIX)\n    s.connect(sys.argv[1])\n    head = {'key': str(os.getpid()), 'side': side}\n    if side == 'in':\n        head['cwd'] = os.getcwd()\n        head['env'] = [k + '=' + v for k, v in os.environ.items()]\n    s.sendall((json.dumps(head) + '\\n').encode())\n    return s\na = connect('in')\nb = connect('out')\ndef out():\n    while True:\n        d = b.recv(65536)\n        if not d:\n            os._exit(0)\n        while d:\n            d = d[os.write(1, d):]\nt = threading.Thread(target=out)\nt.start()\nwhile True:\n    d = os.read(0, 65536)\n    if not d:\n        break\n    a.sendall(d)\na.shutdown(socket.SHUT_WR)\nt.join()\n"
+
+priv linear struct FkListen {
+    world: std.sync.Shared<std.sync.Mutex<FkWorld>>
+    wake: i32
+    listener: i32
+}
+
+/// A process started as the script, of whose two connections the first has come.
+priv struct FkHalf {
+    key: str
+    fd: i32
+    cwd: str
+    env: Vec<str>
+}
+
+/// The first line of a connection, read byte by byte: what follows it is the agent's.
+priv fn fk_head(fd: i32) -> str needs { gasho.c.C } {
+    let line = std.bytes.Bytes.new()
+    let one = Vec.filled<u8>(1, 0)
+    for _ in 0..2000000u64 {
+        let fds: Vec<i32> = [fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        if gasho.c.C.poll(fds, mut events, 5000i64) <= 0 { break }
+        if gasho.c.C.fd_read(fd, mut one) != 1 { break }
+        if one[0] == '\n' { break }
+        line.push_bytes(one)
+    }
+    std.text.from_utf8_lossy(line.view_of())
+}
+
+priv fn fk_listen(move l: FkListen) needs { gasho.c.C } {
+    let FkListen { world, wake, listener } = move l
+    let halves: Vec<FkHalf> = Vec.new()
+    let done = false
+    while !done {
+        let fds: Vec<i32> = [listener]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 20i64)
+        world.with_mutex { mut w =>
+            done = w.stop
+            if w.cx is .Some(x) { if x.unserved { done = true } }
+        }
+        if done || events[0] == 0 { continue }
+        let fd = gasho.c.C.unix_accept(listener).to_i32()
+        if fd < 0 { continue }
+        gasho.c.C.fd_nonblock(fd, 0)
+        let head: gasho.json.Value = match try gasho.json.parse(fk_head(fd)) {
+            .Ok(v) => v
+            .Err(_) => gasho.json.Value.Null
+        }
+        let key = head.str_at("key") ?? "".clone()
+        if head.str_at("side") == .Some("in".clone()) {
+            let env: Vec<str> = Vec.new()
+            if head.get("env") is .Some(.Arr(all)) {
+                for e in all { env.push(e.as_str() ?? "".clone()) }
+            }
+            halves.push(FkHalf { key: key, fd: fd, cwd: head.str_at("cwd") ?? "".clone(), env: move env })
+            continue
+        }
+        let at: Option<u64> = .None
+        for i in 0..halves.len() { if halves[i].key == key { at = .Some(i) } }
+        match at {
+            .Some(i) => {
+                let half = halves[i].clone()
+                let _ = try halves.remove(i)
+                world.with_mutex { mut w =>
+                    w.starts.push(FkStart { cwd: half.cwd.clone(), chat: false, account: .None, instructions: "".clone(), args: Vec.new(), env: half.env.clone() })
+                    w.started += 1
+                    w.running += 1
+                    w.procs.push(FkProc { input: half.fd, output: fd, rx: std.bytes.Bytes.new(), alive: true, turn: .None, next_ask: 1, forms: false, urls: false, subagents: false, compaction: false, cursors: false, open: Vec.new() })
+                }
+                fk_poke(wake)
+            }
+            .None => gasho.c.C.fd_close(fd)
+        }
+    }
+    for h in halves { gasho.c.C.fd_close(h.fd) }
+    gasho.c.C.fd_close(listener)
+    world.release_mutex()
+}
+
+/// The thread that takes the connections of the script.
+pub linear struct FkServer {
+    thread: std.sys.Thread<()>
+}
+
+priv fn fk_spawn_listen(move l: FkListen) -> std.sys.Thread<()> needs { std.sys.Threads, gasho.c.C } {
+    match std.sys.Thread.spawn(move l, std.sys.Thread.Options {}, fk_listen) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_listen(move arg)
+        }
+    }
+}
+
+/// Puts the program standing for codex-acp in `dir`, whose path is `fk_acp_program(dir)`. Closed before the stand-in
+/// is stopped.
+pub fn Fk.serve(f: Fk, dir: str) -> FkServer needs { std.sys.Fs, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let socket = "$dir/acp.sock"
+    let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket))
+    assert listener >= 0
+    gasho.daemon.sessions.lt_write("$dir/acp-bridge.py", FK_BRIDGE)
+    gasho.daemon.sessions.lt_program(fk_acp_program(dir), "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo '$FK_ACP_VERSION'; exit 0; fi\nexec /usr/bin/python3 '$dir/acp-bridge.py' '$socket'\n")
+    let listen = FkListen { world: f.world.share(), wake: f.wake, listener: listener.to_i32() }
+    FkServer { thread: fk_spawn_listen(move listen) }
+}
+
+pub fn fk_acp_program(dir: str) -> str { "$dir/codex-acp" }
+
+pub fn FkServer.close(move s: FkServer, f: Fk) needs { std.sys.Threads, gasho.c.C } {
+    f.cx({ mut x => x.unserved = true })
+    let FkServer { thread } = move s
+    std.sys.Thread.join(move thread)
+}
+
+/// The process each message of `method` came over, in order.
+pub fn Fk.procs_of(f: Fk, method: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    f.world.with_mutex { mut w =>
+        let by = match w.cx { .Some(x) => x.by.clone(), .None => Vec.new() }
+        let i: u64 = 0
+        for m in w.received {
+            if m.str_at("method") == .Some(method.clone()) && i < by.len() { out.push(by[i]) }
+            i += 1u64
+        }
+    }
+    out
 }

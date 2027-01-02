@@ -366,7 +366,16 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let due: Vec<str> = Vec.new()
     while d.codex.due.try_pop() is .Some(n) { due.push(move n) }
     for name in due {
-        if name == "codex.models" { run_job(mut d, mut l, c, .Models) }
+        // codex-acp's models while the setting codex-acp is on (read_codex_models); else, or without them, the
+        // app-server's.
+        if name == "codex.models" {
+            if gasho.settings.read(d.cfg.state_dir).codex_acp {
+                d.antigravity.requests.push(gasho.daemon.antigravity.Request.CodexModels)
+            } else {
+                run_job(mut d, mut l, c, .Models)
+            }
+        }
+        if name == "codex.server-models" { run_job(mut d, mut l, c, .Models) }
         if name == "codex.details" { run_job(mut d, mut l, c, .Details) }
         if name == "codex.detect" {
             let env = default_env(mut d)
@@ -472,7 +481,6 @@ priv fn do_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 .Some(f) => gasho.sessions.chat.ChatFolders { file: f.file.clone(), folders: f.folders.clone() }
                 .None => gasho.sessions.chat.ChatFolders { file: "".clone(), folders: Set.new() }
             }
-            // unported: over codex-acp while the setting codex-acp is on (blood-agents).
             run_job(mut d, mut l, c, .Resume { request_id: key, thread_id: thread_id, account: picked, folders: move folders })
         }
         .History { folder, subfolders } => {
@@ -645,7 +653,11 @@ priv fn prepare_launch(mut d: gasho.daemon.Daemon, key: str, move spec: LaunchSp
     let info: Option<gasho.proto.AgentStatus> = match d.codex.info { .Some(i) => .Some(i.status), .None => .None }
     // Over codex-acp while the setting codex-acp is on and codex-acp is found; else over the app-server.
     if gasho.settings.read(d.cfg.state_dir).codex_acp {
-        if launch_refused(info) is .Some(why) { return .Err(why) }
+        // It runs with an account that is named, as launch_codex_acp gives it one.
+        if a.account.is_none() { a.account = .Some(d.accounts.book.default_id(.Codex)) }
+        if info != .Some(gasho.proto.AgentStatus.Available) {
+            return .Ok(.Some(.LookThenAcp { request_id: key.clone(), dir: dir, chat: chat, a: move a, bin: d.cfg.codex_bin.clone(), env: default_env(mut d) }))
+        }
         d.antigravity.requests.push(gasho.daemon.antigravity.Request.CodexLaunch { a: move a, dir: dir, chat: chat, to: .CodexCall(key.clone()) })
         return .Ok(.None)
     }
@@ -772,6 +784,8 @@ enum Work {
     Detect { bin: str, env: Vec<str> }
     Wake { request_id: str, session_id: str }
     Launch { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch, info: Option<gasho.proto.AgentStatus>, bin: str, env: Vec<str> }
+    /// A launch over codex-acp while Codex was not found: it is looked for again first.
+    LookThenAcp { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch, bin: str, env: Vec<str> }
     Remove { request_id: str, session_id: str }
     Rename { request_id: str, session_id: str, name: str }
     Interrupt { request_id: str, session_id: str }
@@ -806,6 +820,7 @@ priv fn request_of(work: Work) -> Option<str> {
     match work {
         .Wake { request_id, session_id: _ } => .Some(request_id.clone())
         .Launch { request_id, dir: _, chat: _, a: _, info: _, bin: _, env: _ } => .Some(request_id.clone())
+        .LookThenAcp { request_id, dir: _, chat: _, a: _, bin: _, env: _ } => .Some(request_id.clone())
         .Input { request_id, session_id: _, input: _, unapplied: _ } => .Some(request_id.clone())
         .Remove { request_id, session_id: _ } => .Some(request_id.clone())
         .Rename { request_id, session_id: _, name: _ } => .Some(request_id.clone())
@@ -860,6 +875,16 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
         .Wake { request_id, session_id } => {
             s.wake(session_id)
             result_of(post, request_id, success(.Some(session_id.clone())))
+        }
+        .LookThenAcp { request_id, dir, chat, a, bin, env } => {
+            let found = detect(bin, env)
+            let status: Option<gasho.proto.AgentStatus> = match found { .Some(i) => .Some(i.status), .None => .None }
+            tell(post, Event.Detected(move found))
+            if launch_refused(status) is .Some(e) {
+                result_of(post, request_id, failure(e))
+                return
+            }
+            tell(post, Event.LaunchAcp { request_id: request_id, dir: dir, chat: chat, a: move a })
         }
         .Launch { request_id, dir, chat, a, info, bin, env } => {
             let status = if info == .Some(gasho.proto.AgentStatus.Available) {
@@ -1138,6 +1163,8 @@ pub enum Event {
     Read { session_id: str, said: Conversation }
     PlanLimits { account: str, result: Result<gasho.proto.CodexLimits, str> }
     Detected(Option<gasho.proto.AgentInfo>)
+    /// Codex was found: its session starts over codex-acp.
+    LaunchAcp { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch }
     /// A folder where a chat was started.
     ChatFolder(str)
     /// The turns of a thread whose turn ended, read for its title.
@@ -1166,6 +1193,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         }
         .Loaded => d.codex.changed = true
         .ModelsRead => d.codex.models_changed = true
+        .LaunchAcp { request_id, dir, chat, a } => d.antigravity.requests.push(gasho.daemon.antigravity.Request.CodexLaunch { a: move a, dir: dir, chat: chat, to: .CodexCall(request_id) })
         .Detected(info) => {
             let same = match d.codex.info {
                 .Some(a) => match info { .Some(b) => a.status == b.status && a.version == b.version, .None => false }

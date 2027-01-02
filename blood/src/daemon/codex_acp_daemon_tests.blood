@@ -1,0 +1,754 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/codex/tests.rs, Codex over codex-acp: a whole daemon whose `codex_acp_bin` is a program that passes its input
+// and output to the stand-in (gasho.antigravity.Fk), and whose app-server is gasho.codex.fake. The test is the main
+// loop, as daemon.blood's.
+namespace gasho.daemon.sessions
+
+const XD_WORK: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+priv linear struct XdFix {
+    dir: std.test.TempDir
+    f: LtFix
+    d: gasho.daemon.Daemon
+    l: gasho.rt.Loop<gasho.daemon.Event>
+    app: gasho.codex.fake.Fake
+    fk: gasho.antigravity.Fk
+    srv: gasho.antigravity.FkServer
+    c: gasho.daemon.codex.Codex
+    a: gasho.daemon.antigravity.Acps
+}
+
+/// What the test sets up before the daemon starts.
+priv struct XdSetup {
+    /// Whether the setting codex-acp is on.
+    on: bool = true
+    /// Whether codex-acp is there to be found.
+    found: bool = true
+    /// An account of Codex besides "home".
+    work: bool = false
+    logged_in: bool = true
+}
+
+priv fn xd_open(s: XdSetup, change: (mut gasho.antigravity.FkCx) -> ()) -> XdFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let l = lt_loop()?
+    let dir = match try { std.test.TempDir.new_in("/tmp", "gx")? } {
+        .Ok(t) => move t
+        .Err(e) => {
+            lt_close(move l)
+            fail e
+        }
+    }
+    let f = lt_fix(dir.path().clone())
+    let app = gasho.codex.fake.Fake.start("${f.dir}/s.sock")
+    let started = "{\"status\":\"started\",\"socketPath\":\"${f.dir}/s.sock\"}"
+    lt_program("${f.dir}/no-codex", "#!/bin/sh\ncase \"$$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '$started';;\nesac\n")
+    let fk = gasho.antigravity.Fk.start_codex()
+    fk.cx(change)
+    if !s.logged_in { fk.set({ mut w => w.logged_in = false }) }
+    let srv = fk.serve(f.dir)
+    let cfg = lt_config(f)
+    if s.found { cfg.codex_acp_bin = gasho.antigravity.fk_acp_program(f.dir) }
+    if s.on { xd_setting(f.dir, true) }
+    // The agent runs as gasho-daemon's child: the test binary is no relay.
+    match try gasho.settings.set(f.dir, gasho.settings.ACP_RELAY, false) {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+    if s.work {
+        lt_mkdirs("${f.dir}/accounts/codex/$XD_WORK")
+        lt_write("${f.dir}/accounts.json", "{\"codex\":{\"default\":\"home\",\"accounts\":[\"$XD_WORK\"]}}")
+    }
+    let d = gasho.daemon.new(cfg)
+    d.accounts.book.o.claude_json = "${f.dir}/.claude.json"
+    d.hub.on_event(.Ready, std.sys.Clock.now())
+    d.hub.flush_queued()
+    // The accounts kept on this working server.
+    gasho.daemon.accounts.start(mut d)
+    d.accounts.book.o.claude_json = "${f.dir}/.claude.json"
+    d.sessions.launch.manual = false
+    d.sessions.refreshed = true
+    d.sessions.watching = true
+    d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+    let c = gasho.daemon.codex.open(mut d, mut l)
+    let a = gasho.daemon.antigravity.open(mut d, mut l)
+    // The accounts' states are read as gasho-daemon starts (refresh).
+    gasho.daemon.accounts.refresh_all(mut d, mut l)
+    XdFix { dir: move dir, f: f, d: move d, l: move l, app: move app, fk: move fk, srv: move srv, c: move c, a: move a }
+}
+
+priv fn xd_fix() -> XdFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    xd_open(XdSetup {}, { mut x => let _ = x })?
+}
+
+priv fn xd_setting(dir: str, on: bool) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try gasho.settings.set(dir, gasho.settings.CODEX_ACP, on) {
+        .Ok(x) => assert x || !x
+        .Err(_) => assert false
+    }
+}
+
+priv fn xd_close(move x: XdFix) needs { std.sys.Signals, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let XdFix { dir, f: _, d, l, app, fk, srv, c, a } = move x
+    gasho.daemon.antigravity.close(move a)
+    gasho.daemon.codex.close(move c)
+    srv.close(fk)
+    fk.stop()
+    app.stop()
+    lt_close(move l)
+    let _ = d
+    let _ = try dir.close()
+}
+
+/// The main loop for `ms`, as daemon.blood's.
+priv fn xd_pump(mut x: XdFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    gasho.rt.after(mut x.l, "test.until", "", ms, 0u64)
+    loop {
+        gasho.daemon.codex.flush(mut x.d, mut x.l, x.c)
+        gasho.daemon.antigravity.flush(mut x.d, mut x.l, x.a)
+        match gasho.rt.next(mut x.l) {
+            .Event(e) => match move e {
+                .Sessions(y) => on_event(mut x.d, mut x.l, move y)
+                .Accounts(y) => gasho.daemon.accounts.on_event(mut x.d, mut x.l, move y)
+                .Codex(y) => gasho.daemon.codex.on_event(mut x.d, mut x.l, x.c, move y)
+                .Antigravity(y) => gasho.daemon.antigravity.on_event(mut x.d, mut x.l, move y)
+                .Files(y) => gasho.daemon.files.on_event(mut x.d, mut x.l, y.clone())
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut x.d, mut x.l, name, arg)
+            }
+            .Ready(token) => on_fd(mut x.d, mut x.l, token)
+            .Signal(_) => {}
+        }
+        gasho.daemon.orchestration.run_jobs(mut x.d, mut x.l)
+    }
+    gasho.daemon.codex.flush(mut x.d, mut x.l, x.c)
+    gasho.daemon.antigravity.flush(mut x.d, mut x.l, x.a)
+}
+
+/// Runs the loop until `done`, at most 15 seconds.
+priv fn xd_until(mut x: XdFix, done: (XdFix) -> bool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        if done(x) { return }
+        xd_pump(mut x, 5u64)
+    }
+    assert false
+}
+
+/// Sends a message of the Gasho server and waits for the result of its `requestId`.
+priv fn xd_ask(mut x: XdFix, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let request = lt_value(json).str_at("requestId") ?? "".clone()
+    let from = lt_mark(x.d)
+    lt_message(mut x.d, mut x.l, json)
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        let v = lt_result(x.d, from, request)
+        if !(v is .Null) { return v }
+        xd_pump(mut x, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+/// A request of the control socket, and its answer.
+priv fn xd_control(mut x: XdFix, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let conn = 100u64 + x.d.control_replies.len()
+    let answer: Option<str> = gasho.daemon.on_control(mut x.d, mut x.l, conn, json)
+    let began = std.sys.Clock.now()
+    while answer.is_none() && std.sys.Clock.now() - began < 15000000000u64 {
+        for r in x.d.control_replies { if r.id == conn { answer = .Some(r.body.clone()) } }
+        if answer.is_none() { xd_pump(mut x, 5u64) }
+    }
+    assert answer.is_some()
+    lt_value(answer ?? "null".clone())
+}
+
+priv fn xd_ok(r: gasho.json.Value) -> bool { r.bool_at("ok") == .Some(true) }
+
+priv fn xd_launch(mut x: XdFix, request: str, account: str, more: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let acc: str = if account.is_empty() { "".clone() } else { ",\"account\":\"$account\"" }
+    let folder = x.f.folder.clone()
+    xd_ask(mut x, "{\"type\":\"session.launch\",\"requestId\":\"$request\",\"cwd\":\"$folder\",\"agent\":\"codex\",\"trust\":true$acc$more}")
+}
+
+priv fn xd_typed(mut x: XdFix, request: str, id: str, text: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    xd_ask(mut x, "{\"type\":\"session.input\",\"requestId\":\"$request\",\"sessionId\":\"$id\",\"text\":${gasho.json.write(gasho.json.text(text))}}")
+}
+
+/// The sessions as they are listed now.
+priv fn xd_sessions(mut x: XdFix) -> Vec<gasho.json.Value> needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    // The one sent last: one that says nothing new is not sent again.
+    emit_sessions(mut x.d)
+    let all = lt_since(x.d, 0u64, "sessions")
+    let out: Vec<gasho.json.Value> = []
+    if all.len() > 0 {
+        if all[all.len() - 1u64].get("sessions") is .Some(.Arr(a)) {
+            for s in a { out.push(s.clone()) }
+        }
+    }
+    out
+}
+
+priv fn xd_session(mut x: XdFix, id: str) -> gasho.json.Value needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    for s in xd_sessions(mut x) { if s.str_at("sessionId") == .Some(id.clone()) { return s.clone() } }
+    gasho.json.Value.Null
+}
+
+priv fn xd_wait_idle(mut x: XdFix, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        if xd_session(mut x, id).str_at("status") == .Some("idle".clone()) { return }
+        xd_pump(mut x, 5u64)
+    }
+    assert false
+}
+
+/// The texts of the conversation of `id`, as Gasho's screen reads them.
+priv fn xd_texts(mut x: XdFix, id: str) -> Vec<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let from = lt_mark(x.d)
+    lt_message(mut x.d, mut x.l, "{\"type\":\"transcript.get\",\"requestId\":\"page\",\"sessionId\":\"$id\",\"limit\":1000}")
+    let out: Vec<str> = []
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        for m in lt_since(x.d, from, "transcript.page") {
+            if m.get("entries") is .Some(.Arr(entries)) {
+                for e in entries {
+                    if e.get("blocks") is .Some(.Arr(blocks)) {
+                        for b in blocks {
+                            if b.str_at("type") == .Some("text".clone()) { out.push(b.str_at("text") ?? "".clone()) }
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        xd_pump(mut x, 5u64)
+    }
+    assert false
+    out
+}
+
+priv fn xd_param(x: XdFix, method: str, n: u64) -> gasho.json.Value {
+    let all = x.fk.cx_params(method)
+    if n >= all.len() { return gasho.json.Value.Null }
+    lt_value(all[n])
+}
+
+priv fn xd_count(x: XdFix, method: str) -> u64 { x.fk.count(method) }
+
+priv fn xd_app_count(mut x: XdFix, method: str) -> u64 needs { gasho.c.C } { x.app.called(method).len() }
+
+/// Waits until codex-acp received `n` messages of `method`.
+priv fn xd_wait_count(mut x: XdFix, method: str, n: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        if x.fk.count(method) >= n { return }
+        xd_pump(mut x, 5u64)
+    }
+    assert false
+}
+
+/// The capabilities told last, once `ok` holds of them (emitted again until then).
+priv fn xd_caps(mut x: XdFix, ok: (gasho.json.Value) -> bool) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let began = std.sys.Clock.now()
+    let last = gasho.json.Value.Null
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        emit_capabilities(mut x.d)
+        let all = lt_since(x.d, 0u64, "capabilities")
+        if all.len() > 0 {
+            last = all[all.len() - 1u64].clone()
+            if ok(last) { return last }
+        }
+        xd_pump(mut x, 20u64)
+    }
+    assert false
+    last
+}
+
+priv fn xd_codex_accounts(caps: gasho.json.Value) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    if caps.get("accounts") is .Some(a) {
+        if a.get("codex") is .Some(c) {
+            if c.get("accounts") is .Some(.Arr(all)) { for x in all { out.push(x.clone()) } }
+        }
+    }
+    out
+}
+
+/// codex.login of the capabilities; Null while none is under way.
+priv fn xd_login(caps: gasho.json.Value) -> gasho.json.Value {
+    if caps.get("accounts") is .Some(a) {
+        if a.get("codex") is .Some(c) {
+            if c.get("login") is .Some(l) { return l.clone() }
+        }
+    }
+    gasho.json.Value.Null
+}
+
+priv fn xd_home(env: Vec<str>) -> str {
+    for e in env { if e.starts_with("CODEX_HOME=") { return e[11..e.len()].clone() } }
+    "none".clone()
+}
+
+// Rust: daemon::codex::tests::with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_and_is_typed_into_and_stopped
+test "codex-acp daemon: a session of Codex runs over codex-acp and is typed into and stopped" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let r = xd_launch(mut x, "launch", "", "")
+        assert xd_ok(r)
+        let id = r.str_at("sessionId") ?? "".clone()
+        assert xd_app_count(mut x, "thread/start") == 0
+        assert xd_param(x, "session/new", 0).str_at("cwd") == .Some(x.f.folder.clone())
+        assert xd_session(mut x, id).str_at("agent") == .Some("codex".clone())
+        // Listed once: not again among the past conversations.
+        let folder = x.f.folder.clone()
+        let h = xd_ask(mut x, "{\"type\":\"session.history\",\"requestId\":\"history\",\"cwd\":\"$folder\"}")
+        if h.get("history") is .Some(.Arr(all)) { for c in all { assert c.str_at("sessionId") != .Some(id.clone()) } }
+
+        assert xd_ok(xd_typed(mut x, "long", id, "長く書いて"))
+        xd_wait_count(mut x, "session/prompt", 1u64)
+        assert xd_ok(xd_ask(mut x, "{\"type\":\"session.interrupt\",\"requestId\":\"stop\",\"sessionId\":\"$id\"}"))
+        xd_wait_count(mut x, "session/cancel", 1u64)
+
+        // "!" typed in Gasho's screen runs in the session's folder; from the control socket it goes to Codex.
+        xd_wait_idle(mut x, id)
+        assert xd_ok(xd_typed(mut x, "shell", id, "!echo ここ"))
+        let found = false
+        let began = std.sys.Clock.now()
+        while !found && std.sys.Clock.now() - began < 15000000000u64 {
+            for t in xd_texts(mut x, id) { if t.starts_with("<bash-stdout>ここ") { found = true } }
+            if !found { xd_pump(mut x, 20u64) }
+        }
+        assert found
+        assert xd_count(x, "session/prompt") == 1
+        assert xd_ok(xd_control(mut x, "{\"op\":\"session.input\",\"sessionId\":\"$id\",\"text\":\"!ls\"}"))
+        xd_wait_count(mut x, "session/prompt", 2u64)
+        let text = lt_value(lt_at(xd_param(x, "session/prompt", 1), "prompt.0.text")).as_str() ?? "".clone()
+        assert text.starts_with("<bash-input>echo ここ</bash-input>")
+        assert text.ends_with("!ls")
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::over_codex_acp_a_launch_starts_on_the_model_it_names_and_not_at_all_on_one_codex_does_not_offer
+test "codex-acp daemon: a launch starts on the model it names and not at all on one Codex does not offer" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let folder = x.f.folder.clone()
+        let launch = "{\"op\":\"session.launch\",\"cwd\":\"$folder\",\"agent\":\"codex\",\"model\":\""
+        let r = xd_control(mut x, "${launch}gpt-5.1-mini\"}")
+        assert xd_ok(r)
+        let id = r.str_at("sessionId") ?? "".clone()
+        assert (x.fk.conv(id)).is_some()
+        assert (match x.fk.conv(id) { .Some(c) => c.model == "gpt-5.1-mini", .None => false })
+        // Known before a conversation opens (session/options): none is opened.
+        let r = xd_control(mut x, "${launch}gpt-gone\"}")
+        assert r.bool_at("ok") == .Some(false)
+        assert (r.str_at("error") ?? "".clone()).contains("「gpt-gone」")
+        assert xd_count(x, "session/new") == 1
+        // A codex-acp that names them only once a conversation is open: the conversation is closed again.
+        x.fk.cx({ mut c => c.without_options = true })
+        assert xd_ok(xd_ask(mut x, "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"$id\"}"))
+        xd_until(mut x, { y => y.fk.running() == 0 })
+        let r = xd_control(mut x, "${launch}gpt-gone\"}")
+        assert (r.str_at("error") ?? "".clone()).contains("「gpt-gone」")
+        for s in xd_sessions(mut x) { assert s.str_at("agent") != .Some("codex".clone()) }
+        assert xd_count(x, "session/new") == 2
+        xd_until(mut x, { y => y.fk.running() == 0 })
+        let r = xd_control(mut x, "${launch}gpt-5.1-mini\"}")
+        let id = r.str_at("sessionId") ?? "".clone()
+        assert (match x.fk.conv(id) { .Some(c) => c.model == "gpt-5.1-mini", .None => false })
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_the_setting_off_or_without_codex_acp_a_session_of_codex_runs_over_the_app_server
+test "codex-acp daemon: with the setting off or without codex-acp a session of Codex runs over the app-server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        // On, but codex-acp is not found.
+        let x = xd_open(XdSetup { found: false }, { mut c => let _ = c })?
+        let r = xd_launch(mut x, "launch", "", "")
+        assert xd_ok(r) && r.str_at("sessionId") == .Some(gasho.codex.fake.THREAD.clone())
+        assert xd_app_count(mut x, "thread/start") == 1
+        xd_close(move x)
+
+        // Found, but the setting is off (as on a working server where nothing was set).
+        let x = xd_open(XdSetup { on: false }, { mut c => let _ = c })?
+        let r = xd_launch(mut x, "launch", "", "")
+        assert xd_ok(r) && r.str_at("sessionId") == .Some(gasho.codex.fake.THREAD.clone())
+        assert xd_app_count(mut x, "thread/start") == 1
+        assert xd_count(x, "session/new") == 0
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_with_its_codex_home
+test "codex-acp daemon: the sessions of Codex run in a process of each account with its CODEX_HOME" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_open(XdSetup { work: true }, { mut c => let _ = c })?
+        // The models are read once Codex is found, in a process that is not one of the sessions'.
+        let _ = xd_caps(mut x, { c => lt_at(c, "agents.codex.models.0.id") != "null" })
+        xd_until(mut x, { y => y.fk.running() == 0 })
+        for (id, account) in [("w1", XD_WORK), ("h1", ""), ("w2", XD_WORK)] {
+            assert xd_ok(xd_launch(mut x, id, account, ""))
+        }
+        assert xd_count(x, "session/new") == 3
+        let homes: Vec<str> = []
+        for env in x.fk.envs_of("session/new") { homes.push(xd_home(env)) }
+        assert homes.len() == 3
+        assert homes[0].ends_with("codex/$XD_WORK") && homes[2] == homes[0]
+        // The default account ("home") runs with Codex's own CODEX_HOME.
+        assert homes[1] == "none"
+        let procs = x.fk.procs_of("session/new")
+        assert procs.len() == 3 && procs[0] == procs[2] && procs[0] != procs[1]
+        let work: u64 = 0
+        let home: u64 = 0
+        for s in xd_sessions(mut x) {
+            if s.str_at("agent") != .Some("codex".clone()) { continue }
+            if s.str_at("account") == .Some(XD_WORK.clone()) { work += 1 }
+            if s.str_at("account") == .Some("home".clone()) { home += 1 }
+        }
+        assert work == 2 && home == 1
+        xd_close(move x)
+    }
+}
+
+const XD_PAST: str = "019a0000-0000-7000-8000-000000000001"
+
+priv fn xd_history(mut x: XdFix, request: str) -> Vec<gasho.json.Value> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let folder = x.f.folder.clone()
+    let r = xd_ask(mut x, "{\"type\":\"session.history\",\"requestId\":\"$request\",\"cwd\":\"$folder\"}")
+    let out: Vec<gasho.json.Value> = []
+    if r.get("history") is .Some(.Arr(all)) { for c in all { out.push(c.clone()) } }
+    out
+}
+
+priv fn xd_resume(mut x: XdFix, request: str, id: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    xd_ask(mut x, "{\"type\":\"session.resume\",\"requestId\":\"$request\",\"sessionId\":\"$id\"}")
+}
+
+// Rust: daemon::codex::tests::with_the_setting_codex_acp_on_a_folders_past_conversations_of_codex_are_listed_and_opened_again_over_codex_acp
+test "codex-acp daemon: a folder's past conversations are listed and opened again over codex-acp" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let said: Vec<(str, str)> = [("user".clone(), "前の発言".clone()), ("agent".clone(), "前の答え".clone())]
+        x.fk.add_thread(XD_PAST, x.f.folder, .Some("app-server の会話".clone()), "2026-12-19T10:00:00Z", said)
+        // Codex is looked for now, not waited for.
+        let _ = xd_caps(mut x, { c => lt_at(c, "agents.codex") != "null" })
+        let history = xd_history(mut x, "history")
+        assert history.len() == 1
+        assert history[0].str_at("sessionId") == .Some(XD_PAST.clone())
+        assert history[0].str_at("agent") == .Some("codex".clone())
+        assert history[0].str_at("title") == .Some("app-server の会話".clone())
+        assert history[0].i64_at("lastActivityAt") == .Some(1797674400000)
+        assert xd_param(x, "session/list", 0).str_at("cwd") == .Some(x.f.folder.clone())
+        // Not over the app-server: Codex's threads are listed once.
+        assert xd_app_count(mut x, "thread/list") == 0
+
+        let r = xd_resume(mut x, "resume", XD_PAST)
+        assert xd_ok(r) && r.str_at("sessionId") == .Some(XD_PAST.clone())
+        assert gasho.daemon.antigravity.over_codex_acp(x.d.antigravity, XD_PAST)
+        assert !gasho.daemon.codex.has(x.d.codex, XD_PAST)
+        assert xd_count(x, "session/load") == 1
+        assert xd_app_count(mut x, "thread/resume") == 0
+        assert std.text.join(xd_texts(mut x, XD_PAST), "|") == "前の発言|前の答え"
+        // It goes on over codex-acp.
+        assert xd_ok(xd_typed(mut x, "next", XD_PAST, "続き"))
+        xd_wait_count(mut x, "session/prompt", 1u64)
+        assert xd_param(x, "session/prompt", 0).str_at("sessionId") == .Some(XD_PAST.clone())
+        // Open in Gasho, it is no longer among the past conversations.
+        for c in xd_history(mut x, "again") { assert c.str_at("sessionId") != .Some(XD_PAST.clone()) }
+        xd_close(move x)
+    }
+}
+
+priv fn xd_answered(mut x: XdFix, id: str, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    assert xd_ok(xd_typed(mut x, "say", id, text))
+    let want = "応答：$text"
+    let began = std.sys.Clock.now()
+    let found = false
+    while !found && std.sys.Clock.now() - began < 15000000000u64 {
+        for t in xd_texts(mut x, id) { if t.starts_with(want) { found = true } }
+        if !found { xd_pump(mut x, 20u64) }
+    }
+    assert found
+    xd_wait_idle(mut x, id)
+}
+
+// Rust: daemon::codex::tests::with_the_setting_codex_acp_on_a_session_of_codex_over_codex_acp_is_forked_and_renamed_from_gashos_screen
+test "codex-acp daemon: a session is forked and renamed from Gasho's screen" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let r = xd_launch(mut x, "launch", "", "")
+        let id = r.str_at("sessionId") ?? "".clone()
+        xd_answered(mut x, id, "一つめ")
+        let r = xd_ask(mut x, "{\"type\":\"session.fork\",\"requestId\":\"fork\",\"sessionId\":\"$id\"}")
+        assert xd_ok(r)
+        let fork = r.str_at("sessionId") ?? "".clone()
+        assert fork != id
+        assert xd_param(x, "session/fork", 0).str_at("sessionId") == .Some(id.clone())
+        assert xd_app_count(mut x, "thread/fork") == 0
+        assert xd_session(mut x, fork).str_at("name") == .Some("一つめ のフォーク".clone())
+        assert std.text.join(xd_texts(mut x, fork), "|") == std.text.join(xd_texts(mut x, id), "|")
+        // Claude in Chrome is Claude Code's.
+        let r = xd_control(mut x, "{\"op\":\"session.fork\",\"sessionId\":\"$id\",\"chrome\":true}")
+        assert r.str_at("error") == .Some("Codex のセッションは、Claude in Chrome つきではフォークできません。".clone())
+
+        let r = xd_ask(mut x, "{\"type\":\"session.rename\",\"requestId\":\"rename\",\"sessionId\":\"$id\",\"name\":\"調べもの\"}")
+        assert xd_ok(r)
+        assert xd_count(x, "session/set_title") == 1
+        assert xd_param(x, "session/set_title", 0).same(lt_value("{\"sessionId\":\"$id\",\"title\":\"調べもの\"}"))
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::a_conversation_begun_over_codex_acp_is_opened_again_over_the_app_server_once_the_setting_is_off
+test "codex-acp daemon: a conversation begun over codex-acp is opened again over the app-server once the setting is off" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let r = xd_launch(mut x, "launch", "", "")
+        let id = r.str_at("sessionId") ?? "".clone()
+        xd_answered(mut x, id, "一つめ")
+        // Gasho lets go of it, and the setting is turned off.
+        assert xd_ok(xd_ask(mut x, "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"$id\"}"))
+        xd_setting(x.f.dir, false)
+        let r = xd_launch(mut x, "app-server", "", "")
+        assert xd_ok(r) && r.str_at("sessionId") == .Some(gasho.codex.fake.THREAD.clone())
+        let folder = x.f.folder.clone()
+        x.app.handle("thread/list", .Result("{\"data\":[{\"id\":\"$id\",\"cwd\":\"$folder\",\"updatedAt\":500,\"preview\":\"一つめ\"}],\"nextCursor\":null}"))
+        x.app.handle("thread/resume", .Result("{\"thread\":{\"id\":\"$id\",\"cwd\":\"$folder\",\"status\":{\"type\":\"idle\"},\"preview\":\"一つめ\"}}"))
+        let found = false
+        for c in xd_history(mut x, "history") {
+            if c.str_at("sessionId") == .Some(id.clone()) && c.str_at("agent") == .Some("codex".clone()) { found = true }
+        }
+        assert found
+        assert xd_count(x, "session/list") == 0
+        let r = xd_resume(mut x, "resume", id)
+        assert xd_ok(r) && r.str_at("sessionId") == .Some(id.clone())
+        assert x.app.called("thread/resume")[0].str_at("threadId") == .Some(id.clone())
+        assert gasho.daemon.codex.has(x.d.codex, id)
+        assert !gasho.daemon.antigravity.over_codex_acp(x.d.antigravity, id)
+        assert xd_count(x, "session/load") == 0
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_acp_gives
+test "codex-acp daemon: a login of Codex shows the page and the code codex-acp gives" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_open(XdSetup { logged_in: false }, { mut c => let _ = c })?
+        let _ = xd_caps(mut x, { c => lt_at(c, "agents.codex") != "null" })
+        let r = xd_ask(mut x, "{\"type\":\"account.login.start\",\"requestId\":\"login\",\"agent\":\"codex\"}")
+        assert xd_ok(r)
+        let login = r.get("login") ?? gasho.json.Value.Null
+        assert login.str_at("url") == .Some(gasho.antigravity.FK_DEVICE_URL.clone())
+        assert login.str_at("userCode") == .Some(gasho.antigravity.FK_DEVICE_CODE.clone())
+        assert login.bool_at("needsCode") == .Some(false)
+        // Asked of codex-acp, with the URL elicitation Gasho takes for it; not of the app-server.
+        assert xd_count(x, "authenticate") == 1
+        assert xd_param(x, "authenticate", 0).str_at("methodId") == .Some("chat-gpt-device-code".clone())
+        let told = false
+        for p in x.fk.cx_params("initialize") {
+            if lt_at(lt_value(p), "clientCapabilities.elicitation.url") != "null" { told = true }
+        }
+        assert told
+        // In the folder of the account it logs in, as its CODEX_HOME.
+        let folder = "${x.f.dir}/accounts/codex"
+        let envs = x.fk.envs_of("authenticate")
+        assert envs.len() == 1 && xd_home(envs[0]).starts_with(folder)
+        // The login is shown with its page and code.
+        let caps = xd_caps(mut x, { c => xd_login(c).str_at("url") == .Some(gasho.antigravity.FK_DEVICE_URL.clone()) })
+        assert xd_login(caps).str_at("userCode") == .Some(gasho.antigravity.FK_DEVICE_CODE.clone())
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_a_login_once_finished_lists_the_account_logged_in_with_its_email_and_plan
+test "codex-acp daemon: a login once finished lists the account logged in with its email and plan" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        // auth/status says "unknown" at first, and the state in auth/status_update.
+        let x = xd_open(XdSetup { logged_in: false }, { mut c =>
+            c.slow_status = true
+            c.email = "new@example.com".clone()
+            c.plan = "pro".clone()
+        })?
+        let _ = xd_caps(mut x, { c => lt_at(c, "agents.codex") != "null" })
+        assert xd_ok(xd_ask(mut x, "{\"type\":\"account.login.start\",\"requestId\":\"login\",\"agent\":\"codex\"}"))
+        x.fk.approve_login()
+        let caps = xd_caps(mut x, { c => xd_codex_accounts(c).len() == 2 && xd_login(c) is .Null })
+        let added = xd_codex_accounts(caps)[1].clone()
+        assert added.str_at("status") == .Some("available".clone())
+        assert added.str_at("email") == .Some("new@example.com".clone())
+        assert added.str_at("plan") == .Some("pro".clone())
+        // Kept, with its folder.
+        let id = added.str_at("id") ?? "".clone()
+        assert gasho.fsx.is_dir("${x.f.dir}/accounts/codex/$id")
+        // The person's login is never read nor told.
+        assert !gasho.json.write(caps).contains("auth.json")
+        xd_close(move x)
+    }
+}
+
+priv fn xd_entries(dir: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.list(dir) {
+        .Ok(all) => all.len()
+        .Err(_) => 0u64
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_giving_a_login_up_cancels_its_request_in_codex_acp_and_ends_it
+test "codex-acp daemon: giving a login up cancels its request in codex-acp and ends it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_open(XdSetup { logged_in: false }, { mut c => let _ = c })?
+        let _ = xd_caps(mut x, { c => lt_at(c, "agents.codex") != "null" })
+        let r = xd_ask(mut x, "{\"type\":\"account.login.start\",\"requestId\":\"login\",\"agent\":\"codex\"}")
+        assert xd_ok(r)
+        let login_id = lt_value(lt_at(r, "login.loginId")).as_str() ?? "".clone()
+        let request = gasho.json.write(x.fk.received("authenticate")[0].get("id") ?? gasho.json.Value.Null)
+        assert xd_ok(xd_ask(mut x, "{\"type\":\"account.login.cancel\",\"requestId\":\"cancel\",\"loginId\":\"$login_id\"}"))
+        xd_wait_count(mut x, "$$/cancel_request", 1u64)
+        assert gasho.json.write(xd_param(x, "$$/cancel_request", 0).get("requestId") ?? gasho.json.Value.Null) == request
+        let caps = xd_caps(mut x, { c => xd_login(c) is .Null })
+        assert xd_codex_accounts(caps).len() == 1
+        // Its folder is taken away, and approving it afterwards saves nothing.
+        x.fk.approve_login()
+        xd_pump(mut x, 200u64)
+        assert xd_entries("${x.f.dir}/accounts/codex") == 0
+        let caps = xd_caps(mut x, { c => xd_login(c) is .Null })
+        assert xd_codex_accounts(caps).len() == 1
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_a_logout_goes_to_codex_acp_and_the_account_shows_logged_out
+test "codex-acp daemon: a logout goes to codex-acp and the account shows logged out" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let _ = xd_caps(mut x, { c => xd_codex_accounts(c).len() > 0 && xd_codex_accounts(c)[0].str_at("status") == .Some("available".clone()) })
+        let r = xd_ask(mut x, "{\"type\":\"account.logout\",\"requestId\":\"logout\",\"agent\":\"codex\",\"account\":\"home\"}")
+        assert xd_ok(r)
+        assert xd_count(x, "logout") == 1
+        // In Codex's own CODEX_HOME, as "home" runs.
+        let envs = x.fk.envs_of("logout")
+        assert envs.len() == 1 && xd_home(envs[0]) == "none"
+        let caps = xd_caps(mut x, { c => xd_codex_accounts(c).len() > 0 && xd_codex_accounts(c)[0].str_at("status") == .Some("loginRequired".clone()) })
+        assert xd_codex_accounts(caps)[0].get("email").is_none() || lt_at(xd_codex_accounts(caps)[0], "email") == "null"
+        xd_close(move x)
+    }
+}
+
+/// The usage told after the first `from` messages sent.
+priv fn xd_usage(mut x: XdFix) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let from = lt_mark(x.d)
+    lt_message(mut x.d, mut x.l, "{\"type\":\"usage.get\",\"agent\":\"codex\",\"account\":\"home\"}")
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() - began < 15000000000u64 {
+        let all = lt_since(x.d, from, "usage")
+        if all.len() > 0 { return all[0].clone() }
+        xd_pump(mut x, 10u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+priv fn xd_percent(mut x: XdFix, id: str) -> str needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    lt_at(xd_session(mut x, id), "codexLimits.primary.percent")
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_the_usage_comes_from_quota_status_as_now_and_is_shown_again_on_an_update
+test "codex-acp daemon: the usage comes from quota/status and is shown again on an update" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_open(XdSetup {}, { mut c => c.quota = .Some(gasho.antigravity.fk_quota_of(42)) })?
+        // The account's, before any session runs: read with quota/status, in the shape of Codex's limits.
+        let u = xd_usage(mut x)
+        assert lt_at(u, "codex.primary.percent") == "42" || lt_at(u, "codex.primary.percent") == "42.0"
+        assert lt_at(u, "codex.primary.minutes") == "300"
+        assert lt_at(u, "codex.primary.resetsAt") == "1797789600000"
+        assert lt_at(u, "codex.secondary.percent") == "3" || lt_at(u, "codex.secondary.percent") == "3.0"
+        assert lt_at(u, "codex.secondary.minutes") == "10080"
+        assert lt_at(u, "codex.plan") == "\"plus\""
+        assert xd_count(x, "quota/status") > 0
+
+        // A session shows them as a session of Codex shows them.
+        let r = xd_launch(mut x, "launch", "", "")
+        assert xd_ok(r)
+        let id = r.str_at("sessionId") ?? "".clone()
+        let began = std.sys.Clock.now()
+        while !xd_percent(mut x, id).starts_with("42") && std.sys.Clock.now() - began < 15000000000u64 { xd_pump(mut x, 10u64) }
+        assert xd_percent(mut x, id).starts_with("42")
+
+        // codex-acp tells them again: shown again, in the session and for the account.
+        x.fk.cx({ mut c => c.quota = .Some(gasho.antigravity.fk_quota_of(55)) })
+        x.fk.cx_notify("quota/status_update", gasho.antigravity.fk_quota_of(55))
+        let began = std.sys.Clock.now()
+        while !xd_percent(mut x, id).starts_with("55") && std.sys.Clock.now() - began < 15000000000u64 { xd_pump(mut x, 10u64) }
+        assert xd_percent(mut x, id).starts_with("55")
+        let u = xd_usage(mut x)
+        assert lt_at(u, "codex.primary.percent").starts_with("55")
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without_approvals_and_searching_the_web
+test "codex-acp daemon: a chat of Codex runs over codex-acp read-only, without approvals and searching the web" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        // A chat in a folder of its own, as Just Chat makes one.
+        let chat_folder = "${x.f.dir}/chat"
+        lt_mkdirs(chat_folder)
+        let r = xd_ask(mut x, "{\"type\":\"session.launch\",\"requestId\":\"chat\",\"cwd\":\"$chat_folder\",\"agent\":\"codex\",\"trust\":true,\"profile\":\"chat\"}")
+        assert xd_ok(r)
+        let chat = r.str_at("sessionId") ?? "".clone()
+        assert xd_app_count(mut x, "thread/start") == 0
+        // As a thread of Codex that is a chat is started: read-only, never asking, searching the web live, in a process
+        // of its own given them as Codex's config; the mode is never picked.
+        let chat_config = "none".clone()
+        for s in x.fk.starts() {
+            for e in s.env { if e.starts_with("CODEX_CONFIG=") { chat_config = e[13..e.len()].clone() } }
+        }
+        assert lt_value(chat_config).same(lt_value("{\"sandbox_mode\":\"read-only\",\"approval_policy\":\"never\",\"web_search\":\"live\"}"))
+        assert xd_count(x, "session/new") == 1
+        let new = xd_param(x, "session/new", 0)
+        assert new.get("systemPrompt").is_none()
+        assert lt_at(new, "mcpServers") == "[]"
+        if new.get("configOptions") is .Some(.Arr(all)) {
+            for e in all { assert e.str_at("configId") != .Some("mode".clone()) }
+        }
+        assert xd_count(x, "session/set_mode") == 0
+        assert xd_session(mut x, chat).str_at("profile") == .Some("chat".clone())
+
+        // It is talked to as any session of Codex over codex-acp.
+        assert xd_ok(xd_typed(mut x, "hi", chat, "こんにちは"))
+        xd_wait_count(mut x, "session/prompt", 1u64)
+
+        // A session that is not a chat, started after it in another folder, runs without that config.
+        assert xd_ok(xd_launch(mut x, "work", "", ""))
+        xd_wait_count(mut x, "session/new", 2u64)
+        let configs: Vec<bool> = []
+        for env in x.fk.envs_of("session/new") {
+            let has = false
+            for e in env { if e.starts_with("CODEX_CONFIG=") { has = true } }
+            configs.push(has)
+        }
+        assert configs.len() == 2 && configs[0] && !configs[1]
+        xd_close(move x)
+    }
+}
+
+// Rust: daemon::codex::tests::with_codex_acp_on_its_models_are_told_as_gasho_daemon_starts_and_the_app_server_is_not_asked
+test "codex-acp daemon: its models are told as gasho-daemon starts and the app-server is not asked" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        let caps = xd_caps(mut x, { c => lt_at(c, "agents.codex.models.0") != "null" })
+        assert lt_at(caps, "agents.codex.models.0.id") == "\"gpt-5.2-codex\""
+        assert xd_count(x, "session/options") > 0
+        xd_pump(mut x, 300u64)
+        assert xd_app_count(mut x, "model/list") == 0
+        xd_close(move x)
+    }
+}

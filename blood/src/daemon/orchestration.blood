@@ -624,7 +624,13 @@ pub fn offered(d: gasho.daemon.Daemon) -> Vec<Offer> {
         }
     }
     let codex = match d.codex.info { .Some(i) => i.status == gasho.proto.AgentStatus.Available, .None => false }
-    if codex && d.codex.models is .Some(models) {
+    // codex-acp's models, named as the app-server names them, as the capabilities have them.
+    let codex_models: Option<Vec<gasho.proto.AgentModel>> = if d.antigravity.codex_models.is_some() {
+        gasho.codex.acp.merge_models(d.antigravity.codex_models.clone(), d.codex.models.clone())
+    } else {
+        d.codex.models.clone()
+    }
+    if codex && codex_models is .Some(models) {
         for m in models { out.push(Offer { agent: .Codex, model: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }) }
     }
     for (agent, info, models) in [(gasho.proto.AgentKind.Antigravity, d.antigravity.agy_info.clone(), d.antigravity.agy_models.clone()), (gasho.proto.AgentKind.Qwen, d.antigravity.qwen_info.clone(), d.antigravity.qwen_models.clone())] {
