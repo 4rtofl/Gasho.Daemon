@@ -614,6 +614,14 @@ pub fn tracked_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
     .None
 }
 
+/// Where each session is in `tracked`, for a pass over many of them (one search each would be their number squared).
+/// Valid while none is removed.
+pub fn tracked_by_id(d: gasho.daemon.Daemon) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0..d.sessions.tracked.len() { let _ = out.put(d.sessions.tracked[i].session_id.clone(), i) }
+    out
+}
+
 /// Whether there is such a session, of Claude Code, Codex or an agent over ACP (plugin_session of daemon.rs).
 pub fn knows_session(d: gasho.daemon.Daemon, id: str) -> bool {
     tracked_index(d, id).is_some() || codex_has(d, id) || acp_has(d, id)

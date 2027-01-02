@@ -23,14 +23,13 @@ pub fn Sessions.answer(s: Sessions, id: str, permission_id: str, decision: gasho
         match i.index_of(id) {
             .None => { why = .Some(ANSWERED.clone()) }
             .Some(k) => {
-                let x = i.sessions[k].clone()
                 let at: Option<u64> = .None
-                for n in 0..x.pending.len() { if x.pending[n].info.id == permission_id { at = .Some(n) } }
+                for n in 0..i.sessions[k].pending.len() { if i.sessions[k].pending[n].info.id == permission_id { at = .Some(n) } }
                 match at {
                     .None => { why = .Some(ANSWERED.clone()) }
                     .Some(n) => {
-                        let p = x.pending[n].clone()
-                        if x.conn == 0 || x.conn != conn || !open {
+                        let p = i.sessions[k].pending[n].clone()
+                        if i.sessions[k].conn == 0 || i.sessions[k].conn != conn || !open {
                             why = .Some(f.disconnected())
                         } else {
                             match reply_of(p.ask, decision, answers) {
@@ -39,12 +38,11 @@ pub fn Sessions.answer(s: Sessions, id: str, permission_id: str, decision: gasho
                                     reply.push(r.clone())
                                     rid.push(p.id.clone())
                                     if p.tool is .Some(call) {
-                                        let _ = x.answers.put(call.clone(), answer_text(p.info, decision, answers))
+                                        let _ = i.sessions[k].answers.put(call.clone(), answer_text(p.info, decision, answers))
                                     }
-                                    let _ = try x.pending.remove(n)
-                                    x.touch()
-                                    x.status()
-                                    i.sessions[k] = x
+                                    let _ = try i.sessions[k].pending.remove(n)
+                                    i.sessions[k].touch()
+                                    i.sessions[k].status()
                                     // Under the lock: in the order the requests are answered.
                                     s.respond(conn, p.id, r.clone())
                                 }
@@ -83,19 +81,17 @@ pub fn Sessions.interrupt(s: Sessions, id: str) -> gasho.proto.CommandResult nee
     let working = false
     s.inner.with_mutex { mut i =>
         if i.index_of(id) is .Some(k) {
-            let x = i.sessions[k].clone()
-            if x.conn == conn && open && x.turn.is_some() {
+            if i.sessions[k].conn == conn && open && i.sessions[k].turn.is_some() {
                 working = true
                 let params = gasho.json.object_new()
                 params.set_str("sessionId", id)
                 s.notify(conn, "session/cancel", move params)
-                for p in x.pending {
+                let pending = std.mem.replace(mut i.sessions[k].pending, Vec.new())
+                for p in pending {
                     s.respond(conn, p.id, cancelled(p.ask))
-                    if p.tool is .Some(call) { let _ = x.answers.put(call.clone(), NOT_ANSWERED.clone()) }
+                    if p.tool is .Some(call) { let _ = i.sessions[k].answers.put(call.clone(), NOT_ANSWERED.clone()) }
                 }
-                x.pending = Vec.new()
-                x.status()
-                i.sessions[k] = x
+                i.sessions[k].status()
             }
         }
     }
@@ -168,11 +164,14 @@ pub fn Sessions.remove(s: Sessions, id: str) -> gasho.proto.CommandResult needs 
     let removed: Option<Session> = .None
     s.inner.with_mutex { mut i =>
         if i.index_of(id) is .Some(k) {
-            removed = .Some(i.sessions[k].clone())
-            let _ = try i.sessions.remove(k)
+            // Moved out, not copied.
+            match try i.sessions.remove(k) {
+                .Ok(x) => removed = .Some(move x)
+                .Err(_) => {}
+            }
         }
     }
-    let x = match removed { .Some(x) => x, .None => { return cr_error(NO_SESSION) } }
+    let x = match move removed { .Some(x) => move x, .None => { return cr_error(NO_SESSION) } }
     if x.shell > 0 { let _ = gasho.c.C.kill(-x.shell, 9i32) }
     if x.conn != 0 && s.open_conn(x.conn) {
         for p in x.pending { s.respond(x.conn, p.id, cancelled(p.ask)) }
@@ -214,7 +213,7 @@ pub fn Sessions.turns(s: Sessions, id: str) -> Option<Vec<gasho.proto.Transcript
 pub fn waiting_of(x: Session) -> Vec<gasho.proto.WaitingInput> {
     let out: Vec<gasho.proto.WaitingInput> = Vec.new()
     for n in 0..x.saved.queue.len() {
-        let q = x.saved.queue[n].clone()
+        let q = x.saved.queue[n]
         let id = match q.id { .Some(id) => id.clone(), .None => { continue } }
         let files: Vec<str> = Vec.new()
         for img in q.images { files.push(gasho.daemon.sessions.attachment_name(img.path)) }
@@ -234,17 +233,15 @@ pub fn Sessions.cancel_input(s: Sessions, id: str, input_id: str) -> bool needs 
     let taken = false
     s.inner.with_mutex { mut i =>
         if i.index_of(id) is .Some(k) {
-            let x = i.sessions[k].clone()
             let at: Option<u64> = .None
-            for n in 0..x.saved.queue.len() {
-                if x.saved.queue[n].id == .Some(input_id.clone()) {
+            for n in 0..i.sessions[k].saved.queue.len() {
+                if i.sessions[k].saved.queue[n].id == .Some(input_id.clone()) {
                     at = .Some(n)
                     break
                 }
             }
             if at is .Some(n) {
-                let _ = try x.saved.queue.remove(n)
-                i.sessions[k] = x
+                let _ = try i.sessions[k].saved.queue.remove(n)
                 taken = true
             }
         }
@@ -271,24 +268,33 @@ pub fn Sessions.page(s: Sessions, id: str, before: Option<i64>, limit: i64) -> P
         match i.index_of(id) {
             .None => { out.error = .Some("session not found".clone()) }
             .Some(k) => {
-                let entries = i.sessions[k].whole()
-                let total = entries.len().to_i64()
-                let end = before ?? total
-                if end < 0 { end = 0 }
-                if end > total { end = total }
-                let start = end - (if limit > 0 { limit } else { 0i64 })
-                if start < 0 { start = 0 }
-                let page: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-                for n in start.to_u64()..end.to_u64() { page.push(entries[n].clone()) }
+                // Only the page is copied, unless what was read again comes before what is kept.
+                if i.sessions[k].older.is_some() {
+                    let whole = i.sessions[k].whole()
+                    page_of(whole, before, limit, mut out)
+                } else {
+                    page_of(i.sessions[k].saved.entries, before, limit, mut out)
+                }
                 let words = gasho.g2.Words.new()
-                i.sessions[k].saved.cards.attach(mut words, mut page)
-                out.entries = page
-                out.start = start
-                out.total = total
+                i.sessions[k].saved.cards.attach(mut words, mut out.entries)
             }
         }
     }
     out
+}
+
+priv fn page_of(entries: Vec<gasho.proto.TranscriptEntry>, before: Option<i64>, limit: i64, mut out: Page) {
+    let total = entries.len().to_i64()
+    let end = before ?? total
+    if end < 0 { end = 0 }
+    if end > total { end = total }
+    let start = end - (if limit > 0 { limit } else { 0i64 })
+    if start < 0 { start = 0 }
+    let page: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    for n in start.to_u64()..end.to_u64() { page.push(entries[n].clone()) }
+    out.entries = page
+    out.start = start
+    out.total = total
 }
 
 /// Whether a page of the session waits for what Gasho let go of to be read from the agent first: a session of Codex that
@@ -386,11 +392,15 @@ pub fn Sessions.read_conversation(s: Sessions, id: str) -> Result<Vec<gasho.prot
     let out: Vec<gasho.proto.TranscriptEntry> = Vec.new()
     s.inner.with_mutex { mut i =>
         if i.read_of(serial) is .Some(r) {
-            let x = i.reads[r].clone()
-            let _ = try i.reads.remove(r)
-            let _ = x.flush()
-            if i.index_of(id) is .Some(k) { i.sessions[k].saved.cards.add_older(x.saved.cards.clone()) }
-            if x.replay is .Some(list) { out = list.clone() }
+            match try i.reads.remove(r) {
+                .Ok(read_one) => {
+                    let x = move read_one
+                    let _ = x.flush()
+                    if i.index_of(id) is .Some(k) { i.sessions[k].saved.cards.add_older(x.saved.cards.clone()) }
+                    if std.mem.replace(mut x.replay, .None) is .Some(list) { out = list.clone() }
+                }
+                .Err(_) => {}
+            }
         }
     }
     match read {
@@ -464,24 +474,29 @@ pub fn Sessions.describe(s: Sessions, id: str, serial: u64) -> bool needs { std.
     changed
 }
 
+/// Nothing of it is under way, and nobody used it for `after_ms`.
+priv fn idle(x: Session, open: Set<u64>, now: i64, after_ms: i64) -> bool {
+    if x.conn == 0 || x.hibernated || x.opening != 0 || !open.contains(x.conn) || x.turn.is_some() || !x.pending.is_empty() || !x.saved.queue.is_empty() || x.sending || x.shell != 0 { return false }
+    let last = x.info.last_activity_at ?? 0i64
+    let used = if last > x.saved.launched_at { last } else { x.saved.launched_at }
+    now - used >= after_ms
+}
+
 /// Ends the agent of the sessions nobody used for `after_ms`, with nothing under way.
 pub fn Sessions.hibernate_idle(s: Sessions, after_ms: i64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
     let now = gasho.time.now_ms()
-    let open: Vec<u64> = Vec.new()
+    let open: Set<u64> = Set.new()
     let all: Vec<u64> = Vec.new()
     s.inner.with_mutex { mut i =>
-        for x in i.sessions { if x.conn != 0 && !all.contains(x.conn) { all.push(x.conn) } }
+        let seen: Set<u64> = Set.new()
+        for x in i.sessions { if x.conn != 0 && seen.insert(x.conn) { all.push(x.conn) } }
     }
-    for c in all { if s.open_conn(c) { open.push(c) } }
+    for c in all { if s.open_conn(c) { let _ = open.insert(c) } }
     let ended: Vec<(str, u64)> = Vec.new()
     s.inner.with_mutex { mut i =>
         for k in 0..i.sessions.len() {
-            let x = i.sessions[k].clone()
-            if x.conn == 0 || x.hibernated || x.opening != 0 || !open.contains(x.conn) || x.turn.is_some() || !x.pending.is_empty() || !x.saved.queue.is_empty() || x.sending || x.shell != 0 { continue }
-            let last = x.info.last_activity_at ?? 0i64
-            let used = if last > x.saved.launched_at { last } else { x.saved.launched_at }
-            if now - used < after_ms { continue }
-            ended.push((x.info.session_id.clone(), x.conn))
+            if !idle(i.sessions[k], open, now, after_ms) { continue }
+            ended.push((i.sessions[k].info.session_id.clone(), i.sessions[k].conn))
             i.sessions[k].hibernated = true
             i.sessions[k].saved.relay = .None
             i.sessions[k].conn = 0
@@ -533,15 +548,15 @@ pub fn Sessions.history_as(s: Sessions, folder: str, subfolders: bool, account: 
             }
         }
     }
-    let open: Vec<str> = Vec.new()
+    let open: Set<str> = Set.new()
     s.inner.with_mutex { mut i =>
-        for x in i.sessions { open.push(x.info.session_id.clone()) }
+        for x in i.sessions { let _ = open.insert(x.info.session_id.clone()) }
     }
     let out: Vec<gasho.proto.PastConversation> = Vec.new()
     for c in list {
         let id = match c.str_at("sessionId") { .Some(v) => v.clone(), .None => { continue } }
         let dir = match c.str_at("cwd") { .Some(v) => v.clone(), .None => { continue } }
-        if open.contains(id.clone()) || !gasho.sessions.history.in_folder(dir, folder, subfolders) { continue }
+        if open.contains(id) || !gasho.sessions.history.in_folder(dir, folder, subfolders) { continue }
         let title: Option<str> = match c.str_at("title") {
             .Some(t) => if codex { gasho.sessions.history.one_line(t) } else { .Some(gasho.util.clip(t, 80)) }
             .None => .None
@@ -670,8 +685,25 @@ pub fn Sessions.account_of(s: Sessions, id: str) -> Option<str> {
 
 /// What a fork copies of the session.
 priv struct Copied {
-    x: Session
-    upto: u64
+    /// What of the session a fork goes on from, with the entries it keeps.
+    from: Saved
+}
+
+priv fn forked_from(id: str, x: Session, upto: u64) -> Saved {
+    let from = Saved.new(id, x.info.cwd)
+    from.end_cursor = x.saved.end_cursor.clone()
+    from.level = x.saved.level.clone()
+    from.model = x.saved.model.clone()
+    from.profile = x.saved.profile.clone()
+    for j in 0..upto { from.entries.push(x.saved.entries[j].clone()) }
+    from.cards = x.saved.cards.clone()
+    from.tools = x.saved.tools
+    from.switched = x.saved.switched.clone()
+    from.subtask = x.saved.subtask.clone()
+    from.account = x.saved.account.clone()
+    from.dropped = x.saved.dropped
+    from.dropped_said = x.saved.dropped_said
+    from
 }
 
 /// Forks a session of Codex (as_codex) as a new one named `name` (session/fork, codex-acp's).
@@ -679,29 +711,28 @@ pub fn Sessions.fork(s: Sessions, id: str, name: str, account: Option<str>) -> R
     let copied: Option<Copied> = .None
     s.inner.with_mutex { mut i =>
         if i.index_of(id) is .Some(k) {
-            let x = i.sessions[k].clone()
             // While a turn runs, up to the end of the last one that ended; else all of it.
-            let working = x.turn.is_some() || x.sending
-            let n = x.saved.entries.len()
+            let working = i.sessions[k].turn.is_some() || i.sessions[k].sending
+            let n = i.sessions[k].saved.entries.len()
             let upto = n
             if working {
-                match x.saved.end_at {
+                match i.sessions[k].saved.end_at {
                     .Some(at) => {
-                        upto = if at > x.saved.dropped { at - x.saved.dropped } else { 0u64 }
+                        upto = if at > i.sessions[k].saved.dropped { at - i.sessions[k].saved.dropped } else { 0u64 }
                         if upto > n { upto = n }
                     }
                     .None => {
                         upto = 0
-                        for j in 0..n { if said_by_person(x.saved.entries[j]) { upto = j } }
+                        for j in 0..n { if said_by_person(i.sessions[k].saved.entries[j]) { upto = j } }
                     }
                 }
             }
-            copied = .Some(Copied { x: x, upto: upto })
+            copied = .Some(Copied { from: forked_from(id, i.sessions[k], upto) })
         }
     }
     let c = match copied { .Some(c) => c, .None => { return .Err(NO_SESSION.clone()) } }
-    let chat = c.x.saved.profile.is_some()
-    let account: Option<str> = match account { .Some(a) => .Some(a.clone()), .None => c.x.saved.account.clone() }
+    let chat = c.from.profile.is_some()
+    let account: Option<str> = match account { .Some(a) => .Some(a.clone()), .None => c.from.account.clone() }
     // A chat's copy goes on as a chat, in the process of chats.
     let starting = s.process(account, chat)?
     let out = s.fork_on(id, name, account, starting.conn, starting.caps, c)
@@ -713,12 +744,11 @@ pub fn Sessions.fork(s: Sessions, id: str, name: str, account: Option<str>) -> R
 priv fn Sessions.fork_on(s: Sessions, id: str, name: str, account: Option<str>, conn: u64, caps: gasho.json.Value, c: Copied) -> Result<str, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let f = s.flavor_of()
     if !offers(caps, "fork") { return .Err("この ${f.name} は、会話をフォークできません。") }
-    let x = c.x.clone()
-    let chat = x.saved.profile.is_some()
-    let cwd = x.info.cwd.clone()
+    let chat = c.from.profile.is_some()
+    let cwd = c.from.cwd.clone()
     // A copy of a chat is a chat too, without the rule; the screen tools as a session started now has them.
     let now_tools = s.host.with_mutex { mut h => h.mcp_tools }
-    let wanted = if chat { x.saved.tools } else { x.saved.tools.again(now_tools) }
+    let wanted = if chat { c.from.tools } else { c.from.tools.again(now_tools) }
     let mcp = s.server(wanted, .None)
     let tools: gasho.mcp.Tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
     let instructions = ""
@@ -730,7 +760,7 @@ priv fn Sessions.fork_on(s: Sessions, id: str, name: str, account: Option<str>, 
     params.set_str("cwd", cwd)
     params.set("mcpServers", servers_of(mcp))
     if f.system_prompt && !instructions.is_empty() { params.set("systemPrompt", system_prompt_of(instructions)) }
-    if x.saved.end_cursor is .Some(cursor) { params.set_str("cursorId", cursor) }
+    if c.from.end_cursor is .Some(cursor) { params.set_str("cursorId", cursor) }
     let forked = match s.request(conn, "session/fork", move params, OPEN_TIMEOUT_MS) {
         .Ok(v) => v
         .Err(e) => { return .Err(message_of(f, e)) }
@@ -751,17 +781,17 @@ priv fn Sessions.fork_on(s: Sessions, id: str, name: str, account: Option<str>, 
     saved.name = .Some(name.clone())
     saved.launched_at = now
     saved.last_activity_at = now
-    saved.level = x.saved.level.clone()
-    saved.model = x.saved.model.clone()
-    saved.profile = x.saved.profile.clone()
-    for j in 0..c.upto { saved.entries.push(x.saved.entries[j].clone()) }
-    saved.cards = x.saved.cards.clone()
+    saved.level = c.from.level.clone()
+    saved.model = c.from.model.clone()
+    saved.profile = c.from.profile.clone()
+    saved.entries = c.from.entries.clone()
+    saved.cards = c.from.cards.clone()
     saved.tools = tools
-    saved.switched = x.saved.switched
-    saved.subtask = x.saved.subtask.clone()
+    saved.switched = c.from.switched.clone()
+    saved.subtask = c.from.subtask.clone()
     saved.account = account.clone()
-    saved.dropped = x.saved.dropped
-    saved.dropped_said = x.saved.dropped_said
+    saved.dropped = c.from.dropped
+    saved.dropped_said = c.from.dropped_said
     let config = config_of_answer(forked)
     let open = s.open_conn(conn)
     let heard: Vec<gasho.acp.rpc.Incoming> = Vec.new()

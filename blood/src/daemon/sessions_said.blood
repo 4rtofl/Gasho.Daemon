@@ -123,7 +123,8 @@ pub fn joined(move said: Vec<Said>) -> Vec<Said> {
         if text.is_empty() { continue }
         if out.len() > 0u64 && out[out.len() - 1u64].role == m.role {
             let k = out.len() - 1u64
-            out[k].text = "${out[k].text}\n\n$text"
+            out[k].text.push("\n\n")
+            out[k].text.push(text)
             if m.id is .Some(id) { out[k].id = .Some(id.clone()) }
             if m.at is .Some(at) { out[k].at = .Some(at) }
         } else {
@@ -197,9 +198,10 @@ priv fn without_reminders(text: str) -> str {
     let out = ""
     let at: u64 = 0
     loop {
-        let rest = text[at..text.len()].clone()
+        // Views: what is left is not copied for each reminder.
+        let rest = text[at..text.len()]
         let open = match try rest.find(REMINDER_OPEN) { .Ok(i) => i, .Err(_) => { break } }
-        let after = rest[open..rest.len()].clone()
+        let after = rest[open..rest.len()]
         let end = match try after.find(REMINDER_CLOSE) { .Ok(i) => i, .Err(_) => { break } }
         out.push(rest[0u64..open].clone())
         at += open + end + REMINDER_CLOSE.len()
@@ -334,15 +336,23 @@ pub fn keep_records(move had: Vec<gasho.proto.TranscriptEntry>, entries: Vec<gas
             .None => all.push(e.clone())
         }
     }
-    if all.len() <= kept { return all }
-    let out: Vec<gasho.proto.TranscriptEntry> = []
-    for i in (all.len() - kept)..all.len() { out.push(all[i].clone()) }
-    out
+    if all.len() > kept {
+        let over = all.len() - kept
+        all.drop_front(over)
+    }
+    all
 }
 
 priv fn record_page(records: Map<str, Vec<gasho.proto.TranscriptEntry>>, id: str, before: Option<i64>) -> ReadPage {
+    // Only the page is copied, not all that is kept.
+    match records.get_view(id) {
+        .Some(all) => page_of(all.view_of(), before)
+        .None => page_of([], before)
+    }
+}
+
+priv fn page_of(all: [gasho.proto.TranscriptEntry], before: Option<i64>) -> ReadPage {
     let out: Vec<gasho.proto.TranscriptEntry> = []
-    let all: Vec<gasho.proto.TranscriptEntry> = match records.lookup(id) { .Some(x) => x.clone(), .None => Vec.new() }
     let total = all.len().to_i64()
     let end: i64 = match before { .Some(b) => if b < total { b } else { total }, .None => total }
     let start: i64 = if end > PAGE { end - PAGE } else { 0i64 }

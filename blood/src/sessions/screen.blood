@@ -63,17 +63,29 @@ pub fn read_screen(ansi: str) -> Screen needs { gasho.c.C } {
     // CSI (with SGR as the "m" case), OSC, character set selection, and the other two-character escapes.
     let escape = "\\x1b(?:\\[([0-?]*)[ -/]*([@-~])|\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|[()*+][ -~]|[ -~])"
     let r = Reading { plain: "".clone(), typed: "".clone(), reversed: "".clone(), dim: false, inverse: false, cursor: "".clone() }
+    let bytes = std.bytes.of_str(ansi)
     let at: u64 = 0
-    while at <= ansi.len() {
-        let groups = match gasho.re.find(escape, ansi, at) { .Some(g) => move g, .None => { break } }
-        let whole = match groups[0] { .Some(w) => w, .None => { break } }
+    let from: u64 = 0
+    loop {
+        let esc = std.bytes.find_byte(bytes, from, bytes.len(), 27u8)
+        if esc == bytes.len() { break }
+        // Only what an escape at `esc` can be is matched, so that the whole screen is not gone over for each: up to the
+        // next ESC, and with it when it ends an OSC (ESC \).
+        let next = std.bytes.find_byte(bytes, esc + 1, bytes.len(), 27u8)
+        let until = if next + 1 < bytes.len() && bytes[next + 1] == '\\' { next + 2 } else { next }
+        let piece = ansi[esc..until].clone()
+        from = esc + 1
+        let groups = match gasho.re.find(escape, piece, 0) { .Some(g) => move g, .None => { continue } }
+        let whole = match groups[0] { .Some(w) => w, .None => { continue } }
         let (start, end) = whole
-        take_text(mut r, ansi[at..start].clone())
-        at = end
+        if start != 0 { continue }
+        take_text(mut r, ansi[at..esc].clone())
+        at = esc + end
+        from = at
         let is_sgr = match groups[2] {
             .Some(g) => {
                 let (a, b) = g
-                ansi[a..b].clone() == "m"
+                piece[a..b].clone() == "m"
             }
             .None => false
         }
@@ -81,7 +93,7 @@ pub fn read_screen(ansi: str) -> Screen needs { gasho.c.C } {
         let params_text = match groups[1] {
             .Some(g) => {
                 let (a, b) = g
-                ansi[a..b].clone()
+                piece[a..b].clone()
             }
             .None => "".clone()
         }

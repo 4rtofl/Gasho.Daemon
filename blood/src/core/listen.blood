@@ -11,6 +11,8 @@ pub linear struct Conn {
     id: u64
     fd: std.os.Fd
     rx: std.bytes.Bytes
+    /// How much of `rx` was looked at for the end of a line.
+    seen: u64
     /// The other side closed it (or it failed).
     ended: bool
     /// Answered later: what comes on it is only looked at to see it close.
@@ -21,6 +23,8 @@ pub linear struct Listener {
     fd: std.os.Fd
     token: u64
     conns: Vec<Conn>
+    /// Lent for a connection that is gone.
+    nothing: std.bytes.Bytes
 }
 
 /// A connection that has something new (or ended).
@@ -36,7 +40,7 @@ const MAX_KEPT: u64 = 4194304
 pub fn serve<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move fd: std.os.Fd) -> Listener needs { std.sys.Poll } {
     let token = gasho.rt.token(mut l)
     let _ = gasho.rt.watch(mut l, token, fd.borrow())
-    Listener { fd: fd, token: token, conns: Vec.new() }
+    Listener { fd: fd, token: token, conns: Vec.new(), nothing: std.bytes.Bytes.new() }
 }
 
 /// What Ready(token) means for this listener: None when the token is not one of its own, or nothing is to be done.
@@ -48,7 +52,7 @@ pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.
                 gasho.c.keep_nagle(fd.borrow().raw_fd())
                 let id = gasho.rt.token(mut l)
                 let _ = gasho.rt.watch(mut l, id, fd.borrow())
-                s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), ended: false, held: false })
+                s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), seen: 0, ended: false, held: false })
             }
             .Err(_) => {}
         }
@@ -63,6 +67,7 @@ pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.
     s.conns[at].rx.push_bytes(chunk.view_of())
     if s.conns[at].held {
         s.conns[at].rx.clear()
+        s.conns[at].seen = 0
         if !ended { return .None }
     }
     if ended || s.conns[at].rx.len() > MAX_KEPT {
@@ -81,11 +86,24 @@ priv fn Listener.index(s: Listener, id: u64) -> Option<u64> {
 }
 
 /// What the connection has sent so far.
-pub fn Listener.received(s: Listener, id: u64) -> Vec<u8> {
-    match s.index(id) {
-        .Some(i) => std.slice.to_vec(s.conns[i].rx.view_of())
-        .None => Vec.new()
+/// What the connection has sent, lent: nothing of it is copied.
+pub fn Listener.received(s: Listener, id: u64) -> [u8] from { s } {
+    if s.index(id) is .Some(i) { return s.conns[i].rx.view_of() }
+    s.nothing.view_of()
+}
+
+/// Where the first line ends, if it does: only what came since the last look is searched.
+pub fn Listener.line_end(mut s: Listener, id: u64) -> Option<u64> {
+    let i = match s.index(id) { .Some(i) => i, .None => { return .None } }
+    let len = s.conns[i].rx.len()
+    for k in s.conns[i].seen..len {
+        if s.conns[i].rx.view_of()[k] == '\n' {
+            s.conns[i].seen = k
+            return .Some(k)
+        }
     }
+    s.conns[i].seen = len
+    .None
 }
 
 /// The connection is answered later: `ready` tells only when it ends.
@@ -93,6 +111,7 @@ pub fn Listener.hold(mut s: Listener, id: u64) {
     if s.index(id) is .Some(i) {
         s.conns[i].held = true
         s.conns[i].rx.clear()
+        s.conns[i].seen = 0
     }
 }
 
@@ -128,7 +147,7 @@ priv fn close_conn<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move c: 
 }
 
 pub fn Listener.close<E: ?Discard + std.Portable>(move s: Listener, mut l: gasho.rt.Loop<E>) needs { std.sys.Net, std.sys.Poll } {
-    let Listener { fd, token: _, conns } = move s
+    let Listener { fd, token: _, conns, nothing: _ } = move s
     while conns.try_pop() is .Some(c) {
         close_conn(mut l, move c)
     }

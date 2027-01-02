@@ -80,9 +80,7 @@ pub fn cdp_flush(mut c: Cdp) needs { gasho.c.C } {
         if view.len() == 0 { return }
         let n = gasho.c.C.fd_write(c.fd, view)
         if n > 0 {
-            let rest = std.slice.to_vec(view[n.to_u64()..view.len()])
-            c.tx.clear()
-            c.tx.push_bytes(rest)
+            gasho.util.drop_prefix(mut c.tx, n.to_u64())
         } else {
             if !gasho.tn.is_would_block(n) { c.tx.clear() }
             return
@@ -109,18 +107,20 @@ pub fn cdp_tell(mut c: Cdp, session: Option<str>, method: str, move params: gash
 
 /// Takes the bytes that came: the whole messages among what is here, as the text of each.
 pub fn cdp_feed(mut c: Cdp, data: [u8]) -> Vec<str> {
+    // What is left from the last read has no end of a message.
+    let next = c.rx.len()
     c.rx.push_bytes(data)
     let out: Vec<str> = []
-    let all = std.slice.to_vec(c.rx.view_of())
     let from: u64 = 0
     loop {
-        let end = std.bytes.find_byte(all, from, all.len(), '\0')
-        if end == all.len() { break }
-        out.push(std.text.from_utf8_lossy(all[from..end]))
+        let view = c.rx.view_of()
+        let end = std.bytes.find_byte(view, next, view.len(), '\0')
+        if end == view.len() { break }
+        out.push(std.text.from_utf8_lossy(view[from..end]))
         from = end + 1
+        next = from
     }
-    c.rx.clear()
-    c.rx.push_bytes(all[from..all.len()])
+    gasho.util.drop_prefix(mut c.rx, from)
     out
 }
 

@@ -234,9 +234,11 @@ priv fn take(mut a: Asked) needs { gasho.c.C } {
         a.answer = .Some(.Err(RequestError { gone: false, message: "${a.socket} closed the connection" }))
     } else {
         let got = n.to_u64()
+        // What came before has no end of a line.
+        let searched = a.got.len()
         a.got.push_bytes(buf[0..got])
         let view = a.got.view_of()
-        let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+        let end = std.bytes.find_byte(view, searched, view.len(), '\n')
         if end == view.len() { return }
         let answer = answered(view[0..end], a.socket)
         a.answer = .Some(move answer)

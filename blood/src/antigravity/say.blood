@@ -374,6 +374,11 @@ priv fn read_images(input: AgyInput) -> Result<AgyInput, str> needs { std.sys.Fs
     .Ok(out)
 }
 
+/// Whether the next input of its queue can be sent now.
+priv fn ready(x: Session) -> bool {
+    !x.sending && x.holding == 0 && !x.hibernated && x.opening == 0 && x.conn != 0 && !x.saved.queue.is_empty()
+}
+
 /// Sends what waits in the session's queue, one after the other.
 pub fn Sessions.send_waiting(s: Sessions, id: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     loop {
@@ -381,14 +386,15 @@ pub fn Sessions.send_waiting(s: Sessions, id: str) needs { std.sys.Fs, std.sys.T
         let taken: Option<Taken> = .None
         s.inner.with_mutex { mut i =>
             if i.index_of(id) is .Some(k) {
-                let x = i.sessions[k].clone()
-                if !x.sending && x.holding == 0 && !x.hibernated && x.opening == 0 && x.conn != 0 && !x.saved.queue.is_empty() {
-                    let input = x.saved.queue[0].clone()
-                    let _ = try x.saved.queue.remove(0)
-                    x.sending = true
-                    x.prompts += 1
-                    taken = .Some(Taken { conn: x.conn, input: input, serial: x.serial, prompt: x.prompts })
-                    i.sessions[k] = x
+                if ready(i.sessions[k]) {
+                    match try i.sessions[k].saved.queue.remove(0) {
+                        .Ok(input) => {
+                            i.sessions[k].sending = true
+                            i.sessions[k].prompts += 1
+                            taken = .Some(Taken { conn: i.sessions[k].conn, input: move input, serial: i.sessions[k].serial, prompt: i.sessions[k].prompts })
+                        }
+                        .Err(_) => {}
+                    }
                 }
             }
         }
@@ -457,6 +463,52 @@ priv struct Sending {
     gone: bool = false
 }
 
+/// Records the input in the session as its turn goes on with it; returns what was appended.
+priv fn take_input(mut t: Session, input: AgyInput, shown: Vec<gasho.proto.TranscriptBlock>, prompt: u64, command: bool, mut x: Sending) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    x.ran = std.mem.replace(mut t.saved.shell_said, Vec.new())
+    let appended = t.flushed()
+    // Sent while the agent works: it takes it into the turn going on (queued).
+    let working = t.turn.is_some()
+    if t.record(.User, shown, false) is .Some(recorded) {
+        let e = recorded.clone()
+        if working {
+            e.queued = .Some(true)
+            if !t.saved.entries.is_empty() {
+                let last = t.saved.entries.len() - 1
+                if t.saved.entries[last].uuid == e.uuid { t.saved.entries[last] = e.clone() }
+            }
+        }
+        appended.push(e)
+    }
+    if input.simplify is .Some(on) {
+        t.saved.simplify = on
+        t.info.simplify = if on { .Some(true) } else { .None }
+    }
+    t.turn = .Some(prompt)
+    t.last_said = .None
+    t.spent = .None
+    t.touch()
+    t.status()
+    if t.saved.auto_name && t.saved.name.is_none() {
+        if gasho.codex.sessions.name_line(input.text) is .Some(line) {
+            if gasho.dialogs.title_name(line) is .Some(n) {
+                t.saved.name = .Some(n.clone())
+                t.info.name = .Some(n.clone())
+                t.saved.auto_name = false
+                x.named = true
+            }
+        }
+    }
+    let due = gasho.orchestration.switched_due(t.saved.switched)
+    if !command && due.is_some() {
+        x.due = due.clone()
+        t.saved.switched = gasho.managed.Switched { off: t.saved.switched.off, tell: .None }
+    }
+    x.cwd = t.info.cwd.clone()
+    x.simplify = t.saved.simplify
+    appended
+}
+
 /// Sends an input taken from the queue; false (and it goes back to the queue) when the agent no longer runs.
 pub fn Sessions.send_prompt(s: Sessions, id: str, serial: u64, conn: u64, input: AgyInput, prompt: u64) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let blocks: Vec<gasho.json.Value> = Vec.new()
@@ -501,50 +553,7 @@ pub fn Sessions.send_prompt(s: Sessions, id: str, serial: u64, conn: u64, input:
                     i.sessions[k].saved.queue = rest
                     x.gone = true
                 } else {
-                    let t = i.sessions[k].clone()
-                    x.ran = t.saved.shell_said.clone()
-                    t.saved.shell_said = Vec.new()
-                    let appended = t.flushed()
-                    // Sent while the agent works: it takes it into the turn going on (queued).
-                    let working = t.turn.is_some()
-                    if t.record(.User, shown, false) is .Some(recorded) {
-                        let e = recorded.clone()
-                        if working {
-                            e.queued = .Some(true)
-                            if !t.saved.entries.is_empty() {
-                                let last = t.saved.entries.len() - 1
-                                if t.saved.entries[last].uuid == e.uuid { t.saved.entries[last] = e.clone() }
-                            }
-                        }
-                        appended.push(e)
-                    }
-                    if input.simplify is .Some(on) {
-                        t.saved.simplify = on
-                        t.info.simplify = if on { .Some(true) } else { .None }
-                    }
-                    t.turn = .Some(prompt)
-                    t.last_said = .None
-                    t.spent = .None
-                    t.touch()
-                    t.status()
-                    if t.saved.auto_name && t.saved.name.is_none() {
-                        if gasho.codex.sessions.name_line(input.text) is .Some(line) {
-                            if gasho.dialogs.title_name(line) is .Some(n) {
-                                t.saved.name = .Some(n.clone())
-                                t.info.name = .Some(n.clone())
-                                t.saved.auto_name = false
-                                x.named = true
-                            }
-                        }
-                    }
-                    let due = gasho.orchestration.switched_due(t.saved.switched)
-                    if !command && due.is_some() {
-                        x.due = due.clone()
-                        t.saved.switched = gasho.managed.Switched { off: t.saved.switched.off, tell: .None }
-                    }
-                    x.cwd = t.info.cwd.clone()
-                    x.simplify = t.saved.simplify
-                    i.sessions[k] = t
+                    let appended = take_input(mut i.sessions[k], input, shown, prompt, command, mut x)
                     s.appended_locked(mut i, k, appended)
                 }
             }
@@ -606,52 +615,56 @@ priv struct TurnEnd {
     done: bool = false
 }
 
+/// Ends the turn of `x` with the answer to its prompt; returns what was appended.
+priv fn end_turn(mut x: Session, f: Flavor, id: str, answer: Result<gasho.json.Value, gasho.codex.rpc.RpcError>, mut t: TurnEnd) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    t.done = true
+    let appended = x.flushed()
+    let events: Vec<(str, Option<str>)> = Vec.new()
+    match answer {
+        .Ok(a) => {
+            if a.str_at("stopReason") == .Some("cancelled".clone()) {
+                push_some(mut appended, x.record(.System, blocks1(text_block("割り込まれました")), true))
+                events.push(("Stop".clone(), .Some("割り込まれました".clone())))
+            } else {
+                let said: Option<str> = match x.last_said { .Some(v) => .Some(gasho.util.clip(v, MAX_SUMMARY)), .None => .None }
+                events.push(("Stop".clone(), said))
+                t.reply = x.last_said.clone()
+            }
+        }
+        .Err(e) => {
+            x.spent = .None
+            if e.kind == .Failed {
+                if f.kind == gasho.proto.AgentKind.Codex {
+                    if e.code == .Some(gasho.orchestration.CODEX_ACP_SPENT) { x.spent = .Some(gasho.orchestration.Hit {}) }
+                } else if f.kind == gasho.proto.AgentKind.Qwen {
+                    x.spent = gasho.orchestration.qwen_hit(e.message, e.data.clone())
+                }
+            }
+            let m = message_of(f, e)
+            push_some(mut appended, x.record_error(m))
+            events.push(("StopFailure".clone(), .Some(gasho.util.clip(m, MAX_SUMMARY))))
+        }
+    }
+    x.turn = .None
+    // What the agent still asks belongs to the turn that ended.
+    x.pending = Vec.new()
+    x.touch()
+    x.status()
+    for ev in events { t.events.push(hook_event(id, x.info.cwd, ev.0, ev.1.clone(), .None)) }
+    t.account = x.saved.account.clone()
+    appended
+}
+
 pub fn Sessions.turn_ended(s: Sessions, id: str, serial: u64, prompt: u64, answer: Result<gasho.json.Value, gasho.codex.rpc.RpcError>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let f = s.flavor_of()
     let closed = match answer { .Err(e) => e.kind == .Closed, .Ok(_) => false }
     let t = TurnEnd {}
     s.inner.with_mutex { mut i =>
         if i.find(id, serial) is .Some(k) {
-            let x = i.sessions[k].clone()
             // Answered at once as another prompt was sent while it ran: the turn goes on. The process ended: its end
             // ends the turn (on_closed), unless it has already come; then it ends here, as failed.
-            if x.turn == .Some(prompt) && !(closed && x.conn != 0) {
-                t.done = true
-                let appended = x.flushed()
-                let events: Vec<(str, Option<str>)> = Vec.new()
-                match answer {
-                    .Ok(a) => {
-                        if a.str_at("stopReason") == .Some("cancelled".clone()) {
-                            push_some(mut appended, x.record(.System, blocks1(text_block("割り込まれました")), true))
-                            events.push(("Stop".clone(), .Some("割り込まれました".clone())))
-                        } else {
-                            let said: Option<str> = match x.last_said { .Some(v) => .Some(gasho.util.clip(v, MAX_SUMMARY)), .None => .None }
-                            events.push(("Stop".clone(), said))
-                            t.reply = x.last_said.clone()
-                        }
-                    }
-                    .Err(e) => {
-                        x.spent = .None
-                        if e.kind == .Failed {
-                            if f.kind == gasho.proto.AgentKind.Codex {
-                                if e.code == .Some(gasho.orchestration.CODEX_ACP_SPENT) { x.spent = .Some(gasho.orchestration.Hit {}) }
-                            } else if f.kind == gasho.proto.AgentKind.Qwen {
-                                x.spent = gasho.orchestration.qwen_hit(e.message, e.data.clone())
-                            }
-                        }
-                        let m = message_of(f, e)
-                        push_some(mut appended, x.record_error(m))
-                        events.push(("StopFailure".clone(), .Some(gasho.util.clip(m, MAX_SUMMARY))))
-                    }
-                }
-                x.turn = .None
-                // What the agent still asks belongs to the turn that ended.
-                x.pending = Vec.new()
-                x.touch()
-                x.status()
-                for ev in events { t.events.push(hook_event(id, x.info.cwd, ev.0, ev.1.clone(), .None)) }
-                t.account = x.saved.account.clone()
-                i.sessions[k] = x
+            if i.sessions[k].turn == .Some(prompt) && !(closed && i.sessions[k].conn != 0) {
+                let appended = end_turn(mut i.sessions[k], f, id, answer, mut t)
                 if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
             }
         }

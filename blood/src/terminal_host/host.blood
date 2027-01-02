@@ -112,6 +112,8 @@ struct Conn {
     fd: i32
     /// What it sent and is not yet taken as a line.
     inbuf: std.bytes.Bytes
+    /// The bytes at the start of `inbuf` known to hold no end of a line.
+    scanned: u64
     out: std.bytes.Bytes
     sent: u64
     /// Nonzero once it is a viewer (`attach`): the newest is the highest.
@@ -551,15 +553,17 @@ priv fn handle(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Valu
 priv fn take_line(mut c: Conn) -> Option<str> {
     let view = c.inbuf.view_of()
     if view.len() == 0 { return .None }
-    let found = std.bytes.find_byte(view, 0, view.len(), '\n')
+    let found = std.bytes.find_byte(view, c.scanned, view.len(), '\n')
     let at: Option<u64> = if found == view.len() { .None } else { .Some(found) }
-    if at is .None && !c.eof { return .None }
+    if at is .None && !c.eof {
+        c.scanned = view.len()
+        return .None
+    }
     let end = at ?? view.len()
     let text = std.text.from_utf8_lossy(view[0..end])
     let from = if at is .Some(n) { n + 1 } else { view.len() }
-    let rest = std.slice.to_vec(view[from..view.len()])
-    c.inbuf.clear()
-    c.inbuf.push_bytes(rest)
+    gasho.util.drop_prefix(mut c.inbuf, from)
+    c.scanned = 0
     .Some(move text)
 }
 
@@ -645,7 +649,7 @@ priv fn accept(mut h: Host) needs { gasho.c.C } {
     if fd < 0 { return }
     let fd32 = fd.to_i32()
     gasho.c.C.fd_nonblock(fd32, 1u8)
-    h.conns.push(Conn { fd: fd32, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0u64, viewer: 0u64, cols: 0u64, rows: 0u64, eof: false, broken: false, last: false, shut: false, keys: Vec.new(), keys_due: 0u64, typing: false })
+    h.conns.push(Conn { fd: fd32, inbuf: std.bytes.Bytes.new(), scanned: 0u64, out: std.bytes.Bytes.new(), sent: 0u64, viewer: 0u64, cols: 0u64, rows: 0u64, eof: false, broken: false, last: false, shut: false, keys: Vec.new(), keys_due: 0u64, typing: false })
 }
 
 /// Closes what has ended: once everything it was owed has gone.

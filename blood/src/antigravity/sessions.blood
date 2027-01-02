@@ -1033,31 +1033,33 @@ pub fn Sessions.sessions(s: Sessions) -> Vec<gasho.proto.SessionInfo> {
     let as_codex = s.flavor_of().as_codex
     s.inner.with_mutex { mut i =>
         let out: Vec<gasho.proto.SessionInfo> = Vec.new()
-        for k in 0..i.sessions.len() {
-            let x = i.sessions[k].clone()
-            let info = x.info.clone()
-            info.orchestration = match x.orchestration() { .Some(on) => if on { .Some(true) } else { .None }, .None => .None }
-            if as_codex {
-                info.codex_limits = match i.limits.lookup(account_key(x.saved.account)) { .Some(l) => .Some(l.clone()), .None => .None }
-            }
-            info.pending_inputs = if x.saved.queue.is_empty() { .None } else { .Some(x.saved.queue.len().to_i64()) }
-            info.queued_inputs = .Some(waiting_of(x))
-            info.permission_requests = if x.pending.is_empty() {
-                .None
-            } else {
-                let p: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
-                for y in x.pending { p.push(y.info.clone()) }
-                .Some(p)
-            }
-            if x.hibernated {
-                info.status = gasho.proto.SessionStatus.Idle
-                info.hibernation = .Some(if x.opening != 0 { gasho.proto.SessionInfoHibernation.Resuming } else { gasho.proto.SessionInfoHibernation.Hibernated })
-                info.resume_error = x.resume_error.clone()
-            }
-            out.push(info)
-        }
+        for x in i.sessions { out.push(info_of(x, as_codex, i.limits)) }
         out
     }
+}
+
+/// A session as the lists show it: nothing of its conversation is copied.
+priv fn info_of(x: Session, as_codex: bool, limits: Map<str, gasho.proto.CodexLimits>) -> gasho.proto.SessionInfo {
+    let info = x.info.clone()
+    info.orchestration = match x.orchestration() { .Some(on) => if on { .Some(true) } else { .None }, .None => .None }
+    if as_codex {
+        info.codex_limits = match limits.lookup(account_key(x.saved.account)) { .Some(l) => .Some(l.clone()), .None => .None }
+    }
+    info.pending_inputs = if x.saved.queue.is_empty() { .None } else { .Some(x.saved.queue.len().to_i64()) }
+    info.queued_inputs = .Some(waiting_of(x))
+    info.permission_requests = if x.pending.is_empty() {
+        .None
+    } else {
+        let p: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+        for y in x.pending { p.push(y.info.clone()) }
+        .Some(p)
+    }
+    if x.hibernated {
+        info.status = gasho.proto.SessionStatus.Idle
+        info.hibernation = .Some(if x.opening != 0 { gasho.proto.SessionInfoHibernation.Resuming } else { gasho.proto.SessionInfoHibernation.Hibernated })
+        info.resume_error = x.resume_error.clone()
+    }
+    info
 }
 
 /// The requests the session waits on, as `gasho-daemon session list` tells them: its permission_requests, with the

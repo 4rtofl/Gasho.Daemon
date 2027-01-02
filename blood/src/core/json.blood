@@ -634,7 +634,7 @@ pub fn Value.same(a: Value, b: Value) -> bool {
                 let keys = x.keys_view()
                 let vals = x.values_view()
                 for i in 0..keys.len() {
-                    match y.get_cloned_str(keys[i]) {
+                    match y.get_view_str(keys[i]) {
                         .Some(other) => {
                             if !vals[i].same(other) { return false }
                         }
@@ -706,20 +706,13 @@ pub fn is_object(v: Value) -> bool {
 
 /// Removes a member of an object, keeping the order of the others.
 pub fn Value.remove_key(mut v: Value, key: str) {
-    let next: Option<Value> = .None
-    match v {
+    match move v {
         .Obj(m) => {
-            let out: Map<str, Value> = Map.new()
-            let keys = m.keys_view()
-            let values = m.values_view()
-            for i in 0..keys.len() {
-                if keys[i] != key {
-                    let _ = out.put(keys[i].clone(), values[i].clone())
-                }
-            }
-            next = .Some(Value.Obj(move out))
+            let _ = m.shift_remove(key.clone())
+            v = Value.Obj(move m)
         }
-        _ => {}
+        other => {
+            v = move other
+        }
     }
-    if move next is .Some(n) { v = move n }
 }

@@ -206,7 +206,7 @@ priv fn write(v: gasho.json.Value, indent: Option<u64>, mut out: str) {
                 pad(indent, 1, mut out)
                 quote(ks[n], mut out)
                 out.push(if indent.is_some() { ": " } else { ":" })
-                if o.get_cloned_str(ks[n]) is .Some(x) { write(x, deeper(indent), mut out) }
+                if o.get_view_str(ks[n]) is .Some(x) { write(x, deeper(indent), mut out) }
             }
             if !ks.is_empty() { pad(indent, 0, mut out) }
             out.push("}")

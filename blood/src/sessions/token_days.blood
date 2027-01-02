@@ -115,9 +115,8 @@ pub fn TokenDays.record(mut s: TokenDays, session_id: str, days: Vec<(str, i64)>
         }
         if kept == .Some(tokens) { continue }
         // In place: the sessions keep their order.
-        let of_session = s.sessions.lookup(session_id) ?? Map.new()
-        of_session.insert(day.clone(), tokens)
-        s.sessions.insert(session_id.clone(), move of_session)
+        if !s.sessions.contains_str(session_id) { let _ = s.sessions.insert(session_id.clone(), Map.new()) }
+        let _ = s.sessions.modify(session_id, { mut m => let _ = m.insert(day.clone(), tokens) })
         let _ = s.changed.insert(move day)
         s.unsaved = true
     }

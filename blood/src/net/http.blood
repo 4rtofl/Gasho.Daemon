@@ -316,20 +316,17 @@ priv fn exchange(mut conn: gasho.net.Conn, u: Url, method: str, headers: Vec<Hea
     let no_body = method == "HEAD" || status == 204 || status == 304
     if no_body {
     } else if chunked {
+        let chunks = Chunks.new()
         while true {
-            match dechunk(rx.view_of()[at..rx.len()], max_body)? {
-                .Some(d) => {
-                    data = d
-                    break
-                }
-                .None => {}
-            }
+            if chunks.take(rx.view_of()[at..rx.len()], max_body)? { break }
             match conn.recv(mut rx, deadline)? {
                 .Data => {}
                 .Closed => { fail gasho.net.Bad { message: "the answer ended too early" } }
                 .Timeout => { fail gasho.net.Bad { message: "timed out" } }
             }
         }
+        let Chunks { at: _, out: taken } = move chunks
+        data = move taken
     } else {
         let want: Option<u64> = .None
         if length is .Some(l) {
@@ -379,24 +376,34 @@ pub fn find_head_end(b: [u8]) -> Option<u64> {
     .None
 }
 
-/// The body of a chunked message, once all of it is there.
-pub fn dechunk(b: [u8], max_body: u64) -> Option<Vec<u8>> fails { gasho.net.Bad } {
-    let at: u64 = 0
-    let out: Vec<u8> = []
+/// How far a chunked body has been read: `at` is the start of the first chunk not taken yet.
+pub struct Chunks {
+    pub at: u64
+    pub out: Vec<u8>
+}
+
+pub fn Chunks.new() -> Chunks {
+    Chunks { at: 0u64, out: Vec.new() }
+}
+
+/// Takes the chunks that are whole in `b`, the body so far; whether the last one was among them. Each call goes on where
+/// the last one stopped.
+pub fn Chunks.take(mut c: Chunks, b: [u8], max_body: u64) -> bool fails { gasho.net.Bad } {
     while true {
+        let at = c.at
         let end = at
         while end + 1 < b.len() && !(b[end] == '\r' && b[end + 1] == '\n') { end += 1 }
-        if end + 1 >= b.len() { return .None }
+        if end + 1 >= b.len() { return false }
         let size: u64 = 0
         let digits: u64 = 0
         for i in at..end {
-            let c = b[i]
-            let v: u8 = if c >= '0' && c <= '9' {
-                c - '0'
-            } else if c >= 'a' && c <= 'f' {
-                c - 'a' + 10
-            } else if c >= 'A' && c <= 'F' {
-                c - 'A' + 10
+            let d = b[i]
+            let v: u8 = if d >= '0' && d <= '9' {
+                d - '0'
+            } else if d >= 'a' && d <= 'f' {
+                d - 'a' + 10
+            } else if d >= 'A' && d <= 'F' {
+                d - 'A' + 10
             } else {
                 break
             }
@@ -406,13 +413,21 @@ pub fn dechunk(b: [u8], max_body: u64) -> Option<Vec<u8>> fails { gasho.net.Bad 
         }
         if digits == 0 { fail gasho.net.Bad { message: "a chunk has no size" } }
         at = end + 2
-        if size == 0 { return .Some(move out) }
-        if at + size + 2 > b.len() { return .None }
+        if size == 0 { return true }
+        if at + size + 2 > b.len() { return false }
         for i in at..(at + size) {
-            out.push(b[i])
+            c.out.push(b[i])
         }
-        if out.len() > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
-        at += size + 2
+        if c.out.len() > max_body { fail gasho.net.Bad { message: "the answer is larger than $max_body bytes" } }
+        c.at = at + size + 2
     }
-    .None
+    false
+}
+
+/// The body of a chunked message, once all of it is there.
+pub fn dechunk(b: [u8], max_body: u64) -> Option<Vec<u8>> fails { gasho.net.Bad } {
+    let c = Chunks.new()
+    if !c.take(b, max_body)? { return .None }
+    let Chunks { at: _, out } = move c
+    .Some(move out)
 }

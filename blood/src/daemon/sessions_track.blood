@@ -314,13 +314,17 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
     }
     follow_new_ids(mut d, rows)
     let seen: Set<str> = std.Set.new()
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for r in 0..rows.len() {
         let id = match rows[r].session_id { .Some(x) => x.clone(), .None => { continue } }
         let cwd = match rows[r].cwd { .Some(x) => x.clone(), .None => { continue } }
         if id.is_empty() || cwd.is_empty() || runs_for_plugin(d, cwd, id) { continue }
         seen.insert(id.clone())
         if hibernated_row(mut d, rows[r]) { continue }
-        if tracked_index(d, id).is_none() { d.sessions.tracked.push(new_session(id, cwd)) }
+        if !tracked.contains(id) {
+            let _ = tracked.put(id.clone(), d.sessions.tracked.len())
+            d.sessions.tracked.push(new_session(id, cwd))
+        }
         update_session(mut d, mut l, id, rows[r])
     }
     // A hibernated session's conversation can still be read.
@@ -453,13 +457,8 @@ pub fn emit_sessions(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
     let sessions = sessions_view(mut d, move tracked)
     see_subtasks(mut d, sessions)
     // The latest activity first (stable).
-    let ordered: Vec<gasho.proto.SessionInfo> = []
-    for s in move sessions {
-        let at = s.last_activity_at ?? 0i64
-        let k: u64 = 0
-        while k < ordered.len() && (ordered[k].last_activity_at ?? 0i64) >= at { k += 1 }
-        let _ = try ordered.insert(k, move s)
-    }
+    let ordered = move sessions
+    ordered.sort_by({ a, b => (b.last_activity_at ?? 0i64).cmp(a.last_activity_at ?? 0i64) })
     gasho.daemon.plugins.sessions_sent(mut d, ordered)
     if !d.hub.connected() { return }
     let m = d.sessions.sent.next(move ordered, std.sys.Clock.now())
@@ -467,9 +466,12 @@ pub fn emit_sessions(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
 }
 
 pub fn emit_repos(mut d: gasho.daemon.Daemon) {
-    let json = ""
-    for r in d.sessions.registered_repos { json = "$json${gasho.json.write(gasho.proto.RegisteredRepo.write(r))}," }
-    let json = "[$json]"
+    let json = "[".clone()
+    for r in d.sessions.registered_repos {
+        json.push(gasho.json.write(gasho.proto.RegisteredRepo.write(r)))
+        json.push(",")
+    }
+    json.push("]")
     if json == d.sessions.repos_sent || !d.hub.connected() { return }
     d.sessions.repos_sent = move json
     let repos = d.sessions.registered_repos.clone()
@@ -511,7 +513,7 @@ pub fn folder_repos_read(mut d: gasho.daemon.Daemon, move repos: Vec<gasho.proto
 
 priv fn repos_text(repos: Vec<gasho.proto.FolderRepo>) -> str {
     let out = ""
-    for r in repos { out = "$out${r.path}=${r.worktree_count};" }
+    for r in repos { out.push("${r.path}=${r.worktree_count};") }
     out
 }
 

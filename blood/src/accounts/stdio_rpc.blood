@@ -23,6 +23,8 @@ pub struct Rpc {
     pid: u32
     bin: str
     buf: std.bytes.Bytes
+    /// The bytes at the start of `buf` known to hold no end of a line.
+    scanned: u64
     next: u64
     notifications: Vec<Notification>
     ended: bool
@@ -84,7 +86,7 @@ priv fn spawn_rpc(bin: str, what: str, move command: std.sys.Command, acp: bool)
         .Err(e) => { fail Refused { message: "$what: ${gasho.fsx.rust_error(e.kind)}" } }
     }
     let pid = child.pid()
-    Rpc { child: move child, pid: pid, bin: bin.clone(), buf: std.bytes.Bytes.new(), next: 0u64, notifications: Vec.new(), ended: false, acp: acp }
+    Rpc { child: move child, pid: pid, bin: bin.clone(), buf: std.bytes.Bytes.new(), scanned: 0u64, next: 0u64, notifications: Vec.new(), ended: false, acp: acp }
 }
 
 /// Starts codex-acp with `env` alone, in no folder of a session's, and initializes it with `hello`.
@@ -126,7 +128,8 @@ priv fn Rpc.line(mut r: Rpc, ms: u64) -> Option<str> needs { std.sys.Process, st
     loop {
         let all = r.buf.view_of()
         let end: Option<u64> = .None
-        for i in 0..all.len() {
+        // What was searched already has no end of a line.
+        for i in r.scanned..all.len() {
             if all[i] == '\n' {
                 end = .Some(i)
                 break
@@ -134,11 +137,11 @@ priv fn Rpc.line(mut r: Rpc, ms: u64) -> Option<str> needs { std.sys.Process, st
         }
         if end is .Some(i) {
             let line = std.text.from_utf8_lossy(all[0..i])
-            let rest = std.bytes.Bytes.new()
-            rest.push_bytes(all[i + 1..all.len()])
-            r.buf = move rest
+            gasho.util.drop_prefix(mut r.buf, i + 1)
+            r.scanned = 0
             return .Some(line)
         }
+        r.scanned = all.len()
         if r.ended || std.sys.Clock.now() >= deadline { return .None }
         match try { r.child.read_stdout_within(mut r.buf, 20000000u64)? } {
             .Ok(n) => { if n == 0 { r.ended = true } }
@@ -267,7 +270,7 @@ pub fn Rpc.has_ended(r: Rpc) -> bool { r.ended && r.notifications.is_empty() }
 
 /// Stops the app-server, and what it started (its group).
 pub fn Rpc.close(move r: Rpc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let Rpc { child, pid, bin: _, buf: _, next: _, notifications: _, ended: _, acp: _ } = move r
+    let Rpc { child, pid, bin: _, buf: _, scanned: _, next: _, notifications: _, ended: _, acp: _ } = move r
     let _ = gasho.c.C.kill(-(pid.to_i32()), 9i32)
     let c = move child
     let _ = try c.wait_within(5000000000u64)

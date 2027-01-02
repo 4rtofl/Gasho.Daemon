@@ -176,9 +176,7 @@ priv fn Sessions.attach_relays(s: Sessions, ids: Vec<Loaded>) needs { std.sys.Fs
                 found = .Some(by.len() - 1)
             }
             if found is .Some(k) {
-                let r = by[k].clone()
-                r.sessions.push(x.clone())
-                by[k] = r
+                by[k].sessions.push(x.clone())
             }
         }
     }
@@ -364,11 +362,10 @@ priv fn Sessions.attached(s: Sessions, name: str, move a: gasho.acp.relay.Attach
         }
         for x in sessions {
             if i.find(x.id, x.serial) is .Some(k) {
-                let y = i.sessions[k].clone()
-                y.conn = conn
-                y.hibernated = false
-                y.resume_error = .None
-                y.take_kept()
+                i.sessions[k].conn = conn
+                i.sessions[k].hibernated = false
+                i.sessions[k].resume_error = .None
+                i.sessions[k].take_kept()
                 for m in hello.inflight {
                     if m.str_at("method") != .Some("session/prompt".clone()) { continue }
                     let asked = match m.get("params") { .Some(p) => p.str_at("sessionId"), .None => Option<str>.None }
@@ -378,9 +375,9 @@ priv fn Sessions.attached(s: Sessions, name: str, move a: gasho.acp.relay.Attach
                         for j in 0..numbers.len() {
                             if numbers[j] == number && !chosen.contains(j) {
                                 chosen.push(j)
-                                y.prompts += 1
-                                y.turn = .Some(y.prompts)
-                                turns.push(Turned { id: x.id.clone(), serial: x.serial, prompt: y.prompts })
+                                i.sessions[k].prompts += 1
+                                i.sessions[k].turn = .Some(i.sessions[k].prompts)
+                                turns.push(Turned { id: x.id.clone(), serial: x.serial, prompt: i.sessions[k].prompts })
                                 break
                             }
                         }
@@ -392,12 +389,11 @@ priv fn Sessions.attached(s: Sessions, name: str, move a: gasho.acp.relay.Attach
                     for t in turns { if t.id == x.id { turning = true } }
                     if !turning { rereads.push(x.clone()) }
                 } else if hello.lost {
-                    let appended = y.flushed()
-                    push_some(mut appended, y.record(.System, blocks1(text_block(RELAY_GAP)), false))
+                    let appended = i.sessions[k].flushed()
+                    push_some(mut appended, i.sessions[k].record(.System, blocks1(text_block(RELAY_GAP)), false))
                     gaps.push((x.id.clone(), appended))
                 }
-                y.status()
-                i.sessions[k] = y
+                i.sessions[k].status()
             }
         }
     }
@@ -452,26 +448,24 @@ pub fn Sessions.read_again(s: Sessions, id: str, serial: u64) needs { std.sys.Fs
     s.inner.with_mutex { mut i =>
         if i.find(id, serial) is .Some(k) {
             there = true
-            let x = i.sessions[k].clone()
-            let appended = x.flushed()
+            let appended = i.sessions[k].flushed()
             match read {
                 .Ok(replayed) => {
-                    let again = last_turn_again(x.saved.entries, x.saved.dropped_said, replayed.clone())
-                    push_some(mut appended, x.record(.System, blocks1(text_block(RELAY_READ_AGAIN)), false))
+                    let again = last_turn_again(i.sessions[k].saved.entries, i.sessions[k].saved.dropped_said, replayed.clone())
+                    push_some(mut appended, i.sessions[k].record(.System, blocks1(text_block(RELAY_READ_AGAIN)), false))
                     let at = gasho.time.now_ms()
                     for n in 0..again.len() {
                         let e = again[n].clone()
                         e.uuid = "$id:again:$at:$n"
-                        x.keep(e.clone())
+                        i.sessions[k].keep(e.clone())
                         appended.push(e)
                     }
                 }
                 .Err(e) => {
                     failed = .Some(e.clone())
-                    push_some(mut appended, x.record(.System, blocks1(text_block(RELAY_GAP)), false))
+                    push_some(mut appended, i.sessions[k].record(.System, blocks1(text_block(RELAY_GAP)), false))
                 }
             }
-            i.sessions[k] = x
             if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
         }
     }
@@ -485,8 +479,9 @@ pub fn Sessions.detach_all(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std
     gasho.c.C.counter_set(s.exiting, 1)
     let conns: Vec<u64> = Vec.new()
     s.inner.with_mutex { mut i =>
+        let seen: Set<u64> = Set.new()
         for x in i.sessions {
-            if x.conn != 0 && !conns.contains(x.conn) { conns.push(x.conn) }
+            if x.conn != 0 && seen.insert(x.conn) { conns.push(x.conn) }
         }
     }
     // All at once: one relay that does not answer (DETACH_WAIT_MS) does not hold up the others.

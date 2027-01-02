@@ -535,10 +535,9 @@ test "the clean up at the start removes only what has the shape of a copys" {
         lt_mkdirs(no_copy)
         lt_write("$no_copy/notes.txt", "")
         lt_mkdirs("$copies/notes")
-        // No session of agy is started here: the Antigravity session a1 is given to the job.
-        let job = sweep_job(d)
-        job.sessions.push("a1".clone())
-        gasho.ask_copy.sweep(move job)
+        // The Antigravity session a1, as the file of the sessions keeps it.
+        lt_write("${d.cfg.state_dir}/antigravity-sessions.json", "[{\"sessionId\":\"a1\",\"cwd\":\"/work/app\",\"launchedAt\":1,\"model\":\"gemini-b\"}]")
+        gasho.ask_copy.sweep(sweep_job(d))
         assert ac_joined(copies) == "55555555-5555-4555-8555-555555555555,notes"
         assert ac_joined("${x.f.claude_dir}/projects") == "-work-app"
         assert lt_read(ac_transcript(x)) == AC_TRANSCRIPT

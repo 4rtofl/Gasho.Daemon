@@ -51,10 +51,11 @@ pub fn screens_to_read(d: gasho.daemon.Daemon, only: Only) -> bool {
 /// The sessions whose screen is read now: not hibernated, tracked, and not typed into.
 pub fn screen_targets(mut d: gasho.daemon.Daemon, only: Only) -> Vec<ScreenTarget> {
     let out: Vec<ScreenTarget> = []
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for m in d.sessions.managed.list {
         if !only.all && !only.ids.contains(m.session_id) { continue }
         if m.hibernated.is_some() || d.sessions.launch.flushing.contains(m.terminal) { continue }
-        let t = match tracked_index(d, m.session_id) { .Some(t) => t, .None => { continue } }
+        let t = match tracked.lookup(m.session_id) { .Some(t) => t, .None => { continue } }
         out.push(ScreenTarget { id: m.session_id.clone(), terminal: m.terminal.clone(), planned: d.sessions.tracked[t].plan })
     }
     out
@@ -104,8 +105,9 @@ pub fn late_picker_to_close(mut d: gasho.daemon.Daemon, id: str, terminal: str, 
 pub fn probe_at(mut d: gasho.daemon.Daemon, unanswered: Vec<str>) -> Option<ProbeAt> needs { std.sys.Clock } {
     let now = gasho.time.now_ms()
     let all: Vec<gasho.sessions.models.Candidate> = []
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for m in d.sessions.managed.list {
-        let idle = match tracked_index(d, m.session_id) { .Some(t) => d.sessions.tracked[t].status is .Idle, .None => false }
+        let idle = match tracked.lookup(m.session_id) { .Some(t) => d.sessions.tracked[t].status is .Idle, .None => false }
         all.push(gasho.sessions.models.Candidate {
             session_id: m.session_id.clone(),
             terminal: m.terminal.clone(),

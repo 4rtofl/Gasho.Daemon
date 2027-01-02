@@ -577,6 +577,8 @@ priv struct Serving {
     relayed: bool
     next_id: u64
     inbuf: std.bytes.Bytes
+    /// How much of `inbuf` is known to hold no newline: a long line is not searched again for each piece of it.
+    scanned: u64
     out: std.bytes.Bytes
     sent: u64
     /// Nothing more is queued: the write side closes once `out` is written.
@@ -592,7 +594,7 @@ priv struct Serving {
 
 priv fn run_acp(move s: AcpStart) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C } {
     let AcpStart { read, write, child, relayed, next_id, waiting, inbuf, going, hear, cmd, wake_read, wake_write, state, name } = move s
-    let v = Serving { read: read, write: write, child: child, relayed: relayed, next_id: next_id, inbuf: move inbuf, out: std.bytes.Bytes.new(), sent: 0, shut: false, shut_by: 0, going: going, kill_at: 0, cancelled: Vec.new() }
+    let v = Serving { read: read, write: write, child: child, relayed: relayed, next_id: next_id, inbuf: move inbuf, scanned: 0, out: std.bytes.Bytes.new(), sent: 0, shut: false, shut_by: 0, going: going, kill_at: 0, cancelled: Vec.new() }
     serve_acp(mut v, mut waiting, hear, cmd, wake_read, name)
     // Not a close: a relay that let this connection go (another gasho-daemon attached) goes on.
     v.shut = true
@@ -822,7 +824,7 @@ priv fn lines_of(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.Si
     let at: u64 = 0
     loop {
         let view = v.inbuf.view_of()
-        let end = std.bytes.find_byte(view, at, view.len(), '\n')
+        let end = std.bytes.find_byte(view, if at > v.scanned { at } else { v.scanned }, view.len(), '\n')
         if end >= view.len() && !(rest && at < view.len()) { break }
         let stop = if end < view.len() { end } else { view.len() }
         let cut = if stop > at && view[stop - 1] == '\r' { stop - 1 } else { stop }
@@ -838,6 +840,7 @@ priv fn lines_of(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.Si
         left.push_bytes(v.inbuf.view_of()[at..v.inbuf.len()])
         v.inbuf = move left
     }
+    v.scanned = v.inbuf.len()
     true
 }
 

@@ -203,9 +203,14 @@ pub fn Inner.insert(mut i: Inner, move s: Session) {
 pub fn Inner.forget_early(mut i: Inner, conn: u64) -> Vec<gasho.acp.rpc.Incoming> {
     for k in 0..i.early.len() {
         if i.early[k].conn == conn {
-            let heard = i.early[k].heard.clone()
-            let _ = try i.early.remove(k)
-            return heard
+            // Moved out, not copied.
+            match try i.early.remove(k) {
+                .Ok(e) => {
+                    let Early { conn: _, heard } = move e
+                    return heard
+                }
+                .Err(_) => break
+            }
         }
     }
     Vec.new()
@@ -430,11 +435,15 @@ pub fn Session.record_error(mut s: Session, text: str) -> Option<gasho.proto.Tra
 }
 
 pub fn Session.put(mut s: Session, entry: gasho.proto.TranscriptEntry) -> Option<gasho.proto.TranscriptEntry> {
-    if s.replay is .Some(r) {
-        let all = r.clone()
-        all.push(entry.clone())
-        s.replay = .Some(all)
-        return .None
+    // The list is taken out, added to and put back: nothing of it is copied.
+    match std.mem.replace(mut s.replay, .None) {
+        .Some(r) => {
+            let all = move r
+            all.push(entry.clone())
+            s.replay = .Some(move all)
+            return .None
+        }
+        .None => {}
     }
     s.keep(entry)
     .Some(entry.clone())
@@ -453,19 +462,21 @@ pub fn Session.keep(mut s: Session, entry: gasho.proto.TranscriptEntry) {
             break
         }
     }
-    let gone: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-    let rest: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-    for i in 0..n {
-        if i < cut { gone.push(s.saved.entries[i].clone()) } else { rest.push(s.saved.entries[i].clone()) }
+    let said: u64 = 0
+    for i in 0..cut {
+        if said_by_person(s.saved.entries[i]) { said += 1 }
     }
-    s.saved.entries = rest
-    s.saved.dropped += gone.len()
-    s.saved.dropped_said += count_said(gone)
-    if s.older is .Some(o) {
-        let all = o.clone()
-        for e in gone { all.push(e.clone()) }
-        s.older = .Some(all)
+    s.saved.dropped += cut
+    s.saved.dropped_said += said
+    match std.mem.replace(mut s.older, .None) {
+        .Some(o) => {
+            let all = move o
+            for i in 0..cut { all.push(s.saved.entries[i].clone()) }
+            s.older = .Some(move all)
+        }
+        .None => {}
     }
+    s.saved.entries.drop_front(cut)
 }
 
 /// The whole conversation as the pages count it.
@@ -602,7 +613,7 @@ pub fn Session.take_kept(mut s: Session) {
         let _ = try s.saved.entries.remove(s.saved.entries.len() - 1)
         let text = ""
         for b in e.blocks {
-            if b is .Text(t) { text = "$text${t.text}" }
+            if b is .Text(t) { text.push(t.text) }
         }
         s.chunk = .Some((e.role, text))
         s.chunk_id = r.message.clone()

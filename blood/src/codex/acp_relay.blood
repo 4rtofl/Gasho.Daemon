@@ -364,23 +364,36 @@ priv fn write_some(mut b: Buffers, fd: i32) -> bool needs { gasho.c.C } {
 /// The next whole line of `rx` (with `rest`, also what is left without a newline); None when there is none, or when it
 /// is not UTF-8 (`bad`).
 priv fn next_line(mut rx: std.bytes.Bytes, rest: bool, mut bad: bool) -> Option<str> {
+    let at: u64 = 0
+    let line = line_at(rx, mut at, rest, mut bad)
+    drop_read(mut rx, at)
+    move line
+}
+
+/// `next_line` from `at`, which moves past the line: `rx` is not copied for each line of what was read at once.
+priv fn line_at(rx: std.bytes.Bytes, mut at: u64, rest: bool, mut bad: bool) -> Option<str> {
     let view = rx.view_of()
-    let end = std.bytes.find_byte(view, 0, view.len(), '\n')
-    if end >= view.len() && !(rest && view.len() > 0) { return .None }
+    let end = std.bytes.find_byte(view, at, view.len(), '\n')
+    if end >= view.len() && !(rest && at < view.len()) { return .None }
     let stop = if end < view.len() { end } else { view.len() }
-    let cut = if stop > 0 && view[stop - 1] == '\r' { stop - 1 } else { stop }
-    let line = match try std.text.from_utf8(std.slice.to_vec(view[0..cut])) {
+    let cut = if stop > at && view[stop - 1] == '\r' { stop - 1 } else { stop }
+    let line = match try std.text.from_utf8(std.slice.to_vec(view[at..cut])) {
         .Ok(t) => t
         .Err(_) => {
             bad = true
             return .None
         }
     }
-    let after = if end < view.len() { end + 1 } else { view.len() }
-    let left = std.bytes.Bytes.new()
-    left.push_bytes(view[after..view.len()])
-    rx = move left
+    at = if end < view.len() { end + 1 } else { view.len() }
     .Some(move line)
+}
+
+/// Drops the first `at` bytes of `rx`, whose lines were taken.
+priv fn drop_read(mut rx: std.bytes.Bytes, at: u64) {
+    if at == 0 { return }
+    let left = std.bytes.Bytes.new()
+    left.push_bytes(rx.view_of()[at..rx.len()])
+    rx = move left
 }
 
 /// A connection of a gasho-daemon.
@@ -704,8 +717,11 @@ priv fn read_peer(mut s: RelayState, at: u64, speaks: Speaks, pid: i64) needs { 
     let ended = n <= 0
     if !ended { s.peers[at].io.rx.push_bytes(buf[0..n.to_u64()]) }
     let bad = false
-    while s.peers[at].reading && s.end is .None {
-        let line = match next_line(mut s.peers[at].io.rx, ended, mut bad) {
+    // What was left before has no newline: a long line is not searched again for each piece of it.
+    let whole = ended || std.bytes.find_byte(buf[0..n.to_u64()], 0, n.to_u64(), '\n') < n.to_u64()
+    let taken: u64 = 0
+    while whole && s.peers[at].reading && s.end is .None {
+        let line = match line_at(s.peers[at].io.rx, mut taken, ended, mut bad) {
             .Some(l) => l
             .None => { break }
         }
@@ -715,6 +731,7 @@ priv fn read_peer(mut s: RelayState, at: u64, speaks: Speaks, pid: i64) needs { 
             from_client(mut s, at, line)
         }
     }
+    drop_read(mut s.peers[at].io.rx, taken)
     if ended || bad {
         // Detached, or the connection ended: what the agent says from now on is kept.
         s.peers[at].reading = false
@@ -804,13 +821,16 @@ pub fn serve(agent_out: i32, agent_in: i32, listener: i32, cfg: RelayConfig, spe
             let ended = n <= 0 && !(n < 0 && gasho.tn.is_would_block(n))
             if n > 0 { agent_rx.push_bytes(buf[0..n.to_u64()]) }
             let bad = false
-            loop {
-                let line = match next_line(mut agent_rx, ended, mut bad) {
+            let whole = ended || (n > 0 && std.bytes.find_byte(buf[0..n.to_u64()], 0, n.to_u64(), '\n') < n.to_u64())
+            let taken: u64 = 0
+            while whole {
+                let line = match line_at(agent_rx, mut taken, ended, mut bad) {
                     .Some(l) => l
                     .None => { break }
                 }
                 from_agent(mut s, line)
             }
+            drop_read(mut agent_rx, taken)
             if ended || bad {
                 for i in 0..s.peers.len() {
                     if s.peers[i].serial == s.attached { s.peers[i].shut = true }

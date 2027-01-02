@@ -117,8 +117,9 @@ pub fn Hub.send(mut h: Hub, move m: gasho.proto.DaemonToHub) {
 /// otherwise).
 pub fn Hub.send_gained(mut h: Hub, move m: gasho.proto.DaemonToHub) {
     let text = gasho.json.write(gasho.proto.DaemonToHub.write(m))
-    if h.gained is .Some(kept) {
-        let all = kept.clone()
+    match std.mem.replace(mut h.gained, .None) {
+        .Some(v) => {
+        let all = move v
         all.push(text)
         let size: u64 = 0
         for t in all { size += t.len() }
@@ -130,8 +131,8 @@ pub fn Hub.send_gained(mut h: Hub, move m: gasho.proto.DaemonToHub) {
             }
         }
         h.gained = .Some(move all)
-    } else {
-        h.send(m)
+        }
+        .None => h.send(m)
     }
 }
 

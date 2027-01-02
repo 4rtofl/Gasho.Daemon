@@ -619,9 +619,10 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
     }
     let asked = requests_in(mut d, move copy)
     let out: Vec<gasho.json.Value> = []
+    let tracked = gasho.daemon.sessions.tracked_by_id(d)
     for k in 0..d.sessions.managed.list.len() {
         let id = d.sessions.managed.list[k].session_id.clone()
-        let t = tracked_index(d, id)
+        let t = tracked.lookup(id)
         let file_name: Option<str> = .None
         let file_status: Option<gasho.proto.SessionStatus> = .None
         if files.get_view(id) is .Some(f) {
