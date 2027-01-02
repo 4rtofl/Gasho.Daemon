@@ -222,7 +222,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 図の返事は約 36,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。
 
-`set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。
+`set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `call_mcp_tool`（`rawInput` に `ServerName: "gasho"`・`ToolName: "set_steps"`・`Arguments`。本物の agy 1.6.2〜1.6.7 と同じ形で、gasho-daemon は `mcp__gasho__set_steps` と読む）です。
 
 ### 動くカード
 
@@ -378,7 +378,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 |---|---|---|
 | Claude Code | `--mcp-config` の `gasho` | `mcp__gasho__screen_*` の `tool_use` と、答えの中身（画像は `source` の付いた `image`、文は `text`）の `tool_result`。断られたら `is_error` にし、`PostToolUseFailure` の hook を走らせる |
 | Codex | `thread/start`・`thread/resume`・`thread/fork` の `config` の `mcp_servers.gasho` | `mcpToolCall`（server `gasho`）。`result.content` は答えの中身のまま。断られたら `status` を `failed` にする（本物の Codex が `isError` の答えをどう見せるかは確かめていない） |
-| Antigravity | `session/new`・`session/load`・`session/resume` の `mcpServers` の `gasho` | `mcp_gasho_screen_*` の `tool_call`。本物の agy と同じく、呼ぶたびに `session/request_permission` を出し（`rawInput` に `ServerName: "gasho"`・`ToolName`）、gasho-daemon がそれを聞かずに許す（`daemon/src/antigravity.rs` の `gasho_tool_allowed`） |
+| Antigravity | `session/new`・`session/load`・`session/resume` の `mcpServers` の `gasho` | `call_mcp_tool` の `tool_call`（`rawInput` に `ServerName: "gasho"`・`ToolName`・`Arguments`。gasho-daemon は `mcp__gasho__screen_*` と読む）。本物の agy と同じく、呼ぶたびに `session/request_permission` を出し、gasho-daemon がそれを聞かずに許す（`daemon/src/antigravity.rs` の `gasho_tool_allowed`） |
 
 呼び出しそのものは、`gasho-daemon mcp` が呼ぶのと同じ関数（`daemon/src/senju/tools.rs` の `call_daemon`）で、control socket の `screen.call` に送ります。そこから先（`decide`、人への問い、Gasho サーバーへの `screen.request`、操作の記録）は、本物のときと同じです。モックだけの近道は 1 つで、`gasho-daemon mcp` を子のプロセスとして起動せず、その標準入出力（MCP の `tools/call`）を通らないことです。MCP のサーバーの処理は `daemon/src/mcp.rs` の試験で確かめているので、モックでは、モックの中から同じ関数を呼びます。
 
