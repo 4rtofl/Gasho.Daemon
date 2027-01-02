@@ -373,7 +373,7 @@ pub fn locale_compare(a: &str, b: &str) -> Ordering {
 }
 
 /// Folders first, then by name (numbers in names by their value: "2" before "10").
-fn by_kind_then_name(a: (&str, bool), b: (&str, bool)) -> Ordering {
+pub fn by_kind_then_name(a: (&str, bool), b: (&str, bool)) -> Ordering {
     b.1.cmp(&a.1).then_with(|| locale_compare(a.0, b.0)).then_with(|| {
         // JavaScript compares strings by their UTF-16 code units.
         a.0.encode_utf16().cmp(b.0.encode_utf16())

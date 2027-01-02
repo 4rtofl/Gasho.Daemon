@@ -1440,6 +1440,8 @@ export interface MachineInfo {
    * (worktree.removed). Absent from an older one.
    */
   canCheckWorktrees?: boolean;
+  /** Whether gasho-daemon lists the folders inside any folder (folder.list). Absent from an older one. */
+  canListFolders?: boolean;
   /**
    * Whether gasho-daemon answers setup.get, setup.install, setup.git, setup.github.login and setup.github.login.cancel,
    * and sends setup.tool (4rtofl/Gasho.Epic#2163). Absent from an older one.
@@ -2169,6 +2171,31 @@ export interface DirListing {
   entries: DirEntry[];
   /** More entries are there than were sent. */
   truncated: boolean;
+}
+
+/** folder.list: the folders directly inside `path`, by name. */
+export interface FolderListing {
+  /** The folder listed, as an absolute path. */
+  path: string;
+  /** The home folder of gasho-daemon's user. */
+  home: string;
+  entries: FolderEntry[];
+  /** There are more than are told. */
+  truncated?: boolean;
+}
+
+/**
+ * A folder inside another (FolderListing), or a link that leads to one. One that does not answer in time (on a network
+ * drive that is away) is told by its name only.
+ */
+export interface FolderEntry {
+  name: string;
+  /** A repository or a worktree of one. */
+  git?: boolean;
+  /** The branch checked out; absent where none is. */
+  branch?: string;
+  /** gasho-daemon cannot read what is inside. */
+  denied?: boolean;
 }
 
 /** A text file as it was just written, to tell whether it changes again. */
@@ -4504,6 +4531,8 @@ export type DaemonToHub =
       canRemoveWorktree?: boolean;
       /** Answers worktree.check, and sends worktree.removed. */
       canCheckWorktrees?: boolean;
+      /** Answers folder.list. */
+      canListFolders?: boolean;
       /** Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool. */
       canSetUpTools?: boolean;
       /** Answers session.skills. */
@@ -5353,6 +5382,12 @@ export type SessionCommand =
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
   /**
+   * The folders directly inside the folder `path` (absolute; the home folder when it is absent), whether or not a session
+   * is in it: the result's `folders`. It only looks. Answered within 10 seconds. Only to a gasho-daemon that says
+   * canListFolders.
+   */
+  | { type: "folder.list"; path?: string }
+  /**
    * Clones a GitHub repository into the folder `parent` with the working server's GitHub CLI (`gh repo clone`, with its
    * login), as the folder `name` (by default, the repository's name). `repo`: "owner/name", "name" (a repository of the
    * account gh is logged in with), or its URL (gasho-daemon 0.10.0 and later).
@@ -5742,6 +5777,8 @@ export interface CommandResult {
   ended?: string[];
   /** worktree.remove without `force`: not removed because of these. */
   changes?: WorktreeChanges;
+  /** folder.list: the folder and the folders in it. */
+  folders?: FolderListing;
   /** worktree.check: the paths asked about whose folder is not there, each as it was asked. */
   gone?: string[];
   /** setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is. */

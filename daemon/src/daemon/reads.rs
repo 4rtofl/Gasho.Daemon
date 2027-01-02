@@ -5,8 +5,8 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
-// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs), and which
-// worktrees' folders are gone (worktree.check).
+// each saved account). And the folders inside any folder (folder.list), GitHub's issues and pull requests that the
+// numbers in a reply name (github.refs), and which worktrees' folders are gone (worktree.check).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,6 +20,7 @@ use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, failed, fresh, spawn};
 use crate::accounts::Agent;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::files::{list_dir, read_file_at, write_file_at};
+use crate::folder_list::{READ_TIMEOUT, list_folders};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
@@ -88,6 +89,16 @@ impl Daemon {
                     dir,
                     error,
                 });
+            }),
+            H::FolderList { request_id, path } => spawn(self, move |d| async move {
+                let result = match list_folders(path.as_deref(), READ_TIMEOUT).await {
+                    Ok(folders) => CommandResult {
+                        folders: Some(folders),
+                        ..ok()
+                    },
+                    Err(e) => failed(&e),
+                };
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),
             H::FileGet {
                 request_id,

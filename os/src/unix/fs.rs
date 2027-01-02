@@ -125,6 +125,12 @@ pub fn can_write(path: &Path) -> bool {
     access(path, libc::W_OK)
 }
 
+/// Whether this user may see what is in the folder `path`. The folder is not opened: for one that macOS guards (Documents
+/// and the like), that would ask the person.
+pub fn can_list(path: &Path) -> bool {
+    access(path, libc::R_OK | libc::X_OK)
+}
+
 /// Makes `link`, which leads to the folder `target`.
 pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)

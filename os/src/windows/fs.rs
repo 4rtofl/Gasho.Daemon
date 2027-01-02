@@ -149,6 +149,11 @@ pub fn can_write(path: &Path) -> bool {
     o.open(path).is_ok()
 }
 
+/// Whether this user may see what is in the folder `path`.
+pub fn can_list(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok()
+}
+
 /// Makes `link`, which leads to the folder `target`: a junction, which needs no right of an administrator's. Where it
 /// leads is written in it as a whole path.
 pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {

@@ -22,7 +22,7 @@ const MAX_WRITE_BYTES: usize = 1 << 20;
 
 /// The commands passed on to gasho-daemon. Not the grants of Senjus' screens, of which a screen connected directly is told
 /// none.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 46] = [
     "daemon.update",
     "session.launch",
     "session.input",
@@ -45,6 +45,7 @@ const COMMANDS: [&str; 45] = [
     "schedule.cancel",
     "permission.answer",
     "folder.create",
+    "folder.list",
     "repo.clone",
     "repo.register",
     "repo.unregister",
@@ -82,6 +83,7 @@ pub fn only_lists(kind: &str) -> bool {
         "session.history"
             | "session.skills"
             | "automation.runs"
+            | "folder.list"
             | "repo.cloneable"
             | "github.refs"
             | "github.refs.resolve"
@@ -245,6 +247,7 @@ pub fn check(kind: &str, cmd: &Value, request: &Value) -> Result<(), String> {
         }
         "session.history" => folder(&cmd["cwd"]),
         "folder.create" => folder(&cmd["parent"]).and_then(|()| folder_name(&cmd["name"])),
+        "folder.list" => cmd.get("path").map_or(Ok(()), folder),
         "repo.clone" => {
             let repo = cmd["repo"].as_str().unwrap_or_default();
             if js::trim(repo).is_empty() {
