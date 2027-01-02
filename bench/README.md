@@ -62,14 +62,99 @@ Hub の切断と遅い Hub、Hub からの壊れた JSON とフレーム、途�
 
 ```sh
 node bench/fuzz/fuzz.ts --impl zig=<dir> [--target transcript,hub,terminal,g2rusl] [--iterations 500] [--seed 1]
+                                          [--seconds <n>] [--out <file>]
 ```
 
-種（`fuzz/seeds/`）を崩した入力を外から与え、終了と 10〜15 秒の無応答を探します。同じ `--seed` なら、どの実装にも同じ入力が行きます。見つけた入力は `fuzz/.found/` に残します。見つけた所でその対象は止まります。
+種（`fuzz/seeds/`）を崩した入力を外から与え、終了と 10〜15 秒の無応答を探します。同じ `--seed` なら、どの実装にも同じ入力が行きます。見つけた入力は `fuzz/.found/` に残します。見つけた所でその対象は止まります。`--seconds` を付けると、対象ごとにその秒数だけ流し、見つけたあとも同じ seed の続きの入力で（新しい gasho-daemon で）流し続けます（見つけるのは対象ごとに 20 件まで）。
 
 ## ビルドの時間（build.ts）
 
 ```sh
-node bench/build.ts [--table bench/build.json] [--only rust] [--runs 3]
+node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<worktree> --out <file> \
+    [--only <項目>,…] [--runs 5] [--profiles release,dev,check] [--edits leaf,central,types]
 ```
 
-実装ごとのコマンドの表（`build.json`）を読み、ビルドの cache が無い状態の初回、1 行直した後、検査だけの、時間・CPU 時間・最大メモリー（コマンドの cgroup の `memory.peak`）を測ります。依存は先に取っておきます（`fetch`）。コマンドは cache を `$BENCH_CACHE`（回ごとの新しいフォルダー、`~/.cache/gasho-bench/`）に置きます。Zig・Blood の項目は、そのブランチができたら `dir` をその worktree にして足します。
+項目と命令の表は `build.json` です。worktree は `all.sh` では `exp-bench-rust`・`exp-bench-zig`・`exp-bench-blood` です（変える行を足すので、ほかの作業のフォルダーは渡さないでください）。
+
+- **初回の全ビルド**（release と開発用）：依存のソースを先に取り（`cargo fetch`）、cargo の target、Zig の global と local の cache、Blood の `XDG_CACHE_HOME` をすべて回ごとの新しいフォルダー（`exp-target-bench/build-*`）にします
+- **接着層**：Zig の `shim/` と Blood の `native/`（どちらも `wasm-shim` を含む）は、`glue` として先に別に測ってから、言語のビルドを測ります。表の「接着層込み」は時間と CPU 時間を足し、最大メモリーは大きい方です。Rust 版には接着層が無いので、「接着層なし」の列は、依存を作り済みにして自分の crate だけを作り直した時間（`own`）です。`wasm-shim` だけの初回ビルドも別に測ります
+- **1 行変えたあと**：役割を対応させた 3 か所を変えて作り直し、元に戻して作り直してから次を測ります。途中で止めても元に戻します（始める前にも `git checkout` で戻します）
+
+  | 場所 | 役割 | Rust | Zig | Blood | 変えること |
+  |---|---|---|---|---|---|
+  | leaf（末端） | env ファイルを読む小さい部品 | `daemon/src/env_file.rs` | `zig/src/base/env_file.zig` | `blood/src/core/env_file.blood` | `"export "` の文字列を変える |
+  | central（中心） | daemon の本体の起動 | `daemon/src/daemon.rs` | `zig/src/core/daemon.zig` | `blood/src/daemon/daemon.blood` | 起動のログの文を変える |
+  | types（型の定義） | プロトコルから作る型 | `protocol/src/generated.rs` | `zig/src/proto/generated.zig` | `blood/src/proto/generated.blood` | `DaemonToHub.Hello` の欄の順を入れ替える |
+
+  コメントだけの変更は、コンパイラが再利用できてしまうので使いません
+- **検査だけ**：`cargo check`、`zig build check`（`-fno-emit-bin` で 3 つの実行ファイルをコンパイルする段）、`blood check`。Zig と Rust は 3 つの実行ファイルの分だけで、`blood check` はパッケージ全体（試験も含むかは確かめていません）です
+- **同じ命令**：rust-3 の開発用と検査は rust-s と、zig-fast の開発用と検査は zig-safe と同じなので、測るのは 1 回だけで、表に「rust-s と同じ」と書きます
+- **並列**：`cargo -j`・`zig build -j`・`CARGO_BUILD_JOBS`・`BLOOD_JOBS` はすべて 3（`BENCH_JOBS`。Zig の `build.zig` が接着層を `-j3` で作るので 3）で、コンパイラの中の thread も同じになるように `taskset -c 0-2` で 3 つの CPU に限ります。値は結果の JSON に残ります
+- **時間・CPU 時間・最大メモリー**：命令ごとの cgroup の経過時間、`cpu.stat`、`memory.peak`（ページキャッシュを含みます）。上限は 8 GB
+
+## 実装を作る（prepare.sh）
+
+```sh
+sh bench/prepare.sh --zig <commit> --blood <commit> [--rust b67e8f3f] --out <dir> [--only rust-s,…]
+```
+
+| 名前 | 作り方 |
+|---|---|
+| `rust-s` | `cargo build --release`（配布の設定：opt-level=s と LTO） |
+| `rust-3` | 同じで `--config profile.release.opt-level=3` |
+| `zig-safe` | `zig build --release=safe` |
+| `zig-fast` | `zig build --release=fast` |
+| `blood` | `sh build.sh release` |
+
+言語ごとに worktree（`exp-bench-rust` ほか、detached）と、空の cache で作ります。`<out>/<名前>/` に `gasho-daemon`・`gasho-terminal-host`・`gasho-plugin-host`・`claude-plugin/`、`<out>/<名前>.json` に commit・コンパイラの版・使ったフラグ・大きさ（と strip 後の大きさ）・sha256・debug 情報の有無、`<out>/probe.wasm` に `wasm` の項目の component を置きます。フラグがコンパイラに届いたことは、次で確かめて、満たさなければ失敗にします。
+
+- Rust：`cargo -v` の `rustc` の行に、`-C opt-level=s|3` と `-Ctarget-cpu=x86-64-v3` がある
+- Zig：`zig build --verbose` の `build-exe` の行に、`ReleaseSafe`／`ReleaseFast` と `x86_64_v3` がある。あわせて zig-safe と zig-fast の `gasho-daemon` が違うバイナリであること
+- Blood：同じ環境で出した LLVM IR の `"target-cpu"` が `x86-64-v3`（Blood はコンパイル先の CPU を表示しないため）
+
+### CPU と、そろえられないもの
+
+- 5 つとも x86-64-v3 です。Rust と接着層の crate は `RUSTFLAGS=-Ctarget-cpu=x86-64-v3`、crate の中の C は `CFLAGS=-march=x86-64-v3`、Zig は `build.zig` の既定、Blood は `BLOOD_CPU=x86-64-v3` です
+- **Rust の標準ライブラリは、作り済みの x86-64（v1）のままです**。Zig は標準ライブラリも v3 で作ります
+- **接着層の最適化の設定は、Zig・Blood の実装のもの（`shim/`・`native/` の `opt-level = "s"`、`cranelift-codegen`・`regalloc2` は 2、`panic = "unwind"`）で、rust-s（すべて s、`panic = "abort"`）や rust-3（すべて 3）と違います**。zig-fast でも接着層は s です。WebAssembly の `wasm` の項目には効きます
+- strip は 5 つともしています（debug 情報と symbol table は無い）
+
+## 全部を流す（all.sh）
+
+```sh
+sh bench/all.sh --zig <commit> --blood <commit> [--rust b67e8f3f] [--results <dir>] [--only <段階>,…]
+```
+
+段階は `prepare` → `sizes` → `run` → `build` → `conformance` → `faults` → `fuzz` → `soak` → `report` の順です。本番の計測は、ほかの作業を全部止めてから、引数なし（`--zig`・`--blood` の commit だけ）で流してください。
+
+| 段階 | すること | 既定の量 |
+|---|---|---|
+| `prepare` | 5 つを作る（`<results>/impl/`） | — |
+| `sizes` | バイナリの大きさ | 1 回 |
+| `run` | `run.ts` を項目ごとに（5 つを交互に） | 5 回 |
+| `build` | `build.ts`（`wasm-shim` と 5 つを交互に） | 5 回 |
+| `conformance` | 突き合わせの全場面（`--jobs 4`）。`exp-bench-conformance` の worktree（`origin/exp/rewrite-base`）で `npm ci` して流す | 実装ごとに 20 回 |
+| `faults` | `faults.ts` | 1 回 |
+| `fuzz` | `fuzz.ts`、seed 1、4 対象に時間を割る | 実装ごとに 1 時間 |
+| `soak` | `soak.ts` を 5 つ同時に。それぞれ systemd の user scope（`MemoryMax=4G`・`CPUQuota=150%`）で分ける。速さは見ない | 8 時間 |
+| `report` | `report.ts` で `<results>/report.md` | — |
+
+- 各手順は `<results>/state/<手順>.json` に、開始・終了・終了コード・load average・前後と間のほかのプロセスの CPU・ログの場所を残します。**終わった手順は飛ばす**ので、Ctrl-C などで止めても同じコマンドで続きから流せます（止めた手順は最初から）。失敗した手順をやり直すには `--retry-failed`
+- 1 つが失敗しても先へ進みます。失敗（と、実装のバイナリが無いこと）は state と表に残し、値として 0 や空は出しません
+- 手順の前に、ほかのプロセスが使う CPU が `--max-other`（1.0 コア）以下になるのを、最長 `--wait-max` 秒（1800）待ちます。超えたら流して、記録します
+- 空きが 40 GB を切ると止まります
+- `--bin <名前>=<フォルダー>` は、作らずにそのバイナリを使います。`--impls` で実装を選びます
+- `--quick` は、全部が通ることを確かめるための小さい量です。**値は比べられません**
+- ほかの量：`--items`・`--runs`・`--build-runs`・`--build-only`・`--build-profiles`・`--build-edits`・`--conf-reps`・`--conf-only`・`--conf-jobs`・`--fuzz-secs`・`--soak-hours`
+
+## 結果の表（report.ts）
+
+```sh
+node bench/report.ts [--results bench/results] [--out <file>]
+```
+
+速度・メモリ量・安定性・ビルド時間の表を、生データから作ります。値は中央値（最小–最大）、rust-s に対する倍率、判定（範囲が重なれば「差なし」、どちらかが 3 回に満たなければ「回が 3 未満」）です。失敗した回は［失敗 k/n］、全部失敗なら「失敗」と書き、表の下に理由を並べます。
+
+## 掛かる時間の見積もり
+
+<!-- estimate -->

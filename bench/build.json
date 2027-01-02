@@ -2,7 +2,7 @@
   "edits": {
     "rust": {
       "leaf": { "file": "daemon/src/env_file.rs", "find": "strip_prefix(\"export \")", "replace": "strip_prefix(\"export  \")" },
-      "central": { "file": "daemon/src/daemon.rs", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "central": { "inBinary": "without a secret (bench)", "file": "daemon/src/daemon.rs", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
       "types": {
         "file": "protocol/src/generated.rs",
         "find": "pub enum DaemonToHub {\n    #[serde(rename = \"hello\")]\n    Hello {\n        #[serde(rename = \"daemonVersion\")]\n        daemon_version: ::std::string::String,\n        #[serde(rename = \"machineId\")]\n        machine_id: ::std::string::String,\n        token: ::std::string::String,\n",
@@ -11,7 +11,7 @@
     },
     "zig": {
       "leaf": { "file": "zig/src/base/env_file.zig", "find": "startsWith(u8, key, \"export \")", "replace": "startsWith(u8, key, \"export  \")" },
-      "central": { "file": "zig/src/core/daemon.zig", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "central": { "inBinary": "without a secret (bench)", "file": "zig/src/core/daemon.zig", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
       "types": {
         "file": "zig/src/proto/generated.zig",
         "find": "pub const DaemonToHub = union(enum) {\n    hello: struct {\n        daemon_version: []const u8,\n        machine_id: []const u8,\n        token: []const u8,\n",
@@ -19,8 +19,9 @@
       }
     },
     "blood": {
+      "daemon": { "release": "$SRC/blood/out/release/gasho-daemon", "dev": "$SRC/blood/out/dev/gasho-daemon" },
       "leaf": { "file": "blood/src/core/env_file.blood", "find": "starts_with(\"export \")", "replace": "starts_with(\"export  \")" },
-      "central": { "file": "blood/src/daemon/daemon.blood", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "central": { "inBinary": "without a secret (bench)", "file": "blood/src/daemon/daemon.blood", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
       "types": {
         "file": "blood/src/proto/generated.blood",
         "find": "pub struct DaemonToHubHello {\n    pub daemon_version: str\n    pub machine_id: str\n    pub token: str\n",
@@ -37,6 +38,7 @@
       "dev": "\"$CARGO\" build --locked --offline -j$JOBS"
     },
     "rust-s": {
+      "daemon": { "release": "$CACHE/cargo/release/gasho-daemon", "dev": "$CACHE/cargo/debug/gasho-daemon" },
       "src": "rust",
       "fetch": "\"$CARGO\" fetch --locked",
       "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host",
@@ -45,6 +47,7 @@
       "check": "\"$CARGO\" check --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host"
     },
     "rust-3": {
+      "daemon": { "release": "$CACHE/cargo/release/gasho-daemon", "dev": "$CACHE/cargo/debug/gasho-daemon" },
       "src": "rust",
       "sameDevAndCheck": "rust-s",
       "fetch": "\"$CARGO\" fetch --locked",
@@ -52,6 +55,7 @@
       "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p gasho-g2rusl -p gasho-protocol -p gasho-wasm-host"
     },
     "zig-safe": {
+      "daemon": { "release": "$CACHE/prefix/bin/gasho-daemon", "dev": "$CACHE/prefix/bin/gasho-daemon" },
       "src": "zig",
       "cwd": "zig",
       "fetch": "\"$CARGO\" fetch --locked --manifest-path shim/Cargo.toml",
@@ -64,6 +68,7 @@
       "check": "\"$ZIG\" build check -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\""
     },
     "zig-fast": {
+      "daemon": { "release": "$CACHE/prefix/bin/gasho-daemon", "dev": "$CACHE/prefix/bin/gasho-daemon" },
       "src": "zig",
       "cwd": "zig",
       "sameDevAndCheck": "zig-safe",

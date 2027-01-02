@@ -23,6 +23,8 @@ export interface Edit {
   file: string;
   find: string;
   replace: string;
+  /** Text that the daemon built with the change must hold: a build that gave back an old one is a failure. */
+  inBinary?: string;
 }
 
 export interface Entry {
@@ -31,6 +33,8 @@ export interface Entry {
   fetch?: string;
   /** Remove these of the source before each build from empty (outputs the build puts beside the sources). */
   clean?: string[];
+  /** Where the built gasho-daemon is ($CACHE and $SRC, the source's folder). */
+  daemon?: { release: string; dev: string };
   glueRelease?: string;
   glueDev?: string;
   libRelease?: string;
@@ -194,7 +198,10 @@ async function one(name: string, i: number): Promise<void> {
         changed.set(file, text);
         try {
           fs.writeFileSync(file, text.replace(edit.find, () => edit.replace));
-          save(`${profile}.${place}`, await sh(command));
+          const step = await sh(command);
+          const binary = edit.inBinary && profile !== "check" ? e.daemon?.[profile as "release" | "dev"].replace("$CACHE", cache).replace("$SRC", dir) : undefined;
+          if (!step.error && binary && !(fs.existsSync(binary) && fs.readFileSync(binary).includes(edit.inBinary!))) step.error = `the built gasho-daemon does not have the change (${binary})`;
+          save(`${profile}.${place}`, step);
         } finally {
           fs.writeFileSync(file, text);
           changed.delete(file);
