@@ -433,10 +433,18 @@ fn the_rule_tells_to_place_a_card_and_gives_examples_of_when() {
         ("(b) ", "(c) ", "選んで"),
         ("(c) ", "(d) ", "印を付けて"),
         ("(d) ", "1 文で足りるとき", "動き"),
+        ("(d) ", "1 文で足りるとき", "ソフトウェアの構成・処理の流れ"),
     ] {
         let example = &RULE_TEXT[at(mark)..at(next)];
         assert!(example.contains(said), "{said}: {example}");
     }
+}
+
+/// A drawing in characters is easier to write than a card, and is what an agent falls back on for how a program works.
+#[test]
+fn the_rule_tells_not_to_draw_in_characters_in_place_of_a_card() {
+    let told = at("つながりや流れの図を、コードブロックの文字で描いて代わりにしない。");
+    assert!(at("(d) ") < told && told < at("1 文で足りるとき"), "{RULE_TEXT}");
 }
 
 #[test]
