@@ -31,6 +31,7 @@
   "entries": {
     "wasm-shim": {
       "src": "zig",
+      "firstOnly": true,
       "cwd": "wasm-shim",
       "fetch": "\"$CARGO\" fetch --locked",
       "release": "\"$CARGO\" build --release --locked --offline -j$JOBS",

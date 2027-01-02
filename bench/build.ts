@@ -43,6 +43,8 @@ export interface Entry {
   dev?: string;
   check?: string;
   ownClean?: string;
+  /** Only the first build is measured (not a part of an implementation whose lines are changed). */
+  firstOnly?: boolean;
   /** The entry whose dev and check are the same commands. */
   sameDevAndCheck?: string;
 }
@@ -187,7 +189,7 @@ async function one(name: string, i: number): Promise<void> {
         const clean = await sh(`${e.ownClean}${profile === "release" ? " --release" : ""}`);
         save(`${profile}.own`, clean.error ? { error: `cargo clean ${clean.error}` } : await sh(command));
       }
-      for (const place of places) {
+      for (const place of e.firstOnly ? [] : places) {
         const edit = edits[place]!;
         const file = path.join(dir, edit.file);
         const text = fs.readFileSync(file, "utf8");
