@@ -56,7 +56,7 @@ impl Fixture {
     fn told(&mut self) -> Vec<HubToDaemon> {
         let mut all = Vec::new();
         while let Ok(e) = self.told.try_recv() {
-            if let HubEvent::Message(m) = e {
+            if let HubEvent::Message(m, _) = e {
                 all.push(*m);
             }
         }

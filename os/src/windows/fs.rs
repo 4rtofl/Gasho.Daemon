@@ -10,17 +10,20 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    READ_CONTROL,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
 use super::security::Private;
-use super::{done, wide};
+use super::{done, owned, wide};
 
-pub use super::security::{is_own, is_private};
+pub use super::security::{is_own, is_own_alone, is_private};
 
 /// Makes `dir`, and the folders above it that are not there, for this user alone: so is what is made in them. One that
 /// is there stays as it is.
@@ -41,9 +44,83 @@ pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
 
 /// Makes `dir` for this user alone; fails when it is there already.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let private = Private::folder()?;
+    let (path, private) = (however_long(dir)?, Private::folder()?);
     // SAFETY: the path ends with a 0, and the attributes live through the call.
-    done(unsafe { CreateDirectoryW(wide(dir).as_ptr(), private.attributes()) })
+    done(unsafe { CreateDirectoryW(path.as_ptr(), private.attributes()) })
+}
+
+/// Makes the file `path` for this user alone, whatever the folder it is in gives to what is made there, and opens it to
+/// read it and to write at its end. Fails when one is there already.
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    let (path, private) = (however_long(path)?, Private::file()?);
+    // SAFETY: the path ends with a 0, and the attributes live through the call.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            FILE_GENERIC_READ | (FILE_GENERIC_WRITE & !FILE_WRITE_DATA),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            private.attributes(),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    owned(handle).map(File::from)
+}
+
+/// Opens the folder `dir`, or the link to one itself. Until what this gives is closed, nobody removes or renames it, and so
+/// none puts another in its place.
+pub fn hold_dir(dir: &Path) -> io::Result<File> {
+    hold(dir, 0)
+}
+
+fn hold(dir: &Path, rights: u32) -> io::Result<File> {
+    OpenOptions::new()
+        // Who may only look at the folder, and not at what is in it, keeps nobody from removing it.
+        .access_mode(rights | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)
+}
+
+/// As `hold_dir`, if it is no link, this user's own, and lets in nobody else.
+pub fn hold_private_dir(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    let refused = |why: &str| {
+        let text = format!("the folder {} {why}", dir.display());
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, text))
+    };
+    let held = hold(dir, READ_CONTROL)?;
+    if held.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return refused("is a link");
+    }
+    if !is_own_alone(&held)? {
+        return refused("is another user's, or others may open it");
+    }
+    Ok(held)
+}
+
+/// `path` as the system takes one of any length: from some 250 characters on only a whole one, with "\\?\" before it.
+fn however_long(path: &Path) -> io::Result<Vec<u16>> {
+    let whole = std::path::absolute(path)?;
+    let short = wide(&whole);
+    let mut parts = whole.components();
+    let Some(Component::Prefix(prefix)) = parts.next().filter(|_| short.len() >= 240) else {
+        return Ok(short);
+    };
+    let mut long = std::ffi::OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(_) => long.push(&whole),
+        Prefix::UNC(server, share) => {
+            long.push(r"UNC\");
+            long.push(server);
+            long.push(r"\");
+            long.push(share);
+            long.push(parts.as_path());
+        }
+        _ => return Ok(short),
+    }
+    Ok(wide(long))
 }
 
 /// For a file that the opening makes.

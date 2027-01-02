@@ -920,6 +920,15 @@ fn the_files_of_the_log_are_this_users_alone_and_so_is_the_state_folder_they_are
     for own in [&state, &folder, &file, &state.join("daemon.lock")] {
         assert!(fs::is_private(own).unwrap(), "{}", own.display());
     }
+    // 4rtofl/Gasho.Daemon#638: the command reads them, while gasho-daemon has them open and locked.
+    let o = m
+        .command(&["logs", "--grep", " started (pid "])
+        .env("GASHO_DAEMON_CONFIG", &config)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let said = String::from_utf8(o.stdout).unwrap();
+    assert!(said.contains(" info start: gasho-daemon "), "{said}");
 }
 
 /// A screen connected directly: what it was told, and the machine as it knows it.

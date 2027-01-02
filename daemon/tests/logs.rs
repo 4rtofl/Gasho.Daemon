@@ -11,9 +11,9 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use gasho_log::{Level, Line, Query, Reader};
+use gasho_log::{Level, Line, Query, Reader, line_text};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 /// As Claude Code titles a conversation after its first message.
@@ -282,4 +282,134 @@ fn why_it_cannot_start_is_left() {
     let why = line(&home.logs(), "cannot start: ");
     assert_eq!(why.level, Level::Error);
     assert!(why.text.contains("daemon.json is incomplete"), "{}", why.text);
+}
+
+/// What `gasho-daemon logs` prints in Japan, and what it says on stderr.
+fn logs(home: &Home, args: &[&str]) -> (String, String) {
+    let mut c = home.command(&[&["logs"][..], args].concat());
+    let o = c.env("TZ", "JST-9").output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let text = |b| String::from_utf8(b).unwrap();
+    (text(o.stdout), text(o.stderr))
+}
+
+// 完了の条件 6 of 4rtofl/Gasho.Daemon#638.
+#[test]
+fn the_log_is_printed_while_gasho_daemon_runs_and_once_it_has_stopped() {
+    let home = Home::new("command");
+    let mut daemon = home.run(|_| {});
+    line(&home.logs(), "hub: cannot connect to ");
+    assert!(logs(&home, &[]).0.contains(" info start: gasho-daemon "));
+    daemon.stop();
+
+    let all = lines(&home.logs());
+    let printed = |l: &Line| line_text(l.at_ms().unwrap(), 9 * 3_600_000, l.level, &l.from, &l.text) + "\n";
+    let want: String = all.iter().map(printed).collect();
+    assert_eq!(logs(&home, &["--limit", "0"]), (want, String::new()));
+    let want: String = all.iter().map(|l| l.to_json() + "\n").collect();
+    assert_eq!(logs(&home, &["--limit", "0", "--json"]), (want, String::new()));
+    let why = logs(&home, &["--level", "warn", "--grep", "CANNOT CONNECT", "--limit", "1"]).0;
+    assert!(why.contains(" warn hub_client: hub: cannot connect to "), "{why}");
+    let (none, said) = logs(&home, &["--since", "9999-01-01"]);
+    assert_eq!(none, "");
+    assert!(!said.is_empty());
+    assert_eq!(lines(&home.logs()), all, "the command writes none");
+
+    let wrong = home.command(&["logs", "--follow"]).output().unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(said.contains("--follow") && said.contains("--since"), "{said}");
+}
+
+#[test]
+fn the_command_reads_where_gasho_daemon_writes_and_says_when_nothing_is_there() {
+    let home = Home::new("command-folder");
+    let (none, said) = logs(&home, &[]);
+    assert_eq!(none, "");
+    assert!(said.contains(home.logs().to_str().unwrap()), "{said}");
+    assert!(!home.logs().exists());
+
+    let there = home.0.join("elsewhere");
+    std::fs::create_dir(&there).unwrap();
+    let line = r#"{"at":"2027-01-02T03:04:05.678Z","level":"info","from":"x","text":"one"}"#;
+    std::fs::write(there.join("20270102-000.jsonl"), format!("{line}\n").repeat(5000)).unwrap();
+    let env = home.0.join("gasho/daemon.env");
+    std::fs::write(&env, format!("GASHO_DAEMON_RUNLOG={}\n", there.display())).unwrap();
+    let (all, said) = logs(&home, &["--limit", "0"]);
+    assert_eq!(all, "2027-01-02 12:04:05.678 info x: one\n".repeat(5000));
+    assert_eq!(said, "");
+
+    // As `| head`, which reads no more.
+    let mut c = home.command(&["logs", "--limit", "0"]);
+    let mut c = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(c.stdout.take());
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+
+    std::fs::write(&env, "GASHO_DAEMON_RUNLOG=off\n").unwrap();
+    let (none, said) = logs(&home, &[]);
+    assert_eq!(none, "");
+    assert!(said.contains("turned off"), "{said}");
+}
+
+/// A folder for the command with one file, of `held`.
+fn folder_with(home: &Home, name: &str, held: &str) -> PathBuf {
+    let dir = home.0.join("elsewhere");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(name), held).unwrap();
+    dir
+}
+
+// With what the system knows of the time zones: log/src/logs/tests.rs has more of it.
+#[test]
+fn the_days_and_times_of_the_command_are_those_of_the_clocks_where_they_change() {
+    let home = Home::new("zones");
+    let times = [
+        "2026-09-06T03:59:59.999Z",
+        "2026-09-06T04:00:00.000Z",
+        "2027-03-14T07:00:00.000Z",
+        "2027-11-07T05:30:00.000Z",
+        "2027-11-07T06:29:59.999Z",
+        "2027-11-07T06:30:00.000Z",
+    ];
+    let line = |at: &&str| format!("{{\"at\":\"{at}\",\"level\":\"info\",\"from\":\"x\",\"text\":\"t\"}}\n");
+    let dir = folder_with(&home, "20260906-000.jsonl", &times.iter().map(line).collect::<String>());
+    // Not read for lines of long after it was written: that is at the end of 2027.
+    let file = File::options()
+        .write(true)
+        .open(dir.join("20260906-000.jsonl"))
+        .unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_830_000_000))
+        .unwrap();
+    let run = |zone: &str, args: &[&str]| {
+        let mut c = home.command(&[&["logs", "--json"][..], args].concat());
+        c.env("TZ", zone).env("GASHO_DAEMON_RUNLOG", &dir).output().unwrap()
+    };
+    let (santiago, new_york) = ("America/Santiago", "America/New_York");
+    for (zone, args, want) in [
+        (santiago, ["--since", "2026-09-06"], &times[1..]),
+        (santiago, ["--until", "2026-09-05"], &times[..1]),
+        (new_york, ["--since", "2027-11-07 01:30"], &times[3..]),
+        (new_york, ["--until", "2027-11-07 01:30"], &times[..5]),
+    ] {
+        let o = run(zone, &args);
+        let want: String = want.iter().map(line).collect();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{zone} {args:?}: {o:?}");
+    }
+    let o = run(new_york, &["--since", "2027-03-14 02:30"]);
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(1), 0), "{o:?}");
+}
+
+#[test]
+fn the_command_fails_when_no_file_can_be_read() {
+    let home = Home::new("unreadable");
+    let dir = folder_with(&home, "20270102-000.jsonl.gz", "not compressed");
+    let o = home
+        .command(&["logs"])
+        .env("GASHO_DAEMON_RUNLOG", &dir)
+        .output()
+        .unwrap();
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(1), 0), "{o:?}");
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(said.lines().count() == 1 && said.contains("20270102-000"), "{said}");
 }

@@ -82,14 +82,16 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
     machine["canCheckWorktrees"] = json!(true);
     machine["canSetUpTools"] = json!(true);
     machine["canMonitor"] = json!(true);
+    machine["canReadLogs"] = json!(true);
     let host = json!({"mark": "0123456789abcdef0123456789abcdef", "os": "linux", "osName": "Ubuntu"});
     machine["host"] = host.clone();
     let mut server = snapshot()["server"].clone();
     server["host"] = host.clone();
+    server["canReadLogs"] = json!(true);
     for m in [
         json!({"type": "server", "server": server}),
         json!({"type": "senju", "devices": [{"id": "s1", "name": "desk", "connected": true, "screens": [],
-            "policy": "ask", "host": host}]}),
+            "policy": "ask", "host": host, "canReadLogs": true}]}),
         json!({"type": "automationRun", "machine": "m", "run": run}),
         json!({"type": "beta", "beta": {"channel": "beta", "features": [], "concluded": []}}),
         json!({"type": "machine", "machine": machine}),
@@ -111,6 +113,11 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
         json!({"type": "machine.monitor", "machine": "m", "sample": {"at": 1000, "gpus": [{"id": "0000:03:00.0",
             "vendor": "intel", "clockMhz": 300, "clockMaxMhz": 1300, "unreadable": "permission"}]}}),
         json!({"type": "machine.monitor", "machine": "m"}),
+        json!({"type": "log.page", "requestId": "r", "lines": [
+            {"at": 1000, "level": "warn", "source": "hub", "text": "hub: disconnected"},
+            {"at": 900, "level": "info", "text": "x"}], "cursor": "20270102-003:48211", "skipped": 1}),
+        json!({"type": "log.page", "requestId": "r", "lines": []}),
+        json!({"type": "log.page", "requestId": "r", "lines": [], "error": "e", "reason": "offline"}),
         json!({"type": "terminal.output", "terminal": "t", "data": "x", "reset": true}),
         json!({"type": "plugin.response", "requestId": "r", "result": null}),
         json!({"type": "browser.closed", "view": "v", "error": "e"}),
@@ -128,6 +135,10 @@ fn the_messages_a_screen_sends_are_read_and_written_as_they_came() {
         json!({"type": "transcript.watch", "sessions": []}),
         json!({"type": "monitor.watch", "machine": "m"}),
         json!({"type": "monitor.watch"}),
+        json!({"type": "log.get", "requestId": "r", "target": "daemon", "machine": "m", "limit": 200}),
+        json!({"type": "log.get", "requestId": "r", "target": "senju", "device": "d", "limit": 200}),
+        json!({"type": "log.get", "requestId": "r", "target": "hub", "cursor": "20270102-003:48211", "since": 1,
+            "until": 2, "level": "warn", "text": "cannot", "limit": 500}),
         json!({"type": "homeNotificationKinds.set", "requestId": "r", "kinds": ["done", "error"]}),
         json!({"type": "sidebarItems.set", "requestId": "r", "order": ["home"], "hidden": ["plugin:kanban:board"]}),
         json!({"type": "features", "features": ["machine.sessions"], "beta": ["senju"]}),

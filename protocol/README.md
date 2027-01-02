@@ -88,6 +88,22 @@ gasho-senju を Gasho から更新する通信（4rtofl/Gasho.Epic#1979）は、
 - Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `host` を付けません。`update` と同じわけです
 - 知らない Gasho サーバーは読みとばすので、対応を確かめずに送ります
 
+## 実行ログを読む
+
+gasho-daemon・gasho-hub・gasho-senju の実行ログを、画面から読む通信です（4rtofl/Gasho.Epic#2233）。
+
+| 向き | 通信 |
+|---|---|
+| アプリ → Gasho サーバー | `log.get`。`target` が `daemon` なら `machine`、`senju` なら `device` を付け、`hub` ならどちらも付けない。読み方は `LogQuery` |
+| Gasho サーバー → gasho-daemon・gasho-senju | `log.get`（`LogQuery`） |
+| gasho-daemon・gasho-senju → Gasho サーバー → アプリ | `log.page`（`LogPage`） |
+
+- 対応しているかは `canReadLogs` で言います。gasho-daemon は `capabilities`、gasho-senju は `status` で言い、Gasho サーバーが `MachineInfo`・`SenjuInfo` に写します。Gasho サーバー自身の分は `ServerInfo` です。言わない相手には `log.get` を送りません
+- Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `canReadLogs` を付けません。`update` と同じわけです
+- 新しい行から順に返します。`cursor` があれば、`lines` が空でも、まだ古い行があります。次は、同じ絞り込みに `cursor` を付けて頼みます
+- 日付は通信に出しません。画面が、見ている人の時刻帯で `since`・`until` の時刻に直します
+- 断ったときは、`lines` を空にして、`reason`（`LogRefusal`）と、人が読む `error` を付けます
+
 ## 作り直し方
 
 `schema/protocol.ts` を直したら、Node.js（24 以上）と Rust のある所で、次を流します。

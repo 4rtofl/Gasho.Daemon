@@ -683,20 +683,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gasho-os"
-version = "0.1.0"
-dependencies = [
- "libc",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "gasho-log"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "gasho-os",
+ "libc",
  "serde_json",
  "tempfile",
 ]
@@ -708,6 +700,16 @@ dependencies = [
  "gasho-protocol",
  "getrandom 0.3.4",
  "tempfile",
+]
+
+[[package]]
+name = "gasho-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

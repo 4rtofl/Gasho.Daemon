@@ -83,6 +83,17 @@ fn another_user_of_the_machine_is_refused() {
     fs::make_private(&open).unwrap();
     assert_eq!(read(&open), denied);
 
+    // Or it is private by itself, wherever it is made.
+    let alone = dir.path().join("alone");
+    drop(fs::create_private_file(&alone).unwrap());
+    assert_eq!(read(&alone), denied);
+    // A folder of theirs, though it lets in this user alone: they may let themselves in again.
+    let theirs = dir.path().join("theirs");
+    as_user(&other, || fs::create_private_dir(&theirs)).unwrap();
+    assert!(fs::is_private(&theirs).unwrap());
+    let e = fs::hold_private_dir(&theirs).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+
     // The file that names the pipe is refused, and so is the pipe itself to one who knows its name.
     let socket = dir.path().join("a.sock");
     let listener = LocalListener::bind(&socket).unwrap();

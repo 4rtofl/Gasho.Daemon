@@ -109,6 +109,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use gasho_log::LOGS_ARGS;
+
 use crate::account_cli::{ACCOUNT_USAGE, AccountCliIo, account_command};
 use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
 use crate::config::{CODE_ENV, credentials_path, load_config, load_credentials, register, save_credentials};
@@ -170,6 +172,10 @@ fn usage(command: &str) -> String {
 {UPDATE_USAGE}
 {SETTING_USAGE}
 {DIRECT_USAGE}
+  logs {LOGS_ARGS}
+                                                   print the log of `run`, also once it has stopped: the newest 200
+                                                   lines (--limit 0: all), the oldest of them first; WHEN is a day
+                                                   (2027-01-02), a time of today (12:04) or \"2027-01-02 12:04\"
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
                                                    set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
@@ -1074,6 +1080,8 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         })(),
+        // The files of the log (runlog.rs), which are read here: gasho-daemon need not run.
+        "logs" => runlog::print(&args[1..]).map(|()| ExitCode::SUCCESS),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // The relay of an agent over ACP, started by gasho-daemon (acp_relay.rs).

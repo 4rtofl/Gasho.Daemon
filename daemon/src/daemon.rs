@@ -21,6 +21,7 @@ mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod logs;
 mod monitor;
 mod orchestration;
 pub(crate) mod pins;
@@ -317,6 +318,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The installations of the agents, Git and the GitHub CLI asked for from Gasho (daemon/tools.rs).
     pub(crate) tools: tools::Tools,
+    /// The log of this gasho-daemon, as it is read for the screens (logs.rs).
+    logs: logs::Logs,
     /// The hardware monitor (monitor.rs).
     monitor: monitor::Monitor,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
@@ -600,6 +603,7 @@ impl Daemon {
             browsers,
             accounts,
             tools: tools::Tools::default(),
+            logs: logs::Logs::default(),
             monitor: monitor::Monitor::new(mocked),
             github_refs: crate::github_refs::GitHubRefs::default(),
             github_ref_resolver,
@@ -760,7 +764,7 @@ impl Daemon {
         let code = loop {
             match events.recv().await {
                 Some(HubEvent::Ready) => d.on_ready(),
-                Some(HubEvent::Message(m)) => d.on_hub_message(*m),
+                Some(HubEvent::Message(m, connection)) => d.on_message_over(connection, *m),
                 Some(HubEvent::Rejected(reason)) => {
                     log!(
                         "the Gasho server rejected this machine ({reason}). Its registration was revoked or is unknown;"
@@ -1927,6 +1931,7 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_monitor: Some(true),
+            can_read_logs: Some(true),
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),
@@ -1963,6 +1968,11 @@ impl Daemon {
     }
 
     pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
+        self.on_message_over(self.hub.connection(), m);
+    }
+
+    /// A message that came over `connection` (Hub::connection), which may be another by now.
+    fn on_message_over(self: &Arc<Self>, connection: u64, m: HubToDaemon) {
         use HubToDaemon as H;
         // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
         // session runs.
@@ -1970,6 +1980,10 @@ impl Daemon {
         let Some(m) = self.on_browser_message(m) else { return };
         // Whether someone looks at the hardware monitor (monitor.rs).
         let Some(m) = self.on_monitor_message(m) else { return };
+        // A page of the log (logs.rs).
+        let Some(m) = self.on_log_message(connection, m) else {
+            return;
+        };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -2172,6 +2186,8 @@ impl Daemon {
             | H::BrowserRefused { .. } => return,
             // Answered by on_monitor_message.
             H::MonitorSet { .. } => return,
+            // Answered by on_log_message.
+            H::LogGet { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }

@@ -61,6 +61,7 @@ HTTP/1.1 と WebSocket で、gasho-hub と同じ形です（型は `protocol/sch
 - プラグイン、Senju
 - Web Push（画面が開いているあいだの通知は届く）
 - gasho-hub の更新
+- gasho-hub と gasho-senju の実行ログ（`log.get`）。この gasho-daemon のものは読めます（[logs.md](logs.md)）
 
 ### ターミナル
 

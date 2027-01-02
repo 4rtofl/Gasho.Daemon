@@ -11,7 +11,7 @@
 pub(crate) fn step(_: &str) {}
 
 #[cfg(test)]
-pub(crate) use acts::{alone, at, forget, step, tempdir};
+pub(crate) use acts::{Dir, alone, at, forget, step, tempdir};
 
 #[cfg(test)]
 mod acts {

@@ -393,6 +393,7 @@ async fn connect(
 
 fn status(mock: &Mock) -> SenjuToHub {
     SenjuToHub::Status {
+        can_read_logs: None,
         commands: None,
         needs_human: mock.needs_human.map(String::from),
         screens: vec![SenjuScreen {

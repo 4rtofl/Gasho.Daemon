@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
+use crate::folder::Folder;
 use crate::line::{Level, Line};
 use crate::lock::{Locked, TryLock, is_at, try_lock, wait};
 use crate::redact::Redactor;
-use crate::segment::{Key, Kind, NEW, Segment, list, open, open_gate};
+use crate::segment::{Key, Kind, NEW, Segment, create, list, open, open_gate};
 use crate::step::step;
 use crate::sweep::{SweepReport, sweep};
 use crate::time::{Clock, SystemClock, day_of, iso};
@@ -121,6 +122,8 @@ struct Inner {
     /// The process that opened it.
     pid: u32,
     writer: Mutex<Writer>,
+    /// Locked only to look at the folder.
+    folder: Mutex<Folder>,
     /// The file `writer` writes to, for a panic that cannot have `writer`. Locked only to read or change it. It has the
     /// next one before `writer` lets go of the one before: whoever has a file here has it locked (lock.rs).
     spare: Mutex<Option<Arc<File>>>,
@@ -182,6 +185,7 @@ impl Log {
             os,
             pid: std::process::id(),
             writer: Mutex::default(),
+            folder: Mutex::default(),
             spare: Mutex::default(),
             dropped: AtomicU64::new(0),
             sweeper: Mutex::default(),
@@ -448,7 +452,8 @@ impl Inner {
     /// Goes on with the newest segment that no process writes, if it is of today and not full; else makes the next.
     fn open_segment(&self, now: i64) -> io::Result<Open> {
         let dir = &self.options.dir;
-        make_dir(dir)?;
+        // On Windows, no other is put in its place before the end.
+        let _held = lock(&self.folder).ready(dir)?;
         // Locked until the segment is, at the end: no other process is given its number, and none is compressed meanwhile.
         let gate = open_gate(dir, NEW)?;
         wait(&gate, self.os.try_lock)?;
@@ -470,7 +475,7 @@ impl Inner {
         };
         for _ in 0..NUMBERS {
             let path = key.path(dir, Kind::Plain);
-            match open(File::options().read(true).append(true).create_new(true), &path) {
+            match create(&path) {
                 Ok(file) => {
                     step("made");
                     let mine = match (self.os.try_lock)(&file)? {
@@ -520,6 +525,9 @@ impl Inner {
 
     fn sweep(&self) -> io::Result<SweepReport> {
         let of = &self.options;
+        // What is not written to is not changed either, and no other is put in its place before the end.
+        #[cfg(windows)]
+        let _held = lock(&self.folder).hold(&of.dir)?;
         sweep(&of.dir, &of.limits, of.clock.now_ms(), self.os.try_lock)
     }
 
@@ -604,14 +612,6 @@ impl Open {
     }
 }
 
-fn make_dir(dir: &Path) -> io::Result<()> {
-    let mut make = fs::DirBuilder::new();
-    make.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    make.create(dir)
-}
-
 /// Keeps others than the person's user out of the folder, which holds nothing but the log.
 fn narrow(dir: &Path) {
     #[cfg(unix)]
@@ -654,6 +654,8 @@ pub fn global() -> Option<&'static Log> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use crate::step::forget;
     use crate::step::{at, tempdir};
     use crate::{Query, Reader};
     use std::cell::Cell;
@@ -904,5 +906,86 @@ mod tests {
         assert_eq!(log.dropped(), 0);
         assert!(!tmp.path().join(format!("{day}-000.jsonl")).exists());
         assert!(tmp.path().join(format!("{day}-001.jsonl")).exists());
+    }
+    /// Who may have the folder removed or renamed, or put another in its place, opens it so first: why it cannot be opened.
+    #[cfg(windows)]
+    fn kept_from(dir: &Path) -> Option<i32> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x1_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x200_0000;
+        let opened = File::options()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir);
+        opened.err().and_then(|e| e.raw_os_error())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_stays_in_its_place_while_a_segment_is_made_in_it_and_while_it_is_swept() {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let tmp = tempdir();
+        // One that was there, and one that is made.
+        for dir in [tmp.path().to_path_buf(), tmp.path().join("logs")] {
+            let kept = |place| {
+                let dir = dir.clone();
+                at(place, move || {
+                    assert_eq!(kept_from(&dir), Some(ERROR_SHARING_VIOLATION), "{place}")
+                });
+            };
+            let clock = Arc::new(At::default());
+            kept("made");
+            let log = Log::open(Options {
+                clock: clock.clone(),
+                ..options(&dir)
+            });
+            log.write(Level::Info, "x", "one");
+            kept("made");
+            clock.add(86_400_000);
+            log.write(Level::Info, "x", "two");
+            kept("packed");
+            assert_eq!(log.sweep_now().unwrap().sealed, 1);
+            assert_eq!((forget(), kept_from(&dir)), (0, None));
+        }
+    }
+
+    // By who may remove what is in the folder above, as in many of those that all may use.
+    #[cfg(windows)]
+    #[test]
+    fn what_took_the_place_of_the_folder_that_was_just_made_again_is_not_written_to() {
+        for linked in [false, true] {
+            // Where everybody may read what is made.
+            let all = std::env::var_os("ProgramData").unwrap();
+            let tmp = tempfile::Builder::new().prefix("gasho-").tempdir_in(all).unwrap();
+            let [dir, moved, other] = ["logs", "moved", "other"].map(|name| tmp.path().join(name));
+            // With a segment that would be gone on with.
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join("19700101-000.jsonl"), "theirs\n").unwrap();
+            let clock = Arc::new(At::default());
+            let log = Log::open(Options {
+                clock: clock.clone(),
+                ..options(&dir)
+            });
+            log.write(Level::Info, "x", "one");
+            fs::remove_dir_all(&dir).unwrap();
+            clock.add(AGAIN_MS);
+            let place = dir.clone();
+            at("folder made", move || {
+                fs::rename(&place, &moved).unwrap();
+                if linked {
+                    gasho_os::fs::link_dir(&other, &place).unwrap();
+                } else {
+                    fs::rename(&other, &place).unwrap();
+                }
+            });
+            for lost in 1..3 {
+                log.write(Level::Info, "x", "lost");
+                let there: Vec<_> = fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+                assert_eq!(there, ["19700101-000.jsonl"], "linked: {linked}");
+                let held = fs::read_to_string(dir.join("19700101-000.jsonl")).unwrap();
+                assert_eq!((held.as_str(), log.dropped(), forget()), ("theirs\n", lost, 0));
+                clock.add(AGAIN_MS);
+            }
+        }
     }
 }

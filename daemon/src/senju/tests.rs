@@ -20,6 +20,7 @@ fn me(session: &str) -> ScreenSession {
 
 fn senju(id: &str, policy: SenjuPolicy) -> SenjuInfo {
     SenjuInfo {
+        can_read_logs: None,
         commands: None,
         connected: true,
         host: None,

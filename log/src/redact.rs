@@ -72,6 +72,12 @@ impl Redactor {
         all.add(&percent_encoded(value));
     }
 
+    /// Another number once it is told a secret that it did not know: what it hid secrets in before may have that one still.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn generation(&self) -> u64 {
+        self.secrets.read().unwrap_or_else(PoisonError::into_inner).generation
+    }
+
     /// `text` without its secrets. Hiding them again changes nothing.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
         let secrets = self.secrets.read().unwrap_or_else(PoisonError::into_inner).clone();
@@ -107,6 +113,8 @@ struct Secrets {
     by_start: HashMap<[u8; SHORTEST], Vec<String>>,
     /// Which bytes one of them starts with, a bit each.
     first: [u64; 4],
+    /// Goes up with each that is added, and not when one is told again.
+    generation: u64,
 }
 
 impl Secrets {
@@ -118,6 +126,7 @@ impl Secrets {
         let all = self.by_start.entry(start.map(|b| b.to_ascii_lowercase())).or_default();
         if !all.iter().any(|s| s == value) {
             all.push(value.into());
+            self.generation += 1;
         }
     }
 

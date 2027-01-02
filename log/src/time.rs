@@ -3,27 +3,32 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The log's times: UTC, and a day as the number its name has (20270102).
+#[cfg(not(target_family = "wasm"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DAY_MS: i64 = 86_400_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 /// 9999-12-31T23:59:59.999Z: a year has four digits.
 const LAST_MS: i64 = 253_402_300_799_999;
 
 /// Where a log takes the time from.
+#[cfg(not(target_family = "wasm"))]
 pub trait Clock: Send + Sync {
     /// Milliseconds since 1970-01-01T00:00:00Z.
     fn now_ms(&self) -> i64;
 }
 
 /// The system's clock.
+#[cfg(not(target_family = "wasm"))]
 pub struct SystemClock;
 
+#[cfg(not(target_family = "wasm"))]
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
         ms_of(SystemTime::now())
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn ms_of(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -58,12 +63,18 @@ fn days(year: i64, month: i64, day: i64) -> Option<i64> {
 }
 
 /// 2027-01-02T03:04:05.678Z
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn iso(ms: i64) -> String {
+    written(ms, 'T') + "Z"
+}
+
+/// 2027-01-02 and 03:04:05.678, with `between` between them.
+pub(crate) fn written(ms: i64, between: char) -> String {
     let ms = ms.clamp(0, LAST_MS);
     let (year, month, day) = civil(ms / DAY_MS);
     let s = ms % DAY_MS / 1000;
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        "{year:04}-{month:02}-{day:02}{between}{:02}:{:02}:{:02}.{:03}",
         s / 3600,
         s % 3600 / 60,
         s % 60,
@@ -89,18 +100,20 @@ pub(crate) fn parse_iso(text: &str) -> Option<i64> {
 }
 
 /// The day of a time: 20270102.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn day_of(ms: i64) -> u32 {
     let (year, month, day) = civil(ms.clamp(0, LAST_MS) / DAY_MS);
     (year * 10_000 + month * 100 + day) as u32
 }
 
 /// How many days after 1970-01-01 a day like 20270102 is; None when there is no such day.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn days_of(day: u32) -> Option<i64> {
     let day = i64::from(day);
     days(day / 10_000, day / 100 % 100, day % 100)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
 

@@ -226,6 +226,7 @@ fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
         "\n".into(),
         more,
         line(at, "loud", "no such level"),
+        line("yesterday", "info", "no such time"),
         line(at, "info", "two"),
         // Being written.
         "{\"at\":\"2027".into(),
@@ -241,7 +242,7 @@ fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
     }
     let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
     assert_eq!(said(&p), ["two", "more", "one"]);
-    assert_eq!((p.skipped, p.next), (2, None));
+    assert_eq!((p.skipped, p.next), (3, None));
 }
 
 // A panic writes to the segment that is open, whatever the day is by then.
@@ -274,6 +275,33 @@ fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
     assert!(names(tmp.path()).contains(&"20270101-000.jsonl.gz".to_string()));
     let p = Reader::new(tmp.path()).page(&q).unwrap();
     assert_eq!((said(&p), p.skipped), (vec!["panicked"], 0));
+}
+
+// What log.get of protocol.ts asks for, be it gasho-daemon or gasho-senju that is asked.
+#[test]
+fn what_a_screen_asks_for_is_kept_within_what_one_answer_may_hold() {
+    for (limit, want) in [
+        (i64::MIN, 1),
+        (0, 1),
+        (1, 1),
+        (200, 200),
+        (500, 500),
+        (501, 500),
+        (i64::MAX, 500),
+    ] {
+        assert_eq!(Query::asked(None, None, limit).unwrap().limit, want);
+    }
+    let q = Query::asked(Some("20270102-003:48211"), Some("word".into()), 10).unwrap();
+    assert_eq!(q.before, Some("20270102-003:48211".parse().unwrap()));
+    assert_eq!(q.contains.as_deref(), Some("word"));
+    assert_eq!((q.scan_bytes, q.text_bytes), (8 << 20, 64 << 10));
+    assert_eq!((q.since_ms, q.until_ms, q.min_level), (None, None, None));
+    let long = "あ".repeat(200);
+    assert!(Query::asked(None, Some(long.clone()), 1).is_some());
+    assert!(Query::asked(None, Some(long + "x"), 1).is_none());
+    for cursor in ["", "20270102-003", "../20270102-003:1", "logs/20270102-003:1"] {
+        assert!(Query::asked(Some(cursor), None, 1).is_none(), "{cursor}");
+    }
 }
 
 // By when it was last written to, which the system may tell as two seconds earlier than it was; whatever its day is.

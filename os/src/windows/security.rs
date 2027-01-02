@@ -5,6 +5,7 @@
 // Who may open what: a DACL that names this user and the system (SYSTEM, which backs up and indexes), and nobody else.
 // It is protected: the folder above adds nobody. An administrator can take any file all the same, as root can.
 use std::ffi::c_void;
+use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -14,8 +15,8 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    SetNamedSecurityInfoW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
@@ -224,8 +225,17 @@ fn sddl_of(path: &Path, what: u32) -> io::Result<String> {
         return Err(io::Error::from_raw_os_error(r as i32));
     }
     let _free = Local(sd);
-    let mut text = null_mut();
     // SAFETY: the descriptor the system just gave.
+    unsafe { sddl_in(sd, what) }
+}
+
+/// `what` of a descriptor, as SDDL.
+///
+/// # Safety
+/// `sd` is one the system gave, and lives through the call.
+unsafe fn sddl_in(sd: PSECURITY_DESCRIPTOR, what: u32) -> io::Result<String> {
+    let mut text = null_mut();
+    // SAFETY: as the caller says.
     done(unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, what, &mut text, null_mut())
     })?;
@@ -244,8 +254,13 @@ fn lets_only(sddl: &str, user: &str) -> bool {
     list.split('(').skip(1).all(|ace| {
         let fields: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
         let who = fields.get(5).copied().unwrap_or_default();
-        // The administrator that Windows comes with is written by a name of its own.
-        let own = who == user || (who == "LA" && user.ends_with("-500"));
+        // Some are written by a name of their own: the administrator that Windows comes with, and two that services run as.
+        let own = match who {
+            "LA" => user.ends_with("-500"),
+            "LS" => user == "S-1-5-19",
+            "NS" => user == "S-1-5-20",
+            _ => who == user,
+        };
         fields[0].starts_with('D') || own || ["SY", "BA", "S-1-5-18", "S-1-5-32-544"].contains(&who)
     })
 }
@@ -277,11 +292,41 @@ pub fn is_own(path: &Path) -> io::Result<bool> {
     }
     let _free = Local(sd);
     // SAFETY: in the descriptor, which lives to the end.
-    let owner = unsafe { sid_text(owner) }?;
+    is_mine(&unsafe { sid_text(owner) }?)
+}
+
+/// Whether what is the property of `owner` is this user's own (is_own).
+fn is_mine(owner: &str) -> io::Result<bool> {
     let buf = token(TokenOwner)?;
     // SAFETY: GetTokenInformation wrote a TOKEN_OWNER, whose SID is in the buffer too.
     let makes = unsafe { sid_text((*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner) }?;
     Ok(owner == user()? || owner == makes)
+}
+
+/// Whether the open file or folder is this user's own, and nobody else may open it (is_own, is_private): of what is open,
+/// whatever is at its path by now.
+pub fn is_own_alone(file: &File) -> io::Result<bool> {
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // SAFETY: an open file, and the owner is in the descriptor, which is written.
+    let r = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::from_raw_os_error(r as i32));
+    }
+    let _free = Local(sd);
+    // SAFETY: the descriptor the system just gave, which lives to the end, and the owner in it.
+    let (owner, list) = unsafe { (sid_text(owner)?, sddl_in(sd, DACL_SECURITY_INFORMATION)?) };
+    Ok(is_mine(&owner)? && lets_only(&list, user()?))
 }
 
 #[cfg(test)]
@@ -344,6 +389,23 @@ mod tests {
             "",
         ] {
             assert!(!lets_only(other, me), "{other}");
+        }
+    }
+    #[test]
+    fn a_service_that_a_list_names_by_a_name_of_its_own_is_let_in_only_as_itself() {
+        let (local, network) = ("S-1-5-19", "S-1-5-20");
+        let others = ["S-1-5-18", "S-1-5-21-1-2-3-500", "S-1-5-80-1-2-3-4-5"];
+        for (me, name) in [(local, "LS"), (network, "NS")] {
+            let made = format!("D:P(A;OICI;FA;;;{me})(A;OICI;FA;;;SY)");
+            let private = Private::of(&made).unwrap();
+            // SAFETY: a descriptor the system made, which lives as long as `private`.
+            let list = unsafe { sddl_in(private.attributes.lpSecurityDescriptor, DACL_SECURITY_INFORMATION) }.unwrap();
+            assert!(list.contains(&format!(";;;{name})")), "{list}");
+            for user in [local, network].into_iter().chain(others) {
+                for list in [&list, &made] {
+                    assert_eq!(lets_only(list, user), user == me, "{list} for {user}");
+                }
+            }
         }
     }
 }

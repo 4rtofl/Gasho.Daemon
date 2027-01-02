@@ -2510,6 +2510,57 @@
         {
           "additionalProperties": false,
           "properties": {
+            "cursor": {
+              "description": "Where to go on: the `cursor` of the page before, with the rest of the query as it was. Absent: from the newest line.",
+              "type": "string"
+            },
+            "device": {
+              "type": "string"
+            },
+            "level": {
+              "$ref": "#/definitions/LogLevel",
+              "description": "Only lines at least this bad."
+            },
+            "limit": {
+              "$ref": "#/definitions/Int",
+              "description": "The most lines to send: 1 to 500. One outside is taken as the nearest."
+            },
+            "machine": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "since": {
+              "$ref": "#/definitions/Int",
+              "description": "Only lines from `since` on and before `until` (ms since the epoch). The days a person picks are the screen's to turn into times."
+            },
+            "target": {
+              "$ref": "#/definitions/LogTarget"
+            },
+            "text": {
+              "description": "Only lines with this in their text or their source, in any case of its ASCII letters. Up to 200 characters.",
+              "type": "string"
+            },
+            "type": {
+              "const": "log.get",
+              "type": "string"
+            },
+            "until": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "limit",
+            "requestId",
+            "target",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "machine": {
               "type": "string"
             },
@@ -6548,6 +6599,46 @@
         {
           "additionalProperties": false,
           "properties": {
+            "cursor": {
+              "description": "Where the next page goes on, towards the older lines; absent: there is nothing older. It says a place in the log, and nothing of the machine.",
+              "type": "string"
+            },
+            "error": {
+              "description": "Refused, then with no lines: why, for people, and as one of LogRefusal.",
+              "type": "string"
+            },
+            "lines": {
+              "description": "The newest first. May be empty while there is a `cursor`: nothing was found in the part that was looked through.",
+              "items": {
+                "$ref": "#/definitions/LogLine"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "$ref": "#/definitions/LogRefusal"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "skipped": {
+              "$ref": "#/definitions/Int",
+              "description": "How many lines and files were passed over because they could not be read. Absent: none."
+            },
+            "type": {
+              "const": "log.page",
+              "type": "string"
+            }
+          },
+          "required": [
+            "lines",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "days": {
               "additionalProperties": {
                 "items": {
@@ -7555,6 +7646,64 @@
       },
       "type": "object"
     },
+    "LogLevel": {
+      "description": "How bad a line of a log is, the worst first.",
+      "enum": [
+        "error",
+        "warn",
+        "info",
+        "debug"
+      ],
+      "type": "string"
+    },
+    "LogLine": {
+      "additionalProperties": false,
+      "description": "A line of a log. Secrets are hidden in it, and what came from outside (conversations, hooks, plugins) was never in it.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was written (ms since the epoch, the clock of the machine that wrote it)."
+        },
+        "level": {
+          "$ref": "#/definitions/LogLevel"
+        },
+        "source": {
+          "description": "The part of the program that wrote it (\"hub_client\").",
+          "type": "string"
+        },
+        "text": {
+          "description": "Up to 8 KiB, with line breaks.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "level",
+        "text"
+      ],
+      "type": "object"
+    },
+    "LogRefusal": {
+      "description": "Why no lines are sent (LogPage.reason). offline: whose log it is is not connected. unsupported: it does not read its log for others (an older version: canReadLogs). invalid: the query, or whom it names, is none. off: it writes no log (GASHO_DAEMON_RUNLOG=off). unreadable: its files could not be read. timeout: it took too long, or has too many to answer.",
+      "enum": [
+        "offline",
+        "unsupported",
+        "invalid",
+        "off",
+        "unreadable",
+        "timeout"
+      ],
+      "type": "string"
+    },
+    "LogTarget": {
+      "description": "Whose log to read (log.get, 4rtofl/Gasho.Epic#2233): a gasho-daemon's, the Gasho server's own, or a gasho-senju's.",
+      "enum": [
+        "daemon",
+        "hub",
+        "senju"
+      ],
+      "type": "string"
+    },
     "MachineAccounts": {
       "additionalProperties": false,
       "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).",
@@ -7774,6 +7923,10 @@
         },
         "canReadGitHubRefs": {
           "description": "Whether gasho-daemon reads GitHub's issues and pull requests with its GitHub CLI (github.refs). Absent from an older one.",
+          "type": "boolean"
+        },
+        "canReadLogs": {
+          "description": "Whether gasho-daemon sends its log (log.get with the target \"daemon\", 4rtofl/Gasho.Epic#2233). Absent from an older one, and from an older Gasho server: then send no log.get for it.",
           "type": "boolean"
         },
         "canReadUsage": {
@@ -14708,6 +14861,10 @@
       "additionalProperties": false,
       "description": "A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju).",
       "properties": {
+        "canReadLogs": {
+          "description": "Whether it sends its log (log.get with the target \"senju\", 4rtofl/Gasho.Epic#2233), as it last told in its status; absent from an older gasho-senju or Gasho server: then send no log.get for it. Only for the browsers and the apps, as `update`. The record of what was done on its screens is no part of the log, and is never sent.",
+          "type": "boolean"
+        },
         "commands": {
           "description": "The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them.",
           "items": {
@@ -14979,6 +15136,10 @@
         "agentDefaults": {
           "$ref": "#/definitions/AgentDefaults",
           "description": "What a new session of Codex or Antigravity starts with (from the screen, a plugin, or gasho-daemon session launch), the same for every browser. Absent from an older Gasho server, which keeps none."
+        },
+        "canReadLogs": {
+          "description": "Whether it answers log.get, and sends its own log (the target \"hub\", 4rtofl/Gasho.Epic#2233). Absent from an older Gasho server, and from a gasho-daemon that a screen is connected to directly, which has its own only (MachineInfo.canReadLogs).",
+          "type": "boolean"
         },
         "commit": {
           "description": "The commit it runs (short SHA, \"-dirty\" after it with changes not committed), when it runs from a clone: as it was when it started.",
