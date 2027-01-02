@@ -1013,6 +1013,40 @@ async fn device_login(conn: Arc<Conn>, id: Value, cancelled: Arc<Notify>) {
     }
 }
 
+/// An MCP tool's call as codex-acp 2.16.1 tells it (McpToolReporter).
+fn mcp_call(call_id: &str, server: &str, tool: &str) -> Value {
+    json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "execute",
+        "title": format!("{server}: {tool}"), "status": "in_progress",
+        "rawInput": { "server": server, "tool": tool, "arguments": { "path": "/w/a.txt", "force": true } },
+        "_meta": { "is_mcp_tool_call": true } })
+}
+
+/// The call of an MCP tool's approval (ElicitationReporter): nothing of what it does.
+fn mcp_asked(call_id: &str) -> Value {
+    json!({ "toolCallId": call_id, "kind": "execute", "status": "pending" })
+}
+
+fn mcp_options() -> Vec<Value> {
+    vec![
+        json!({ "optionId": "allow_once", "name": "Allow", "kind": "allow_once" }),
+        json!({ "optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always" }),
+        json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" }),
+        json!({ "optionId": "cancel", "name": "Cancel", "kind": "reject_once" }),
+    ]
+}
+
+/// A file change as codex-acp 2.16.1 tells it as it starts (FileChangeReporter): its diffs and paths.
+fn edit_call(call_id: &str) -> Value {
+    json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "edit", "title": "Editing files",
+        "status": "in_progress", "locations": [{ "path": "/w/a.rs" }, { "path": "/w/b.rs" }],
+        "content": [
+            { "type": "diff", "path": "/w/a.rs", "oldText": "old line\n", "newText": "new line\n",
+              "_meta": { "kind": "update" } },
+            { "type": "diff", "path": "/w/b.rs", "oldText": null, "newText": "added line\n",
+              "_meta": { "kind": "add" } },
+        ] })
+}
+
 /// Answers a prompt. What it does depends on its text: "権限" runs a command it asks for, "質問" asks a question as a
 /// form, "長く" writes until it is cancelled, "サブエージェント" starts a subagent, "検索" searches the Web (as codex-acp
 /// 2.16.1's WebSearchReporter tells one: what it searches for is known once it has), "/compact" compacts.
@@ -1061,11 +1095,63 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         conn.active.lock().unwrap().remove(&session);
         return conn.error(&id, *code, why);
     }
-    let reply = if text.contains("権限") {
+    let reply = if text.contains("サブエージェント") && text.contains("MCP") {
+        let child = format!("{session}-child");
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "subagent_update", "sessionId": child, "capabilities": {}, "title": "explorer" }),
+        );
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "subagent_update", "sessionId": child, "state": { "state": "running" } }),
+        );
+        conn.update(&child, mcp_call(&call_id, "files", "delete_file"));
+        let answer = conn
+            .ask(
+                "session/request_permission",
+                json!({ "sessionId": child, "toolCall": mcp_asked(&call_id), "options": mcp_options() }),
+            )
+            .await;
+        let picked = str_of(&answer, &["outcome", "optionId"]).unwrap_or("").to_string();
+        conn.update(
+            &child,
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed" }),
+        );
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "subagent_update", "sessionId": child, "state": { "state": "idle", "stopReason": "end_turn" } }),
+        );
+        format!("答え：{picked}")
+    } else if text.contains("権限") {
         let command = "/bin/bash -lc 'touch x.txt'";
         let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "execute", "title": "touch x.txt",
             "status": "in_progress", "rawInput": { "command": command, "cwd": "/w" } });
-        conn.update(&session, call);
+        // "先の呼び出しなし": asked about a call that was not told of. "終わった呼び出し": about one that has ended.
+        // "始まる前": a command asked about before it starts.
+        let untold = text.contains("先の呼び出しなし") || text.contains("始まる前");
+        let mcp = text.contains("MCP") || text.contains("道具");
+        let (server, tool) = if text.contains("道具") {
+            let server = if text.contains("gasho") { "gasho" } else { "other" };
+            (server, "orchestration_delegate")
+        } else {
+            ("files", "delete_file")
+        };
+        let call = if mcp {
+            mcp_call(&call_id, server, tool)
+        } else if text.contains("ファイル") {
+            edit_call(&call_id)
+        } else {
+            call
+        };
+        if !untold {
+            conn.update(&session, call);
+        }
+        if text.contains("終わった呼び出し") {
+            conn.update(
+                &session,
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed" }),
+            );
+        }
         let decline =
             json!({ "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" });
         let cancel =
@@ -1100,18 +1186,69 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         } else {
             vec![once, for_session, decline, cancel]
         };
-        // "gasho の道具", "ほかの道具": a tool of an MCP server, named as its call is (codex-acp's rawInput of one).
-        let raw = if text.contains("道具") {
-            let server = if text.contains("gasho") { "gasho" } else { "other" };
-            json!({ "server": server, "tool": "orchestration_delegate", "arguments": { "server": "gasho" } })
+        // As codex-acp 2.16.1 asks: an MCP tool's approval has only the call's id (what it is was told before), a file
+        // change's has its paths, and a command's its command and folder.
+        let command = if text.contains("長いコマンド") {
+            format!("/bin/bash -lc 'echo {}'", "a".repeat(5000))
         } else {
-            json!({ "command": command, "cwd": "/w" })
+            command.to_string()
         };
+        let mut asked = json!({ "toolCallId": call_id, "kind": "execute", "status": "pending", "title": "touch x.txt",
+            "rawInput": { "command": command, "cwd": "/w" } });
+        let mut options = options;
+        if mcp {
+            asked = mcp_asked(&call_id);
+            // The shape Gasho's tool is told apart by (gasho_tool_allowed); codex-acp 2.16.1 sends no rawInput.
+            if text.contains("rawInput つき") {
+                asked["rawInput"] = json!({ "server": server, "tool": tool, "arguments": {} });
+            }
+            if !text.contains("MCP（ずっと）") {
+                options = mcp_options();
+            }
+        } else if text.contains("ファイル") {
+            asked = json!({ "toolCallId": call_id, "kind": "edit", "status": "pending", "title": "Edit files" });
+            if !untold {
+                asked["locations"] = json!([{ "path": "/w/a.rs" }, { "path": "/w/b.rs" }]);
+            }
+            options = vec![
+                json!({ "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" }),
+                json!({ "optionId": "allow_for_session", "name": "Yes, and don't ask again for these files",
+                    "kind": "allow_always" }),
+                json!({ "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" }),
+            ];
+        } else if text.contains("ネットワーク") {
+            asked["title"] = json!("https network access to example.com");
+            asked["rawInput"]["url"] = json!("https://example.com");
+            asked["content"] = json!([{ "type": "content",
+                "content": { "type": "text", "text": "https access to example.com" } }]);
+            options = vec![
+                json!({ "optionId": "allow_once", "name": "Yes, just this once", "kind": "allow_once" }),
+                json!({ "optionId": "allow_for_session", "name": "Yes, and allow this host for this conversation",
+                    "kind": "allow_always" }),
+                json!({ "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" }),
+            ];
+        } else if text.contains("追加の") {
+            let root = if text.contains("たくさん") {
+                format!("/w/{}", "d".repeat(3000))
+            } else {
+                "/w/d".to_string()
+            };
+            asked = json!({ "toolCallId": call_id, "name": "request_permissions", "kind": "other", "status": "pending",
+                "title": "Additional sandbox permissions",
+                "rawInput": { "permissions": { "fileSystem": { "write": [root] } }, "cwd": "/w" } });
+            options = vec![
+                json!({ "optionId": "allow_permissions_turn", "name": "Yes, grant these permissions for this turn",
+                    "kind": "allow_once" }),
+                json!({ "optionId": "allow_permissions_session",
+                    "name": "Yes, grant these permissions for this session", "kind": "allow_always" }),
+                json!({ "optionId": "reject_permissions", "name": "No, continue without permissions",
+                    "kind": "reject_once" }),
+            ];
+        }
         let answer = conn
             .ask(
                 "session/request_permission",
-                json!({ "sessionId": session, "toolCall": { "toolCallId": call_id, "title": "touch x.txt", "kind": "execute",
-                    "rawInput": raw }, "options": options }),
+                json!({ "sessionId": session, "toolCall": asked, "options": options }),
             )
             .await;
         let picked = str_of(&answer, &["outcome", "optionId"]).unwrap_or("").to_string();
