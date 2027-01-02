@@ -586,7 +586,10 @@ pub fn Sessions.try_resume(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, seria
 /// Tells Codex the name a thread took from its first message, so that its own lists show it too.
 pub fn Sessions.tell_name(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, name: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     gasho.util.log("Codex's thread $id is named \"$name\" after its first message")
-    s.spawn_work(Work.TellName { rpc: rpc.share(), id: id.clone(), name: name.clone() })
+    // Written here, before what the caller asks next (the next input's turn): Rust's task writes it in the order the
+    // tasks were made.
+    let asked = rpc.request_now("thread/name/set", gasho.codex.sessions.name_params(id, name))
+    s.spawn_work(Work.TellName { rpc: rpc.share(), id: id.clone(), asked: move asked })
 }
 
 /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
