@@ -80,6 +80,8 @@ pub(crate) struct World {
     pub without_close: bool,
     /// initialize leaves sessionCapabilities.options out (as for JetBrains 2026.1).
     pub without_options: bool,
+    /// Every session/set_config_option is answered with this error.
+    pub refuse_config: Option<Value>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -137,6 +139,7 @@ impl FakeCodexAcp {
     }
 
     /// The person finished the device-code login on its page: Codex is logged in.
+    #[cfg(unix)]
     pub fn approve_login(&self) {
         let mut w = self.world.lock().unwrap();
         match w.login.take() {
@@ -146,6 +149,7 @@ impl FakeCodexAcp {
     }
 
     /// Tells every open connection `method` (quota/status_update, auth/status_update), as codex-acp tells its clients.
+    #[cfg(unix)]
     pub fn notify(&self, method: &str, params: Value) {
         let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": method, "params": params }));
         self.world.lock().unwrap().outs.retain(|o| o.send(line.clone()).is_ok());
@@ -153,6 +157,7 @@ impl FakeCodexAcp {
 
     /// The quota of a plan with a five-hour and a weekly window, `used` of the first used, as codex-acp's
     /// AccountQuota.ts makes it of Codex's rate limits.
+    #[cfg(unix)]
     pub fn quota_of(used: f64) -> Value {
         json!({ "pools": [
             { "poolId": "codex", "meters": [
@@ -806,6 +811,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/set_config_option" => {
             let value = str_of(&p, &["value"]).unwrap_or("").to_string();
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
+            let refusal = conn.world.lock().unwrap().refuse_config.clone();
+            if let Some(error) = refusal {
+                return conn.send(json!({ "id": id, "error": error }));
+            }
             let ok = {
                 let mut w = conn.world.lock().unwrap();
                 match w.threads.get_mut(&session) {

@@ -32,7 +32,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju �
 | ファイル | 中身 |
 |---|---|
 | `schema/protocol.ts` | 4rtofl/Gasho.Legacy の `packages/protocol/src/index.ts`（91a86d8）の写しに、整数のフィールドの印 `Int`（`@asType integer`）を付けたもの。Gasho の protocol にはまだ `Int` が無いので、ここで付けています。どこを `Int` にしたかと根拠は `schema/int-fields.md` |
-| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
+| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、直接つないだ画面のために持った記録の引き継ぎと登録の `HandoverRequest`・`DirectRegisterRequest`・`DirectRegisterResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
 | `schema/protocol.schema.json` | `protocol.ts` の、`roots.ts` からたどれる型の JSON Schema（ts-json-schema-generator 2.4.0） |
 | `src/generated.rs` | `protocol.schema.json` から `protogen` で作った Rust の型。手で直さない |
 | `schema/client-roots.ts` | `gasho-client-protocol` に型を作るもの（`HubToClient`・`ClientToHub`） |
@@ -73,6 +73,20 @@ gasho-senju を Gasho から更新する通信（4rtofl/Gasho.Epic#1979）は、
 - Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `update` を付けません。gasho-daemon は、知らない項目のある通信を捨てるからです。gasho-daemon は、Senju の更新の状態を使いません
 - Gasho サーバーは、`update` を、`status` に `update` を付けた gasho-senju にだけ送ります。それより前の gasho-senju は、知らない `type` として読み、答えません
 - アプリとのあいだの型（`ClientToHub`・`HubToClient`）の `senju.update` と `LatestVersions.senju` は、`gasho-client-protocol` にあります
+
+## マシンの印
+
+同じマシンの gasho-daemon・gasho-senju・gasho-hub を、画面が 1 台として見せるための項目です（4rtofl/Gasho.Epic#2165）。どれも `host`（`MachineHost`：`mark`・`os`・`osName`）で、省けます。
+
+| 向き | 通信 |
+|---|---|
+| gasho-daemon → Gasho サーバー | `capabilities` の `host` |
+| gasho-senju → Gasho サーバー | `hello` の `host` |
+| Gasho サーバー → アプリ | `MachineInfo`・`SenjuInfo`・`ServerInfo` の `host` |
+
+- 印は乱数で、マシンの中の 1 つのファイルに置きます（crate `gasho-machine`。`../machine/`）。ホスト名やハードウェアの番号からは作りません
+- Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `host` を付けません。`update` と同じわけです
+- 知らない Gasho サーバーは読みとばすので、対応を確かめずに送ります
 
 ## 作り直し方
 

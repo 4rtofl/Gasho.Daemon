@@ -292,3 +292,62 @@ async fn a_mock_says_hello_its_status_after_welcome_and_answers_screen_requests(
     assert_eq!(heard[2]["result"]["image"]["width"], WIDTH);
     assert_eq!(heard[2]["result"]["image"]["mime"], "image/png");
 }
+
+/// Runs the mock that can be used against the Gasho server at `server`, with a `gasho-hub` that is the sh script
+/// `script`, until it says it could not register: the program, and what the mocks' folder says.
+#[cfg(unix)]
+async fn not_registered(server: &str, script: &str) -> (PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, hub) = (dir.path().to_path_buf(), dir.path().join("gasho-hub"));
+    crate::util::write_program(&hub, &format!("#!/bin/sh\n{script}\n"));
+    let (h, s, program) = (home.clone(), server.to_string(), hub.clone());
+    let mock = tokio::spawn(async move { run(&MOCKS[0], &h, &s, &program).await });
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let why = loop {
+        if let Some(why) = missing_reason(&home) {
+            break why;
+        }
+        assert!(std::time::Instant::now() < end, "it did not say why");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    mock.abort();
+    (hub, why)
+}
+
+// 4rtofl/Gasho.Daemon#637
+#[cfg(unix)]
+#[tokio::test]
+async fn why_a_mock_is_not_registered_is_told_whole_to_the_person_and_by_its_codes_in_the_files_of_the_log() {
+    let line = |why: &str| format!("mock senju: could not register {READY}: {why}");
+    let told = |why: &str| format!("{READY}を Gasho サーバーに登録できませんでした：{why}");
+    // gasho-hub gives no code.
+    let script = "echo 'the database of Bellows is locked' >&2; exit 4";
+    let (hub, why) = not_registered("http://127.0.0.1:9", script).await;
+    let no_code = |said: &str| format!("{} pair gave no code: {said}", hub.display());
+    let said = no_code("the database of Bellows is locked");
+    assert_eq!(why, told(&said));
+    crate::util::assert_logged(&line(&said), &line(&no_code("… (exit code 4)")));
+
+    // The Gasho server does not take it.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = l.accept().await {
+            // All of what is asked, a JSON object, before it is answered.
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"}") && s.read_buf(&mut asked).await.is_ok_and(|n| n > 0) {}
+            let body = "no seat for Bellows";
+            let head = format!(
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: {}\r\nconnection: close",
+                body.len()
+            );
+            let _ = s.write_all(format!("{head}\r\n\r\n{body}").as_bytes()).await;
+        }
+    });
+    let (_, why) = not_registered(&server, "echo 'registration code: K7QX-2M9D'").await;
+    let said = "registration failed (403): no seat for Bellows";
+    assert_eq!(why, told(said));
+    crate::util::assert_logged(&line(said), &line("registration failed (403): …"));
+    assert_eq!(crate::util::kept_with("Bellows"), Vec::<String>::new());
+}

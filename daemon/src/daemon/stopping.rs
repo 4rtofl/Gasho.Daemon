@@ -23,6 +23,7 @@ use crate::dialogs::{
 use crate::launch::{TypeResult, result};
 use crate::log;
 use crate::screen::{Screen, typed_in_box};
+use crate::util::{aside, by_name};
 
 /// How long input waits after an interrupt, so Claude Code has put the stopped prompt back first.
 pub(crate) const INTERRUPT_SETTLE: Duration = Duration::from_millis(1500);
@@ -55,11 +56,14 @@ impl Daemon {
     /// Shells and monitors are not: the session is idle while only they run, and they are stopped from the list of its
     /// background work. One stop at a time (see INTERRUPT_REPEAT).
     pub(crate) async fn interrupt(self: &Arc<Self>, session_id: &str) -> CommandResult {
-        let Some((terminal, pid, name, hibernated)) = self
-            .managed()
-            .get(session_id)
-            .map(|m| (m.terminal.clone(), m.pid.0, m.name.clone(), m.hibernated.is_some()))
-        else {
+        let Some((terminal, pid, name, hibernated)) = self.managed().get(session_id).map(|m| {
+            (
+                m.terminal.clone(),
+                m.pid.0,
+                by_name(&m.name, session_id),
+                m.hibernated.is_some(),
+            )
+        }) else {
             return failed("このセッションは Gasho から止められません。公式アプリで止めてください。");
         };
         if hibernated {
@@ -118,7 +122,7 @@ impl Daemon {
             head.seen_busy = true;
         }
         if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
-            log!("{name}: could not press Esc {e}");
+            log!("{name}: could not press Esc {e}", e = aside(&e));
             self.forget_stop(session_id, at);
             return failed("端末を操作できなかったため、止められませんでした。");
         }
@@ -210,12 +214,18 @@ impl Daemon {
             Ok(true) => {}
             Ok(false) => return Ok(true),
             Err(e) => {
-                log!("{id}: could not read whether it goes on once its usage limit is reset {e}");
+                log!(
+                    "{id}: could not read whether it goes on once its usage limit is reset {e}",
+                    e = aside(&e)
+                );
                 return Ok(false);
             }
         }
         if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
-            log!("{id} goes on once its usage limit is reset: could not press Esc {e}");
+            log!(
+                "{id} goes on once its usage limit is reset: could not press Esc {e}",
+                e = aside(&e)
+            );
             return Err(LEFT.into());
         }
         let until = Instant::now() + HANDED_ON_WAIT;
@@ -247,11 +257,14 @@ impl Daemon {
         task_id: Option<&str>,
         which: Option<&(dyn Fn(BackgroundTaskKind) -> bool + Sync)>,
     ) -> CommandResult {
-        let Some((terminal, pid, name, hibernated)) = self
-            .managed()
-            .get(session_id)
-            .map(|m| (m.terminal.clone(), m.pid.0, m.name.clone(), m.hibernated.is_some()))
-        else {
+        let Some((terminal, pid, name, hibernated)) = self.managed().get(session_id).map(|m| {
+            (
+                m.terminal.clone(),
+                m.pid.0,
+                by_name(&m.name, session_id),
+                m.hibernated.is_some(),
+            )
+        }) else {
             return failed("このセッションは Gasho から起動したものではないため、止められません。");
         };
         if hibernated {
@@ -294,7 +307,7 @@ impl Daemon {
             Ok(Ok(_)) => {}
             Ok(Err(why)) => return failed(&why),
             Err(e) => {
-                log!("{name}: could not stop background work {e}");
+                log!("{name}: could not stop background work {e}", e = aside(&e));
                 return failed("端末を操作できなかったため、止められませんでした。");
             }
         }
@@ -369,7 +382,7 @@ impl Daemon {
         }
         .await;
         if let Err(e) = keyed {
-            log!("{name}: could not stop background work {e}");
+            log!("{name}: could not stop background work {e}", e = aside(&e));
             // Left open, the list hides that Claude waits: a stop asked for again would only close it.
             self.close_tasks(terminal).await;
             return failed("端末を操作できなかったため、止められませんでした。");

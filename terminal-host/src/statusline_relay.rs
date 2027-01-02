@@ -11,13 +11,13 @@
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gasho_os::ipc::blocking::LocalStream;
 use serde_json::Value;
 
 /// The variables meant for the relay alone, not for the user's command (OWN in statusline-relay.ts). An older
@@ -90,7 +90,7 @@ pub fn send_request(
     body: &str,
     secret: Option<&str>,
     deadline: Option<Instant>,
-) -> io::Result<UnixStream> {
+) -> io::Result<LocalStream> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
     // A relative one would be looked for in the session's folder.
     if !socket.is_absolute() {
@@ -123,31 +123,30 @@ pub fn send_request(
 
 /// Connects to `socket`, in `limit` at most: it waits while the server takes no connection, and std has no time limit
 /// for that.
-fn connect(socket: &Path, limit: Option<Duration>) -> io::Result<UnixStream> {
+fn connect(socket: &Path, limit: Option<Duration>) -> io::Result<LocalStream> {
     let Some(limit) = limit else {
-        return UnixStream::connect(socket);
+        return LocalStream::connect(socket);
     };
     let (tx, rx) = mpsc::channel();
     let socket = socket.to_path_buf();
     thread::spawn(move || {
-        let _ = tx.send(UnixStream::connect(socket));
+        let _ = tx.send(LocalStream::connect(socket));
     });
     rx.recv_timeout(limit)
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-/// Runs the user's status line command as Claude Code would (bash, else sh), with the JSON on its stdin and the
-/// relay's stdout and stderr. Returns its exit code (1 when a signal ended it), or 0 when it could not be started.
+/// Runs the user's status line command as Claude Code would, with the JSON on its stdin and the relay's
+/// stdout and stderr. Returns its exit code (1 when a signal ended it), or 0 when it could not be started.
 fn run_user_command(command: &OsStr, input: &[u8]) -> i32 {
-    for shell in ["bash", "/bin/sh"] {
-        let mut cmd = Command::new(shell);
-        cmd.arg("-c").arg(command).stdin(Stdio::piped());
+    for mut cmd in gasho_os::process::agent_shells(command) {
+        cmd.stdin(Stdio::piped());
         for k in OWN {
             cmd.env_remove(k);
         }
         let mut child = match cmd.spawn() {
             Ok(child) => child,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && shell == "bash" => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => return 0,
         };
         // A command that reads none of it ends the pipe; that is no failure.

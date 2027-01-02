@@ -158,6 +158,32 @@ async fn the_person_is_asked_with_the_models_that_can_go_on_and_no_session_is_st
     assert_eq!(d.plugin_sessions().len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#655
+#[tokio::test]
+async fn the_model_gasho_starts_such_sessions_with_is_suggested_first_until_the_person_chooses_one() {
+    for (commander, first) in [
+        (None, NEON),
+        (
+            Some(json!({ "agent": "antigravity", "model": "claude-opus-5-5" })),
+            "claude-opus-5-5",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+        let role = |name: &str, model: &str| json!({ "name": name, "candidates": [{ "agent": "antigravity", "model": model }] });
+        let mut set = json!({ "roles": [role("設計", HYDROGEN), role("実装", CARBON)] });
+        if let Some(c) = commander {
+            set["commander"] = c;
+        }
+        settings(&d, set);
+        claude_commander(&f, &d).await;
+        d.commander_ended("claude-1", false);
+        until(|| asked(&d, "claude-1").is_some()).await;
+        assert_eq!(models(&asked(&d, "claude-1").unwrap()), [first, HYDROGEN, CARBON]);
+    }
+}
+
 #[tokio::test]
 async fn once_the_person_answers_that_it_is_not_handed_on_they_are_not_asked_about_that_again() {
     let mut f = Fixture::new();

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::TEST_AGY;
-use crate::acp_rpc::tests::{FakeAgy, until};
+use crate::acp_rpc::tests::{FakeAgy, internal_error, until};
 use crate::config::DaemonConfig;
 use crate::daemon::Daemon;
 use crate::launch::{InputFrom, Launched, Switches};
@@ -159,6 +159,7 @@ impl Fixture {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: dir.join("claude-dir"),
@@ -206,8 +207,23 @@ impl Fixture {
                 models: None,
             });
         }
+        let m = json!({ "type": "orchestration.settings", "settings": { "roles": roles() } });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
         (d, sent)
     }
+}
+
+/// The candidates of the roles that the tests here give work to, whichever Gasho has for them.
+fn roles() -> Value {
+    let role = |name: &str, models: [&str; 2]| {
+        let candidates = models.map(|m| json!({ "agent": "antigravity", "model": m }));
+        json!({ "name": name, "candidates": candidates })
+    };
+    json!([
+        role("コード調査", [CARBON, NEON]),
+        role("設計", [NEON, CARBON]),
+        role("実装", [CARBON, NEON]),
+    ])
 }
 
 impl Drop for Fixture {
@@ -447,7 +463,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "plan", "goal", "orchestration", "chat"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "gasshoMode", "plan", "goal", "orchestration", "chat"] })
         );
     }
     let r = ask(
@@ -466,6 +482,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -754,6 +771,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
             "files",
             "skills",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -783,6 +801,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         files: None,
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -861,6 +880,12 @@ async fn a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_n
         assert_eq!(gone["ok"], json!(false), "{gone}");
         let said = gone["error"].as_str().unwrap();
         assert!(said.contains("「gpt-gone」") && said.contains(name), "{said}");
+        // 4rtofl/Gasho.Daemon#637: the files of the log have the model asked for, and not those the agent offers.
+        let why = said
+            .strip_prefix(&format!("{name} のセッションを起動できませんでした："))
+            .unwrap();
+        let line = format!("could not start a session of {name}");
+        crate::util::assert_logged_without_offers(&line, why);
         assert!(sessions.sessions().is_empty());
         until(|| f.agy.world.lock().unwrap().running == 0).await;
         // What was read of its models is kept, so that a screen can offer them.
@@ -898,6 +923,37 @@ async fn a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_n
     }
 }
 
+// 4rtofl/Gasho.Daemon#637: the agent may say what it was given.
+#[tokio::test]
+async fn why_an_agent_does_not_switch_to_the_model_of_a_launch_has_its_code_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Fourth Coffee";
+    let f = Fixture::with_qwen();
+    f.agy
+        .world
+        .lock()
+        .unwrap()
+        .refuse_config
+        .insert("model", internal_error(WHY));
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    for (agent, name) in [("antigravity", "Antigravity"), ("qwen", "Qwen Code")] {
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": agent, "model": "claude-opus-5-5" }))
+            .await;
+        let why = "モデル「claude-opus-5-5」に切り替えられませんでした：";
+        assert_eq!(
+            r["error"],
+            format!("{name} のセッションを起動できませんでした：{why}{WHY}"),
+            "{r}"
+        );
+        let line = format!("could not start a session of {name} {why}");
+        crate::util::assert_logged(
+            &format!("{line}{WHY}"),
+            &format!("{line}session/set_config_option: … (code -32603)"),
+        );
+    }
+    assert_eq!(crate::util::kept_with("Fourth Coffee"), Vec::<String>::new());
+}
+
 /// A session.launch of the Gasho server of a chat of Antigravity in `cwd`.
 fn chat_launch(request_id: &str, cwd: &str) -> HubToDaemon {
     serde_json::from_value(json!({
@@ -920,6 +976,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
             "files",
             "skills",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -964,6 +1021,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
         }]),
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -1064,6 +1122,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             account: account.map(String::from),
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1876,6 +1935,59 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
     }
 }
 
+// 4rtofl/Gasho.Daemon#622
+#[tokio::test]
+async fn a_subtask_over_acp_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    for agent in ["antigravity", "qwen"] {
+        let mut f = Fixture::with_qwen();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+        d.refresh_qwen().await;
+        let key = claude_giver(&f, &d);
+        let task = json!([{ "prompt": "実装して", "isolation": "read", "agent": agent, "model": "gemini-4-carbon" }]);
+        let started = delegated(&d, &key, task).await.remove(0);
+        assert_eq!(started["agent"], agent, "{started}");
+        let id = started["session"].as_str().unwrap();
+        let told = async |arguments: Value| {
+            let r = collected(&d, &key, arguments).await.unwrap();
+            assert_eq!(r["subtasks"][0]["session"], id, "{r}");
+            r["subtasks"][0].clone()
+        };
+        let first = told(json!({})).await;
+        assert_eq!(first["status"], "done", "{first}");
+        assert!(first["reply"].as_str().unwrap().contains("実装して"), "{first}");
+
+        let send = json!({ "op": "session.input", "sessionId": id, "text": "区切り：指摘を直して" });
+        let r = d.on_control(send).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let at_once = told(json!({ "waitSeconds": 0 })).await;
+        assert_eq!(
+            (&at_once["status"], &at_once["reply"]),
+            (&json!("working"), &Value::Null),
+            "{at_once}"
+        );
+        writing(&d, id).await;
+        let on_the_way = told(json!({ "waitSeconds": 0 })).await;
+        assert_eq!(on_the_way["status"], "working", "{on_the_way}");
+
+        f.agy.release();
+        let then = told(json!({})).await;
+        assert_eq!(then["status"], "done", "{then}");
+        assert!(then["reply"].as_str().unwrap().contains("指摘を直して"), "{then}");
+        // The same conversation has both.
+        let said = f.agy.conversation(id).unwrap().said;
+        let asked: Vec<&str> = said
+            .iter()
+            .filter(|(r, _)| *r == "user")
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert!(
+            matches!(asked[..], [first, "区切り：指摘を直して"] if first.contains("実装して")),
+            "{asked:?}"
+        );
+    }
+}
+
 /// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
 async fn writing(d: &Arc<Daemon>, id: &str) {
     let writes = || d.acp_of(id).unwrap().being_written(id);
@@ -2136,7 +2248,8 @@ async fn a_subtask_is_given_past_a_model_nearly_used_up_from_the_share_the_perso
     used(90.0);
 
     // The share is the person's to set, for the next call.
-    let settings = json!({ "type": "orchestration.settings", "settings": { "limits": { "worker": 91 } } });
+    let settings = json!({ "roles": roles(), "limits": { "worker": 91 } });
+    let settings = json!({ "type": "orchestration.settings", "settings": settings });
     d.on_hub_message(serde_json::from_value(settings).unwrap());
     let t = given(&role).await;
     assert_eq!((&t["model"], t.get("rerouted")), (&json!(CARBON), None), "{t}");
@@ -2974,9 +3087,32 @@ async fn an_input_puts_antigravity_and_qwen_code_in_plan_gives_them_a_goal_and_q
 
 #[test]
 fn qwen_codes_operations_have_plan_and_a_goal_but_no_orchestration() {
-    use gasho_protocol::AgentOperation::{Effort, Files, Goal, Plan, Simplify, Skills};
+    use gasho_protocol::AgentOperation::{Effort, Files, GasshoMode, Goal, Plan, Simplify, Skills};
     assert_eq!(
         super::qwen_operations(None),
-        [Effort, Files, Skills, Simplify, Plan, Goal]
+        [Effort, Files, Skills, Simplify, GasshoMode, Plan, Goal]
     );
+}
+
+// 4rtofl/Gasho.Daemon#651: from the message of the screen to the agent, for both agents.
+#[tokio::test]
+async fn the_gassho_mode_asked_for_on_the_screen_reaches_antigravity_and_qwen_code() {
+    for agent in ["antigravity", "qwen"] {
+        let f = Fixture::with_qwen();
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        d.refresh_qwen().await;
+        let launch = json!({ "type": "session.launch", "requestId": "l", "cwd": f.folder, "agent": agent });
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        assert_eq!(r["ok"], true, "{r}");
+        for (text, on) in [("一つめ", true), ("二つめ", false)] {
+            let n = f.agy.received("session/prompt").len();
+            let input = json!({ "type": "session.input", "requestId": "i", "sessionId": r["sessionId"], "text": text, "gasshoMode": on });
+            let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(input).unwrap()).await;
+            assert_eq!(r["ok"], true, "{r}");
+            until(|| f.agy.received("session/prompt").len() == n + 1).await;
+            let blocks = f.agy.received("session/prompt")[n]["params"]["prompt"].clone();
+            let noted = blocks.as_array().unwrap().last().unwrap()["text"] == json!(crate::gassho_mode::note_on());
+            assert_eq!(noted, on, "{agent}: {blocks}");
+        }
+    }
 }

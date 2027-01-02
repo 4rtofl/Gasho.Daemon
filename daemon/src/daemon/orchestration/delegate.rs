@@ -31,7 +31,7 @@ use crate::orchestration::access::{Access, Subtask, already_allowed, set_in_fold
 use crate::orchestration::limits::{called, local_time, reason_of};
 use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
-use crate::util::js_len;
+use crate::util::{aside, js_len};
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
 use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
@@ -303,7 +303,7 @@ fn held_to_its_folder(giver: &Giver, folder: &str) -> String {
 
 /// Whether `folder` is inside a git work tree and outside git's metadata (`.git`, submodule git dirs, bare repos).
 pub(super) async fn in_git_worktree(folder: &Path) -> bool {
-    let Ok(real) = tokio::fs::canonicalize(folder).await else {
+    let Ok(real) = gasho_os::fs::real_path_async(folder).await else {
         return false;
     };
     let Ok(out) = crate::git::git(&real, &["rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"]).await else {
@@ -318,8 +318,8 @@ pub(super) async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<S
     if !Path::new(folder).is_absolute() {
         return Err(format!("folder は、絶対パスで渡してください：{folder}"));
     }
-    let real = tokio::fs::canonicalize(folder).await.ok();
-    if real.is_some() && real == tokio::fs::canonicalize(&giver.at.cwd).await.ok() {
+    let real = gasho_os::fs::real_path_async(folder).await.ok();
+    if real.is_some() && real == gasho_os::fs::real_path_async(&giver.at.cwd).await.ok() {
         return Ok(None);
     }
     if !giver.leaves_its_folder(true) {
@@ -342,7 +342,7 @@ pub(super) async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<S
 pub(super) struct Pick {
     pub(super) offer: Offer,
     pub(super) effort: Option<String>,
-    /// The level the person fixed for the role or its candidate, which `effort` is the nearest to.
+    /// The level fixed for the role or its candidate, which `effort` is the nearest to.
     pub(super) fixed: Option<OrchestrationEffort>,
     /// The candidates of its role passed over for their usage limits, the best first.
     pub(super) rerouted: Vec<OrchestrationRerouted>,
@@ -723,7 +723,7 @@ impl Daemon {
                 Ok(Ok(Err(e))) => e,
                 Ok(Err(e)) => e.to_string(),
             };
-            log!("a subtask of {me} did not start: {error}");
+            log!("a subtask of {me} did not start: {error}", error = aside(&error));
             self.subtasks.end(number, None);
             tasks.push(json!({ "name": name, "status": "failed", "error": error }));
         }
@@ -796,7 +796,10 @@ impl Daemon {
                 if let Some(m) = &made
                     && let Err(left) = remove_worktree(&m.worktree, true, true).await
                 {
-                    log!("left the worktree of a subtask that did not start: {left}");
+                    log!(
+                        "left the worktree of a subtask that did not start: {left}",
+                        left = aside(&left)
+                    );
                 }
                 let warnings = match e {
                     NotStarted::For(why) => return Err(why),
@@ -812,7 +815,7 @@ impl Daemon {
                 return Ok(answer);
             }
         };
-        log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        log!("{} gave the subtask {id} ({})", giver.at.session_id, aside(&name));
         let Pick {
             offer,
             effort,
@@ -1036,7 +1039,9 @@ impl Daemon {
 
 /// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).
 async fn real_folders(cwd: &Path) -> (PathBuf, PathBuf) {
-    let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
+    let folder = gasho_os::fs::real_path_async(cwd)
+        .await
+        .unwrap_or_else(|_| cwd.to_path_buf());
     let top = match crate::git::worktree_of(&folder).await {
         Some(w) => PathBuf::from(w.path),
         None => folder.clone(),

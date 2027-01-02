@@ -4,6 +4,8 @@
 
 // `gasho-terminal-host prompt-hook <socket>` run as Claude Code runs the hook of a message, against a Unix socket
 // standing in for gasho-daemon's hook server (4rtofl/Gasho.Daemon#410).
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;

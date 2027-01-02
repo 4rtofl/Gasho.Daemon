@@ -20,7 +20,7 @@ use crate::log;
 use crate::mcp::StartOptions;
 use crate::orchestration::Switched;
 use crate::orchestration::access::Subtask;
-use crate::util::{js_len, now_ms};
+use crate::util::{js_len, json_error, now_ms};
 
 /// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
 pub const MAX_PREVIOUS_IDS: usize = 20;
@@ -53,6 +53,9 @@ pub struct QueuedInput {
     /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simplify: Option<bool>,
+    /// The Gassho mode from this input on (session.input's `gasshoMode`), likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gassho_mode: Option<bool>,
     /// Plan mode to switch to first, or to leave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<bool>,
@@ -78,7 +81,8 @@ pub struct QueuedInput {
     /// does not count as an input waiting.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
-    /// An automation's text (InputFrom::Automation): sent only while the prompt box takes it as a message.
+    /// An automation's text, or one from the control socket (InputFrom): sent only while the prompt box takes it as a
+    /// message.
     #[serde(default, skip_serializing_if = "is_false")]
     pub as_message: bool,
     /// Sent to a hibernated session, which has come back since (when, in ms): if its Claude Code ends before this is
@@ -145,11 +149,18 @@ pub struct ManagedSession {
     /// 「回答を簡略化」 is on (g2/simplify.rs): kept while it hibernates; a fork starts without it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub simplify: bool,
+    /// It is in the Gassho mode (gassho_mode.rs): kept while it hibernates, and a fork is in it too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gassho_mode: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The person trusted its folder with the account it had before `account`, which is the same one: Claude Code's
+    /// question about it is answered as the session next comes back (Daemon::trusted_before).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trusted: bool,
     /// The ids the session had before, oldest first: /clear (and /resume) make Claude Code go on in the same process
     /// under a new id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,7 +310,9 @@ impl ManagedSession {
             reads_attachments: false,
             prompt_hook: true,
             simplify: false,
+            gassho_mode: false,
             account: None,
+            trusted: false,
             previous_ids: None,
             released_ids: None,
             hibernated: None,
@@ -324,6 +337,7 @@ impl ManagedSession {
             g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
+            gassho_mode: self.gassho_mode,
         }
     }
 
@@ -335,12 +349,14 @@ impl ManagedSession {
             g2rusl,
             orchestration,
             subtask,
+            gassho_mode,
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
         self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;
+        self.gassho_mode = gassho_mode;
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
@@ -402,7 +418,7 @@ fn session_of(v: Value) -> Result<ManagedSession, String> {
         (_, Some(Value::String(t))) => (t, false),
         _ => (String::new(), false),
     };
-    let mut m: ManagedSession = serde_json::from_value(Value::Object(o)).map_err(|e| e.to_string())?;
+    let mut m: ManagedSession = serde_json::from_value(Value::Object(o)).map_err(|e| json_error(&e))?;
     m.terminal = terminal;
     m.zellij = zellij;
     Ok(m)
@@ -428,7 +444,7 @@ pub fn read_saved(file: &Path) -> Option<Vec<ManagedSession>> {
     })
 }
 
-/// managed.json as read: none when there is none yet, or why it cannot be read.
+/// managed.json as read: none when there is none yet, or why it cannot be read, as a line of the log has it.
 fn saved_of(file: &Path) -> Result<Option<Vec<ManagedSession>>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
@@ -450,6 +466,8 @@ pub struct ManagedSessions {
     queues: HashMap<String, Vec<QueuedInput>>,
     /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
     typing: HashMap<String, QueuedInput>,
+    /// When the input typed last into each session, if someone asked for it, began to be typed (ms).
+    sent: HashMap<String, i64>,
     /// Inputs read from the file and dropped as too old (see `QueuedInput::saved_at`), until the screen is told.
     expired: HashMap<String, Vec<QueuedInput>>,
 }
@@ -461,6 +479,7 @@ impl ManagedSessions {
             sessions: IndexMap::new(),
             queues: HashMap::new(),
             typing: HashMap::new(),
+            sent: HashMap::new(),
             expired: HashMap::new(),
         }
     }
@@ -483,8 +502,8 @@ impl ManagedSessions {
                 .partition(|i| i.saved_at.is_some_and(|at| now - at.0 > INPUT_EXPIRY_MS));
             if !old.is_empty() {
                 log!(
-                    "{} ({id}): dropping {} input(s) saved more than a day ago, not typed",
-                    m.name,
+                    "{}: dropping {} input(s) saved more than a day ago, not typed",
+                    crate::util::named(&m.name, &id),
                     old.len()
                 );
                 self.expired.insert(id.clone(), old);
@@ -568,6 +587,16 @@ impl ManagedSessions {
     /// The input taken with `next` is dealt with. Whether it was one saved, so that the file changes.
     pub fn typed(&mut self, session_id: &str) -> bool {
         self.typing.remove(session_id).is_some()
+    }
+
+    /// Whether an input that someone asked for is being typed into the session: it is on no queue.
+    pub fn is_typing(&self, session_id: &str) -> bool {
+        self.typing.contains_key(session_id)
+    }
+
+    /// When the last input that someone asked for began to be typed into the session (ms).
+    pub fn sent_at(&self, session_id: &str) -> Option<i64> {
+        self.sent.get(session_id).copied()
     }
 
     pub fn has(&self, session_id: &str) -> bool {
@@ -683,6 +712,7 @@ impl ManagedSessions {
         self.sessions.shift_remove(session_id);
         self.queues.remove(session_id);
         self.typing.remove(session_id);
+        self.sent.remove(session_id);
         self.expired.remove(session_id);
     }
 
@@ -714,6 +744,9 @@ impl ManagedSessions {
         }
         if let Some(t) = self.typing.remove(from) {
             self.typing.insert(to.to_string(), t);
+        }
+        if let Some(at) = self.sent.remove(from) {
+            self.sent.insert(to.to_string(), at);
         }
         if let Some(e) = self.expired.remove(from) {
             self.expired.insert(to.to_string(), e);
@@ -752,6 +785,8 @@ impl ManagedSessions {
         let at = self.next_at(session_id, busy)?;
         let item = self.queues.get_mut(session_id)?.remove(at);
         if !item.auto {
+            let sent_at = item.typing_at.map_or_else(now_ms, |at| at.0);
+            self.sent.insert(session_id.to_string(), sent_at);
             self.typing.insert(session_id.to_string(), item.clone());
         }
         Some(item)
@@ -768,6 +803,7 @@ impl ManagedSessions {
     /// Puts an input back at the front, e.g. when sending it failed.
     pub fn unshift(&mut self, session_id: &str, input: QueuedInput) {
         self.typing.remove(session_id);
+        self.sent.remove(session_id);
         self.queues.entry(session_id.to_string()).or_default().insert(0, input);
     }
 
@@ -967,7 +1003,7 @@ pub fn is_rename(text: &str) -> bool {
 
 /// Environment for the terminals and the Claude Code they start. Nothing else is inherited: the daemon may itself run
 /// inside Claude Code or zellij (CLAUDECODE, ZELLIJ_SESSION_NAME, …), which would confuse both. XDG_RUNTIME_DIR lets
-/// systemd-run reach the user's systemd.
+/// systemd-run reach the user's systemd. On Windows, with what the system and its programs need (SYSTEM_VARIABLES).
 pub fn clean_env(env: &[(String, String)]) -> IndexMap<String, String> {
     let mut out: IndexMap<String, String> = [
         ("TERM", "xterm-256color"),
@@ -987,8 +1023,14 @@ pub fn clean_env(env: &[(String, String)]) -> IndexMap<String, String> {
         "LC_ALL",
         "XDG_RUNTIME_DIR",
         "TMPDIR",
-    ] {
-        if let Some((_, v)) = env.iter().find(|(name, v)| name == k && !v.is_empty()) {
+    ]
+    .into_iter()
+    .chain(gasho_os::process::SYSTEM_VARIABLES)
+    {
+        if let Some((_, v)) = env
+            .iter()
+            .find(|(name, v)| gasho_os::process::same_variable(name, k) && !v.is_empty())
+        {
             out.insert(k.to_string(), v.clone());
         }
     }
@@ -1004,10 +1046,7 @@ pub fn own_clean_env() -> IndexMap<String, String> {
 /// A few random bytes, as hex.
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = f.read_exact(&mut buf);
-    }
+    gasho_os::random::fill(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1066,21 +1105,13 @@ pub const NO_EXPANSION: &str = "--expand-environment=no";
 
 /// Whether a process runs (`process.kill(pid, 0)`).
 pub fn is_alive(pid: i64) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill(2) with signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    i32::try_from(pid).is_ok_and(gasho_os::process::is_alive)
 }
 
 /// Sends a signal to a process; nothing happens if it has ended.
 pub fn signal(pid: i64, sig: i32) {
-    if let Ok(pid) = i32::try_from(pid)
-        && pid > 0
-    {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe { libc::kill(pid, sig) };
+    if let Ok(pid) = i32::try_from(pid) {
+        gasho_os::process::signal(pid, sig);
     }
 }
 

@@ -26,7 +26,7 @@ use crate::orchestration::access::Access;
 use crate::orchestration::limits::{Hit, called, claude_hit, reason_of};
 use crate::orchestration::{Isolation, Task};
 use crate::terminal::replace_private;
-use crate::util::now_ms;
+use crate::util::{aside, json_error, now_ms};
 
 const FILE: &str = "subtasks.json";
 /// How often, and how many times, the transcript of a Claude Code whose turn failed is read for why: it is written at
@@ -86,8 +86,9 @@ impl Reroutes {
         let given = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 log!(
-                    "could not read {}; its subtasks stay on their models {e}",
-                    file.display()
+                    "could not read {}; its subtasks stay on their models {}",
+                    file.display(),
+                    json_error(&e)
                 );
                 HashMap::new()
             }),
@@ -109,6 +110,19 @@ impl Reroutes {
         if let Err(e) = replace_private(&self.file, &text) {
             log!("could not save {} {e}", self.file.display());
         }
+    }
+
+    /// The account `gone` of Claude Code is `into` now.
+    pub(in crate::daemon) fn rename_account(&self, gone: &str, into: &str) {
+        let of_it = |g: &Given| g.rerouted.iter().any(|r| r.limit.account.as_deref() == Some(gone));
+        if !self.given.lock().unwrap().values().any(of_it) {
+            return;
+        }
+        self.change(|all| {
+            for r in all.values_mut().flat_map(|g| &mut g.rerouted) {
+                super::handoff::rename_in(&mut r.limit, gone, into);
+            }
+        });
     }
 
     pub(super) fn forget(&self, id: &str) {
@@ -343,7 +357,10 @@ impl Daemon {
             },
         };
         if let Some(why) = &why {
-            log!("the subtask {id} stopped at a usage limit, and stays: {why}");
+            log!(
+                "the subtask {id} stopped at a usage limit, and stays: {why}",
+                why = aside(why)
+            );
         }
         self.reroutes.seen_to(id, turn, why);
     }
@@ -448,7 +465,11 @@ impl Daemon {
                 }
                 Err(e) => {
                     let e = e.why();
-                    log!("the subtask {id} could not go on with {}: {e}", called(&on));
+                    log!(
+                        "the subtask {id} could not go on with {}: {e}",
+                        called(&on),
+                        e = aside(&e)
+                    );
                     unstarted += &format!(" {} は起動できませんでした：{e}", called(&on));
                 }
             }

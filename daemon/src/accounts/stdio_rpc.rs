@@ -43,9 +43,8 @@ impl StdioRpc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .process_group(0);
-        let mut child = c.spawn().map_err(|e| format!("{bin} app-server: {e}"))?;
+            .kill_on_drop(true);
+        let mut child = gasho_os::process::spawn_group_async(&mut c).map_err(|e| format!("{bin} app-server: {e}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().ok_or("no stdin")?));
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let waiting: Arc<Mutex<Waiting>> = Arc::default();
@@ -138,10 +137,7 @@ impl StdioRpc {
     pub async fn close(&self) {
         let mut child = self.child.lock().await;
         if let Some(pid) = child.id() {
-            // SAFETY: kill(2) of our child's group; it only sends a signal.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            gasho_os::process::signal_group(pid as i32, gasho_os::process::SIGKILL);
         }
         let _ = child.start_kill();
         let _ = child.wait().await;

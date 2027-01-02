@@ -11,7 +11,8 @@
 // go back in the tool's input (updatedInput), as Claude Code's hooks documentation says.
 // A question or a permission dialog that gasho-daemon holds no hook for is shown from the transcript instead, and
 // which call a dialog on the screen is about is told from what it shows.
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::sync::LazyLock;
 
 use gasho_protocol::{
@@ -45,6 +46,8 @@ struct Held {
     tool_name: String,
     /// The tool input as Claude Code sent it: AskUserQuestion's and ExitPlanMode's go back with the answer.
     input: Map<String, Value>,
+    /// The folder Claude was in, which its dialog shows a file's path from.
+    cwd: Option<String>,
     /// What finds the call when its PostToolUse comes (answered elsewhere); see call_key.
     call_key: String,
     /// The allow rules "allow from now on" applies (see always_suggestions).
@@ -353,14 +356,14 @@ fn shown_paths(file: &str, cwd: Option<&str>) -> Vec<String> {
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
         let rel = relative(Path::new(cwd), Path::new(file));
         let rel = rel.to_string_lossy();
-        if !rel.is_empty() && !rel.starts_with("..") && !rel.starts_with('/') {
+        if !rel.is_empty() && !rel.starts_with("..") && !Path::new(rel.as_ref()).is_absolute() {
             out.push(rel.into_owned());
         }
     }
     let home = home_dir();
     let home = home.to_string_lossy();
-    if let Some(rest) = file.strip_prefix(&format!("{home}/")) {
-        out.push(format!("~/{rest}"));
+    if let Some(rest) = file.strip_prefix(&format!("{home}{MAIN_SEPARATOR}")) {
+        out.push(format!("~{MAIN_SEPARATOR}{rest}"));
     }
     out
 }
@@ -377,8 +380,8 @@ fn input_str<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 /// name; a fetch's URL must be all that its "url:" shows; another tool, with one text in its input, must show
 /// "Name(text)" between the dashes. An MCP tool never fits: Claude Code shows it by a name made for people ("demo —
 /// Save Note Tool:"), not by its own.
-fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
-    let kind = call_kind(&c.name);
+fn dialog_shows(name: &str, input: &Map<String, Value>, cwd: Option<&str>, d: &DialogText) -> bool {
+    let kind = call_kind(name);
     let dashes: Vec<usize> = d
         .lines
         .iter()
@@ -409,7 +412,7 @@ fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
     };
     match kind {
         DialogKind::Command => {
-            let Some(command) = input_str(&c.input, "command").filter(|s| !s.is_empty()) else {
+            let Some(command) = input_str(input, "command").filter(|s| !s.is_empty()) else {
                 return false;
             };
             if end.is_none() || (start.is_none() && d.top) {
@@ -418,7 +421,7 @@ fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
             shows_text(block, command, start.is_none())
         }
         DialogKind::File => {
-            let file = input_str(&c.input, "file_path").or_else(|| input_str(&c.input, "notebook_path"));
+            let file = input_str(input, "file_path").or_else(|| input_str(input, "notebook_path"));
             let question = d.lines.iter().rposition(|l| regex!(r"^\s*Do you want to ").is_match(l));
             let (Some(file), Some(first), Some(question)) = (file.filter(|f| !f.is_empty()), dashes.first(), question)
             else {
@@ -429,17 +432,15 @@ fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            shown_paths(file, c.cwd.as_deref())
-                .iter()
-                .any(|p| shows_text(below, p, false))
-                && file_verbs(&c.name)
+            shown_paths(file, cwd).iter().any(|p| shows_text(below, p, false))
+                && file_verbs(name)
                     .unwrap_or_default()
                     .iter()
                     .any(|verb| shows_text(&d.lines[question..], &format!("Do you want to {verb} {base}?"), false))
         }
         DialogKind::Fetch => {
             // A long URL wraps: it goes on until the line of the prompt.
-            let Some(url) = input_str(&c.input, "url").filter(|u| !u.is_empty()) else {
+            let Some(url) = input_str(input, "url").filter(|u| !u.is_empty()) else {
                 return false;
             };
             let Some(at) = d.lines.iter().position(|l| regex!(r"^\s*url: ").is_match(l)) else {
@@ -456,8 +457,7 @@ fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
             flat(&d.lines[at..until].join("\n")) == flat(&format!("url: {url}"))
         }
         DialogKind::Other => {
-            let texts: Vec<&str> = c
-                .input
+            let texts: Vec<&str> = input
                 .values()
                 .filter_map(Value::as_str)
                 .filter(|v| !js::trim(v).is_empty())
@@ -465,14 +465,12 @@ fn dialog_shows(c: &OpenCall, d: &DialogText) -> bool {
             if texts.len() != 1 || start.is_none() {
                 return false;
             }
-            let shown = if c.name == "Read" {
-                shown_paths(texts[0], c.cwd.as_deref())
+            let shown = if name == "Read" {
+                shown_paths(texts[0], cwd)
             } else {
                 vec![texts[0].to_string()]
             };
-            shown
-                .iter()
-                .any(|v| shows_text(block, &format!("{}({v})", c.name), false))
+            shown.iter().any(|v| shows_text(block, &format!("{name}({v})"), false))
         }
     }
 }
@@ -488,7 +486,7 @@ fn asking(calls: Option<&[OpenCall]>) -> impl Iterator<Item = &OpenCall> {
 /// The call without a result that Claude Code's permission dialog shows (see dialog_shows); None when none does, or
 /// when calls that differ do (the same call made twice counts as one).
 pub fn shown_call<'a>(calls: Option<&'a [OpenCall]>, d: &DialogText) -> Option<&'a OpenCall> {
-    let mut fit = asking(calls).filter(|c| dialog_shows(c, d));
+    let mut fit = asking(calls).filter(|c| dialog_shows(&c.name, &c.input, c.cwd.as_deref(), d));
     let first = fit.next()?;
     let same = |c: &OpenCall| {
         c.name == first.name
@@ -559,6 +557,8 @@ fn plan_title(plan: &str) -> String {
 #[derive(Default)]
 pub struct PermissionRequests {
     held: IndexMap<String, Held>,
+    /// By session: the dialog last answered by its keys while its hook had not come (see answering_by_keys).
+    keyed: HashMap<String, DialogText>,
 }
 
 impl PermissionRequests {
@@ -578,6 +578,11 @@ impl PermissionRequests {
             Some(v) => v.clone(),
         };
         let input = raw.as_object().cloned().unwrap_or_default();
+        let cwd = str_at(payload, "cwd");
+        if self.take_keyed(session_id, tool_name, &input, cwd) {
+            let _ = reply.send(None);
+            return (None, false);
+        }
         let key = call_key(Some(tool_name), Some(&raw));
         // A question comes twice where the person's own hooks reach Gasho as well as the one its sessions bring (see
         // the question hook): one card, and its answer goes to both.
@@ -628,6 +633,7 @@ impl PermissionRequests {
                 session_id: session_id.into(),
                 tool_name: tool_name.into(),
                 input,
+                cwd: cwd.map(String::from),
                 call_key: key,
                 suggestions,
                 saw_waiting: false,
@@ -688,10 +694,44 @@ impl PermissionRequests {
         }
     }
 
-    /// Lets go of a request answered here by other means (an expired question answered on its dialog). Returns whether
-    /// the requests changed.
+    /// Lets go of a request answered here by other means (an expired question, or a permission, answered on its dialog).
+    /// Returns whether the requests changed.
     pub fn forget(&mut self, id: &str) -> bool {
         self.settle(id, None)
+    }
+
+    /// The dialog `d` of a session is about to be answered by its keys. Returns the request that its hook brought, to
+    /// forget once they are pressed: the oldest that `d` shows, as a PermissionRequest does not name its call. When it
+    /// has not come yet, it gets no decision as it comes (see add), unless Claude makes such a call again before (see
+    /// observe).
+    pub fn answering_by_keys(&mut self, session_id: &str, d: DialogText) -> Option<String> {
+        let held = self
+            .held
+            .iter()
+            .find(|(_, h)| h.session_id == session_id && dialog_shows(&h.tool_name, &h.input, h.cwd.as_deref(), &d))
+            .map(|(id, _)| id.clone());
+        if held.is_none() {
+            self.keyed.insert(session_id.into(), d);
+        }
+        held
+    }
+
+    /// The keys of answering_by_keys could not be pressed: the dialog is still to be answered.
+    pub fn not_answered_by_keys(&mut self, session_id: &str) {
+        self.keyed.remove(session_id);
+    }
+
+    /// Whether the dialog last answered by its keys in a session, before its hook came, showed this call; it is
+    /// forgotten then.
+    fn take_keyed(&mut self, session_id: &str, tool_name: &str, input: &Map<String, Value>, cwd: Option<&str>) -> bool {
+        let shown = self
+            .keyed
+            .get(session_id)
+            .is_some_and(|d| dialog_shows(tool_name, input, cwd, d));
+        if shown {
+            self.keyed.remove(session_id);
+        }
+        shown
     }
 
     /// Answers a request from Gasho. `answers`: a question's, which "allow" needs; `mode`: the permission mode a plan
@@ -765,6 +805,17 @@ impl PermissionRequests {
                     .map(|(id, _)| id.clone());
                 found.is_some_and(|id| self.settle(&id, None))
             }
+            // The same call once more: the PermissionRequest that comes next is its own, not that of the dialog answered
+            // by its keys.
+            Some("PreToolUse") => {
+                if let (Some(tool_name), Some(input)) = (
+                    str_at(payload, "tool_name"),
+                    payload.get("tool_input").and_then(Value::as_object),
+                ) {
+                    self.take_keyed(session_id, tool_name, input, str_at(payload, "cwd"));
+                }
+                false
+            }
             Some("UserPromptSubmit" | "Stop" | "StopFailure" | "SessionEnd") => self.settle_session(session_id),
             _ => false,
         }
@@ -794,6 +845,7 @@ impl PermissionRequests {
 
     /// Lets go of every request of a session (it ended). Returns whether the requests changed.
     pub fn settle_session(&mut self, session_id: &str) -> bool {
+        self.keyed.remove(session_id);
         let ids: Vec<String> = self
             .held
             .iter()

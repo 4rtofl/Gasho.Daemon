@@ -81,7 +81,15 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
     let mut machine = snapshot()["machines"][0].clone();
     machine["canCheckWorktrees"] = json!(true);
     machine["canSetUpTools"] = json!(true);
+    machine["canMonitor"] = json!(true);
+    let host = json!({"mark": "0123456789abcdef0123456789abcdef", "os": "linux", "osName": "Ubuntu"});
+    machine["host"] = host.clone();
+    let mut server = snapshot()["server"].clone();
+    server["host"] = host.clone();
     for m in [
+        json!({"type": "server", "server": server}),
+        json!({"type": "senju", "devices": [{"id": "s1", "name": "desk", "connected": true, "screens": [],
+            "policy": "ask", "host": host}]}),
         json!({"type": "automationRun", "machine": "m", "run": run}),
         json!({"type": "beta", "beta": {"channel": "beta", "features": [], "concluded": []}}),
         json!({"type": "machine", "machine": machine}),
@@ -100,6 +108,9 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
             "url": "https://github.com/login/device", "needsCode": false, "startedAt": 1000}}}),
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": false, "error": "e",
             "setupTools": [{"id": "git", "installed": false, "manualCommand": "sudo dnf install -y git"}]}}),
+        json!({"type": "machine.monitor", "machine": "m", "sample": {"at": 1000, "gpus": [{"id": "0000:03:00.0",
+            "vendor": "intel", "clockMhz": 300, "clockMaxMhz": 1300, "unreadable": "permission"}]}}),
+        json!({"type": "machine.monitor", "machine": "m"}),
         json!({"type": "terminal.output", "terminal": "t", "data": "x", "reset": true}),
         json!({"type": "plugin.response", "requestId": "r", "result": null}),
         json!({"type": "browser.closed", "view": "v", "error": "e"}),
@@ -115,6 +126,8 @@ fn the_messages_a_screen_sends_are_read_and_written_as_they_came() {
     for m in [
         json!({"type": "transcript.watch", "sessions": [{"machine": "m", "sessionId": "s1"}]}),
         json!({"type": "transcript.watch", "sessions": []}),
+        json!({"type": "monitor.watch", "machine": "m"}),
+        json!({"type": "monitor.watch"}),
         json!({"type": "homeNotificationKinds.set", "requestId": "r", "kinds": ["done", "error"]}),
         json!({"type": "sidebarItems.set", "requestId": "r", "order": ["home"], "hidden": ["plugin:kanban:board"]}),
         json!({"type": "features", "features": ["machine.sessions"], "beta": ["senju"]}),

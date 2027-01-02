@@ -765,6 +765,13 @@ async fn a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_
                 ..Contents::default()
             },
         ),
+        (
+            "1.15.3",
+            Contents {
+                prints: Some("the token of Woodgrove"),
+                ..Contents::default()
+            },
+        ),
     ]);
     let fails = |version: &'static str| {
         let r = updater(
@@ -860,6 +867,64 @@ async fn a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_
     );
     again.updater.load();
     assert_eq!(again.updater.info().installed, Some(vec!["1.15.1".to_string()]));
+
+    // 4rtofl/Gasho.Daemon#637: what it says in place of a version is not kept in the files of the log.
+    let other = |said: &str| format!("入れた gasho-daemon が 1.15.3 ではなく {said} でした。");
+    assert_eq!(fails("1.15.3").await, other("the token of Woodgrove"));
+    crate::util::assert_logged(
+        &format!("update to 1.15.3 failed: {}", other("the token of Woodgrove")),
+        &format!("update to 1.15.3 failed: {}", other("…")),
+    );
+}
+
+// 4rtofl/Gasho.Daemon#637: what an installed version prints as it fails may be anything.
+#[tokio::test]
+async fn why_an_installed_version_does_not_start_has_its_exit_code_in_the_files_of_the_log_and_not_what_it_printed() {
+    use crate::util::{kept, shown};
+    let e = setup();
+    let dir = version_dir(&e.layout, "1.20.0");
+    let why = async |script: &str| {
+        write_exec(&binary_in(&dir), &format!("#!/bin/sh\n{script}\n"));
+        check_version(&dir, "1.20.0", "node").await.unwrap_err()
+    };
+    let line = |why: &str| format!("入れた gasho-daemon 1.20.0 が起動しませんでした：{why}");
+    let e = why("echo 'the token of Woodgrove' >&2; exit 3").await;
+    assert_eq!(shown(&e), line("the token of Woodgrove"));
+    assert_eq!(kept(&e), line("… (exit code 3)"));
+    // Without a word of its own.
+    let e = why("exit 4").await;
+    assert!(shown(&e).starts_with(&line("Command failed: ")), "{e}");
+    assert_eq!(kept(&e), line("… (exit code 4)"));
+    // Another version is told of as it is.
+    let e = why("echo 1.19.9").await;
+    assert_eq!(e, "入れた gasho-daemon が 1.20.0 ではなく 1.19.9 でした。");
+}
+
+// 4rtofl/Gasho.Daemon#637: std quotes the text that could not be cut where it was asked to.
+#[test]
+fn a_panic_on_trial_that_quotes_a_text_is_told_whole_as_before_and_without_the_text_in_the_files_of_the_log() {
+    const WHERE: &str = "byte index 1 is not a char boundary; it is inside '買' (bytes 0..3)";
+    let e = setup();
+    let l = &e.layout;
+    for v in ["0.14.0", "0.15.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "0.14.0").unwrap();
+    begin_trial(l, "0.14.0", "0.15.0", 5).unwrap();
+    assert_eq!(start_on_trial(l, "0.15.0", &|_| {}, 6), None);
+    let why = format!("{WHERE} of `買収する Trey の件`");
+    record_failure(l, "0.15.0", &why, 7);
+    let logged = Mutex::new(Vec::new());
+    let log = |s: &str| logged.lock().unwrap().push(s.to_string());
+    assert_eq!(start_on_trial(l, "0.15.0", &log, 1000).as_deref(), Some("0.14.0"));
+    let logged = logged.into_inner().unwrap();
+    let line = |why: &str| format!("0.15.0 did not start well; went back to 0.14.0: {why}");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(crate::util::shown(&logged[0]), line(&why));
+    assert_eq!(crate::util::kept(&logged[0]), line(&format!("{WHERE}…")));
+    // The person is told all of it.
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&l.rollback_file).unwrap()).unwrap();
+    assert_eq!(back["error"], json!(why));
 }
 
 // 4rtofl/Gasho.Epic#1626: the record was written after `current` was switched, so that an update said to have failed

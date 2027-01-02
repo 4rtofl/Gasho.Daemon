@@ -115,8 +115,12 @@ fn a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_an
     std::fs::create_dir(&into).unwrap();
     unpack(&to, &into).unwrap();
     assert!(crate::installer::whole_release(&into));
-    let out = std::process::Command::new(into.join("gasho-daemon")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1.2.3\n");
+    // The stand-in is a script, which Windows does not run (scripts/check-release.ts runs the real one there).
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new(into.join("gasho-daemon")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1.2.3\n");
+    }
 
     // Each way it can go wrong leaves the download for the caller to remove, and says why.
     let fails = |name: &str, answer: Answer, asset: &Asset| {

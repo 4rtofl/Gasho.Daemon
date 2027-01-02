@@ -141,6 +141,7 @@ impl Setup {
             antigravity: url("/agy.sh"),
             qwen: url("/qwen.sh"),
             gh: url("/gh"),
+            git: url("/git"),
         };
         change(&mut sources);
         assert!(d.tools.sources.set(sources).is_ok());

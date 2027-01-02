@@ -93,7 +93,7 @@ if [ -f "${GASHO_DAEMON_CONFIG:-$HOME/.config/gasho/daemon.json}" ]; then
   until curl -s -o /dev/null "http://127.0.0.1:${GASHO_HOOK_PORT:-7741}/"; do
     i=$((i + 1))
     if [ "$i" -ge 30 ]; then
-      [ "$(uname -s)" = Darwin ] && tail -n 50 "$HOME/Library/Logs/gasho-daemon.log" >&2
+      [ "$(uname -s)" = Darwin ] && tail -n 50 "$HOME/Library/Logs/gasho-daemon.log" "$HOME/Library/Logs/gasho/gasho-daemon/"*.jsonl >&2
       fail "the service's gasho-daemon does not answer on 127.0.0.1:${GASHO_HOOK_PORT:-7741}"
     fi
     sleep 1

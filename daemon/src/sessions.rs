@@ -55,7 +55,8 @@ pub fn agents_of(stdout: &str) -> Result<Vec<AgentRow>, String> {
     Ok(rows.iter().map(AgentRow::of).collect())
 }
 
-/// The rows of `claude agents --json`, run with gasho-daemon's environment and `env` (an account's, accounts.rs).
+/// The rows of `claude agents --json`, run with gasho-daemon's environment and `env` (an account's, accounts.rs); or why
+/// there are none, as a line of the log has it (`util::aside`).
 pub async fn list_agents(claude_bin: &str, env: &[(String, String)]) -> Result<Vec<AgentRow>, String> {
     let tmp = tmp_dir();
     // An API connection's: with the sessions' environment only, not gasho-daemon's own login.
@@ -79,7 +80,7 @@ pub async fn list_agents(claude_bin: &str, env: &[(String, String)]) -> Result<V
     };
     let stdout = run(claude_bin, &["agents", "--json"], &o)
         .await
-        .map_err(|e| e.message)?;
+        .map_err(|e| e.logged())?;
     agents_of(&stdout)
 }
 

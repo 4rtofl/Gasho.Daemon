@@ -192,10 +192,10 @@ pub async fn start_login(conn: Conn, wait: Duration, timeout: Duration) -> Resul
             r = &mut answered => {
                 let why = match r {
                     Ok(Ok(_)) => "codex-acp said it was logged in already".to_string(),
-                    Ok(Err(e)) => e.to_string(),
+                    Ok(Err(e)) => e.logged_as(super::redacted(&e.to_string())),
                     Err(_) => "codex-acp ended".to_string(),
                 };
-                log!("codex-acp gave no device code {}", super::redacted(&why));
+                log!("codex-acp gave no device code {why}");
                 return fail(&conn, "Codex がログインの URL を出しませんでした。".into());
             }
             m = conn.next(left) => match m {

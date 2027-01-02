@@ -147,7 +147,7 @@ async fn create_makes_a_draft_with_its_conversation_and_tells_them() {
         assert!(told.get(absent).is_none(), "{absent}: {told}");
     }
     // Its conversation runs in its own folder, named after it, and is told which automation it changes.
-    let folder = dir.path().join("data/reactions").join(&id);
+    let folder = dir.path().join("data").join("reactions").join(&id);
     assert!(folder.is_dir());
     assert_eq!(
         chats(&d),
@@ -157,7 +157,7 @@ async fn create_makes_a_draft_with_its_conversation_and_tells_them() {
     assert!(rule.contains(&format!("gasho-daemon automation edit {id}")), "{rule}");
     assert!(rule.contains("朝のまとめ") && rule.contains("gasho:manage-gasho-automations"));
     assert!(
-        d.reaction_rule(&dir.path().join("data/reactions").join("zzzz").to_string_lossy())
+        d.reaction_rule(&dir.path().join("data").join("reactions").join("zzzz").to_string_lossy())
             .is_none()
     );
     assert!(d.reaction_rule(&dir.path().to_string_lossy()).is_none());
@@ -209,7 +209,7 @@ async fn nothing_is_made_when_its_conversation_does_not_start() {
     assert_eq!(r["ok"], false, "{r}");
     assert!(d.store().automations.is_empty());
     assert!(
-        std::fs::read_dir(dir.path().join("data/reactions"))
+        std::fs::read_dir(dir.path().join("data").join("reactions"))
             .map(|d| d.count())
             .unwrap_or(0)
             == 0
@@ -464,7 +464,7 @@ async fn remove_ends_its_conversation_and_takes_its_folder_away() {
     let dir = tempfile::tempdir().unwrap();
     let (d, mut sent) = daemon(dir.path());
     let (id, chat) = create(&d, &mut sent, "朝", None).await;
-    let folder = dir.path().join("data/reactions").join(&id);
+    let folder = dir.path().join("data").join("reactions").join(&id);
     // Its conversation, and one opened again in its folder; and a session elsewhere.
     managed(&d, &chat, &folder, &[]);
     managed(&d, "again", &folder, &[]);
@@ -510,7 +510,7 @@ async fn chat_answers_its_session_follows_it_and_opens_its_conversation_again() 
     let dir = tempfile::tempdir().unwrap();
     let (d, mut sent) = daemon(dir.path());
     let (id, chat) = create(&d, &mut sent, "朝", None).await;
-    let folder = dir.path().join("data/reactions").join(&id);
+    let folder = dir.path().join("data").join("reactions").join(&id);
     let chat_of = async |d: &Arc<Daemon>, sent: &mut Sent| {
         let (r, _) = ask(
             d,
@@ -569,7 +569,7 @@ async fn chat_answers_its_session_follows_it_and_opens_its_conversation_again() 
     .await;
     assert_eq!(r["sessionId"], "chat4");
     assert_eq!(listed(&d, &cli)["chatSessionId"], "chat4");
-    assert!(chats(&d)[3].0.ends_with(&format!("reactions/{cli}")));
+    assert!(Path::new(&chats(&d)[3].0).ends_with(Path::new("reactions").join(&cli)));
     let (r, _) = ask(
         &d,
         &mut sent,
@@ -613,7 +613,7 @@ async fn a_folder_kept_where_they_were_before_is_its_conversations_until_a_new_o
     assert!(d.reaction_rule(&old.to_string_lossy()).is_some());
     // Gone without a conversation: a new one, in the folder moved out of ~/.config, in place of an empty one there.
     d.managed().remove("before");
-    let new = dir.path().join("data/reactions").join(&id);
+    let new = dir.path().join("data").join("reactions").join(&id);
     std::fs::create_dir_all(&new).unwrap();
     assert_eq!(chat(&d, &mut sent, "c2").await, "chat1");
     assert_eq!(chats(&d)[0].0, new.to_string_lossy());
@@ -631,12 +631,12 @@ async fn a_conversations_session_says_its_automation() {
     let dir = tempfile::tempdir().unwrap();
     let (d, mut sent) = daemon(dir.path());
     let (id, chat) = create(&d, &mut sent, "朝", None).await;
-    managed(&d, &chat, &dir.path().join("data/reactions").join(&id), &[]);
+    managed(&d, &chat, &dir.path().join("data").join("reactions").join(&id), &[]);
     managed(&d, "work", dir.path(), &[]);
     // A session the automation started when it ran is not its conversation.
     d.managed().get_mut("work").unwrap().reaction_id = Some(id.clone());
     // A folder of an automation that is not there (any more).
-    managed(&d, "gone", &dir.path().join("data/reactions").join("beef"), &[]);
+    managed(&d, "gone", &dir.path().join("data").join("reactions").join("beef"), &[]);
     let info = |id: &str| {
         crate::daemon::new_session(&AgentRow {
             session_id: Some(id.into()),

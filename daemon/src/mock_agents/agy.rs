@@ -87,10 +87,7 @@ fn run_stdio(store: Store, qwen: bool) -> i32 {
             return 1;
         }
     };
-    use std::os::fd::FromRawFd;
-    // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
-    // reads or writes them.
-    let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+    let (input, output) = gasho_os::process::stdio();
     let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
     rt.block_on(serve(input, output, store, qwen));
     rt.shutdown_timeout(Duration::from_millis(100));

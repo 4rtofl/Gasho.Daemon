@@ -237,9 +237,17 @@ async fn missing_claude_or_haiku_failure_returns_error() {
     assert!(invalid.is_err(), "{invalid:?}");
 
     let err_script = dir.path().join("claude-err");
-    crate::util::write_program(&err_script, "#!/bin/sh\necho failed >&2\nexit 1\n");
-    let failed = resolver.resolve(err_script.to_str().unwrap(), &req, &[]).await;
+    let program = format!("#!/bin/sh\ngrep Wingtip >&2\n{}\nexit 42\n", crate::util::UNTIL_READ);
+    crate::util::write_program(&err_script, &program);
+    const TEXT: &str = "#10 of the merger with Wingtip";
+    let asked = ResolveRequest { text: TEXT, ..req };
+    let failed = resolver.resolve(err_script.to_str().unwrap(), &asked, &[]).await;
     assert!(failed.is_err(), "{failed:?}");
+    // What it said may be of the conversation: the files of the log have how it ended (4rtofl/Gasho.Daemon#637).
+    let line = "Haiku could not resolve github refs (killed false, code Some(42), started) ";
+    let shown = crate::util::shown_with(line);
+    assert!(shown.iter().any(|l| l.contains("Wingtip")), "{shown:?}");
+    assert_eq!(crate::util::kept_with(line), [format!("{line}…")]);
 
     // Empty or too many numbers are rejected before running Haiku.
     let empty_req = ResolveRequest { numbers: &[], ..req };

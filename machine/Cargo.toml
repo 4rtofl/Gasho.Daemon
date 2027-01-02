@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-machine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Which machine a gasho-daemon or a gasho-senju runs on: the mark both tell the Gasho server, and the kind of its OS"
+
+# Used by Gasho.Senju too (a git dependency, with gasho-protocol): it also builds on Windows.
+[dependencies]
+gasho-protocol = { path = "../protocol" }
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

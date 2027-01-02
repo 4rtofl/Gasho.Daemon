@@ -7,19 +7,18 @@
 // gasho-daemon, started by `codex app-server daemon start`, which says where its socket is. It runs on when gasho-daemon
 // ends, with its turns, and the gasho-daemon that starts next stops it once it is not used (StartedServers).
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use gasho_os::unix_socket::UnixStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::net::UnixStream;
 
 use crate::codex_rpc::reachable;
 use crate::log;
 use crate::terminal::replace_private;
-use crate::util::{Run, run};
+use crate::util::{Run, at_stage, json_error, run};
 
 /// How long `codex app-server daemon start` may take: it may have to start the app-server.
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -61,11 +60,14 @@ pub async fn stop_codex_server(command: &[String], env: &[(String, String)]) -> 
         clear_env: true,
         ..Run::default()
     };
-    run(file, &args, &o).await.map(|_| ()).map_err(|e| e.message)
+    let stopped = run(file, &args, &o).await;
+    stopped
+        .map(|_| ())
+        .map_err(|e| at_stage("codex app-server daemon stop", e.logged()))
 }
 
 /// Runs `command` (`codex app-server daemon start`, as `command` wraps it) with `env` alone, and gives the
-/// app-server's socket.
+/// app-server's socket; or why it did not start, as a line of the log has it (`util::aside`).
 pub async fn start_codex_server(command: &[String], env: &[(String, String)]) -> Result<CodexServer, String> {
     let Some((file, args)) = command.split_first() else {
         return Err("no command to start Codex's app-server".into());
@@ -78,7 +80,9 @@ pub async fn start_codex_server(command: &[String], env: &[(String, String)]) ->
         clear_env: true,
         ..Run::default()
     };
-    let stdout = run(file, &args, &o).await.map_err(|e| e.message)?;
+    let stdout = run(file, &args, &o)
+        .await
+        .map_err(|e| at_stage("codex app-server daemon start", e.logged()))?;
     codex_server_of(&stdout).ok_or_else(|| "codex app-server daemon start did not say where its socket is".into())
 }
 
@@ -112,8 +116,9 @@ impl StartedServers {
         let servers = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 log!(
-                    "cannot read {}; Codex's app-servers are left running {e}",
-                    file.display()
+                    "cannot read {}; Codex's app-servers are left running {}",
+                    file.display(),
+                    json_error(&e)
                 );
                 BTreeMap::new()
             }),
@@ -183,7 +188,7 @@ impl StartedServer {
                 let Ok(stream) = UnixStream::connect(reachable(&self.socket)).await else {
                     return false;
                 };
-                let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else {
+                let Some(pid) = stream_pid(&stream) else {
                     return false;
                 };
                 std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| in_scope(&c, scope))
@@ -199,14 +204,23 @@ fn in_scope(cgroup: &str, scope: &str) -> bool {
     cgroup.lines().any(|l| l.ends_with(&end))
 }
 
-/// What tells the file of the socket `socket` from one made there later: its inode, which may be used again, and when
-/// it was made.
-fn socket_file(socket: &str) -> Option<String> {
-    let m = std::fs::metadata(socket).ok()?;
-    Some(format!("{}-{}.{:09}", m.ino(), m.mtime(), m.mtime_nsec()))
+/// The process that listens where `stream` is connected to. Asked only of one in a scope, which Windows has none of.
+#[cfg(unix)]
+fn stream_pid(stream: &UnixStream) -> Option<i32> {
+    stream.peer_cred().ok()?.pid()
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn stream_pid(_: &UnixStream) -> Option<i32> {
+    None
+}
+
+/// What tells the file of the socket `socket` from one made there later.
+fn socket_file(socket: &str) -> Option<String> {
+    gasho_os::fs::mark_of(std::path::Path::new(socket))
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -255,6 +269,56 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    // 4rtofl/Gasho.Daemon#637
+    #[tokio::test]
+    async fn why_the_app_server_did_not_start_or_stop_has_which_it_was_and_the_exit_code_in_the_files_of_the_log() {
+        use crate::util::{kept, shown};
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        crate::util::write_program(&codex, "#!/bin/sh\necho 'no seat for Humongous' >&2\nexit 7\n");
+        let command = [codex.to_string_lossy().into_owned(), "app-server".into()];
+        let said = format!(
+            "Command failed: {} app-server\nno seat for Humongous\n",
+            codex.display()
+        );
+        let e = start_codex_server(&command, &[]).await.unwrap_err();
+        assert_eq!(shown(&e), said);
+        assert_eq!(kept(&e), "codex app-server daemon start: … (exit code 7)");
+        let e = stop_codex_server(&command, &[]).await.unwrap_err();
+        assert_eq!(shown(&e), said);
+        assert_eq!(kept(&e), "codex app-server daemon stop: … (exit code 7)");
+        // One that could not be run has nothing of Codex's.
+        let gone = [dir.path().join("none").to_string_lossy().into_owned()];
+        let e = start_codex_server(&gone, &[]).await.unwrap_err();
+        assert_eq!(kept(&e), format!("codex app-server daemon start: {}", shown(&e)));
+    }
+
+    // 4rtofl/Gasho.Daemon#637: serde quotes the value that does not fit.
+    #[test]
+    fn a_file_with_a_value_that_does_not_fit_is_told_of_in_the_files_of_the_log_by_where_it_is_and_not_by_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codex-app-servers.json");
+        let line = format!("cannot read {}; Codex's app-servers are left running ", file.display());
+        std::fs::write(&file, "{\n\"home\": \"the seat of Relecloud\"}").unwrap();
+        assert!(StartedServers::load(file.clone()).accounts().is_empty());
+        let shown = crate::util::shown_with(&line);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("\"the seat of Relecloud\""), "{shown:?}");
+        let kept = crate::util::kept_with(&line);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept[0].starts_with(&format!("{line}… (a value that does not fit, at line 2 column ")),
+            "{kept:?}"
+        );
+        // What is no JSON has nothing of the file in its error.
+        std::fs::write(&file, "{\n\"home\": the seat of Relecloud}").unwrap();
+        StartedServers::load(file);
+        let kept = crate::util::kept_with(&line);
+        assert_eq!(kept.len(), 2);
+        assert!(kept[1].contains(" at line 2 column "), "{kept:?}");
+        assert_eq!(crate::util::kept_with("Relecloud"), Vec::<String>::new());
     }
 
     #[test]

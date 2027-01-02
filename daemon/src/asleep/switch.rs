@@ -54,8 +54,14 @@ impl Daemon {
         if gone.or(from.as_deref()).is_some_and(|a| self.accounts.was_api(a)) {
             return error(API_STAYS);
         }
-        if let Err(e) = self.account_to_start(None, Some(account), None) {
-            return error(e);
+        let account = match self.account_to_start(None, Some(account), None) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
+        let account = account.as_str();
+        // One that a screen still lists, and that went to the session's own.
+        if from.as_deref() == Some(account) {
+            return error(SAME_ACCOUNT);
         }
         if !self.accounts.logged_in(Agent::Claude, account).await {
             return error(NOT_LOGGED_IN);
@@ -96,6 +102,7 @@ impl Daemon {
             self.session_label(&id)
         );
         let gone = gone.is_some();
+        self.did_not_go(&id, had.as_deref(), account);
         self.set_account(&id, had).await;
         // Nothing to go back to: it stays hibernated, and shows why the one picked did not start.
         if gone {
@@ -146,9 +153,7 @@ impl Daemon {
     /// The account a session started from Gasho runs with from now on, saved: hibernating, waking, forking and opening
     /// it again go on with it.
     async fn set_account(&self, id: &str, account: Option<String>) {
-        if let Some(m) = self.managed().get_mut(id) {
-            m.account = account;
-        }
+        self.give_account(id, account);
         self.save_managed().await;
         self.emit_sessions();
     }

@@ -22,13 +22,14 @@ use super::{
 };
 use crate::acp_relay::tests::fake_launch;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
-use crate::acp_rpc::tests::{FakeAgy, until};
+use crate::acp_rpc::tests::{FakeAgy, internal_error, until};
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::tests::{went, went_without};
 use crate::session_args::Tools;
+use crate::util::{assert_logged, kept_with, shown_with};
 
 struct Setup {
     _dir: tempfile::TempDir,
@@ -65,7 +66,10 @@ struct Setup {
 impl Setup {
     fn new() -> Setup {
         // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
-        let dir = tempfile::Builder::new().prefix("ga").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("ga")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
@@ -850,6 +854,9 @@ async fn without_a_login_the_launch_says_how_to_log_in_and_nothing_is_kept() {
     let s = Setup::new();
     s.agy.world.lock().unwrap().logged_in = false;
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    // What was asked of agy, and its code, for the files of the log (4rtofl/Gasho.Daemon#637).
+    assert_eq!(crate::util::kept(&e), "session/new: … (code -32000)");
+    let e = crate::util::shown(&e);
     assert_eq!(e, LOGIN);
     assert!(e.contains("agy acp --login"));
     assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
@@ -870,13 +877,14 @@ async fn qwen_code_without_its_api_key_says_where_the_key_goes_and_without_a_mod
         );
     }
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    let e = crate::util::shown(&e);
     assert_eq!(e, QWEN_NO_KEY);
     assert!(e.contains("~/.qwen/.env"));
     assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
     s.agy.world.lock().unwrap().login_message =
         Some("Authentication required: Use /auth to sign in or configure a model first.");
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
-    assert_eq!(e, QWEN_LOGIN);
+    assert_eq!(crate::util::shown(&e), QWEN_LOGIN);
 }
 
 #[tokio::test]
@@ -2259,6 +2267,11 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
             && warning.contains("sandbox"),
         "{warning}"
     );
+    let line = format!("could not set the mode of Antigravity's session {id}");
+    assert_logged(
+        &format!("{line} auto mode needs the terminal sandbox, which is not available"),
+        &format!("{line} session/set_config_option: … (code -32603)"),
+    );
     assert_eq!(mode_of(&s, &id), "default");
     assert_eq!(modes_set(&s, &id), ["auto"]);
     s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
@@ -2289,6 +2302,12 @@ async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_def
         Some(
             "Antigravity を auto のモードにできず、既定のモードのまま起動しました：Antigravity が、切り替えのあとも default のモードのままです。"
         )
+    );
+    // The files of the log do not have the mode, which is agy's word.
+    let line = format!("could not set the mode of Antigravity's session {id} Antigravity が、切り替えのあとも");
+    assert_logged(
+        &format!("{line} default のモードのままです。"),
+        &format!("{line} … のモードのままです。"),
     );
     assert_eq!(mode_of(&s, &id), "default");
     assert_eq!(modes_set(&s, &id), ["auto"]);
@@ -2776,6 +2795,92 @@ async fn while_replies_are_to_be_simple_a_note_goes_after_each_message_and_is_no
         .map(|(_, t)| t)
         .collect();
     assert_eq!(by_person, ["一つめ", "二つめ", "/compact", "三つめ"]);
+}
+
+// ---- the Gassho mode (4rtofl/Gasho.Daemon#651) ----
+
+/// The texts of the blocks of the last prompt sent, of an input of `text` with `gasshoMode: on`.
+async fn sent_in_the_mode(s: &Setup, id: &str, text: &str, on: Option<bool>) -> Vec<String> {
+    let n = s.agy.received("session/prompt").len();
+    let input = AgyInput {
+        gassho_mode: on,
+        ..said(text)
+    };
+    assert!(s.sessions.input(id, input, &AgySwitch::default()).await.ok);
+    until(|| s.agy.received("session/prompt").len() == n + 1).await;
+    s.idle(id).await;
+    let sent = s.agy.received("session/prompt")[n]["params"]["prompt"].clone();
+    let texts = sent.as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap());
+    texts.map(String::from).collect()
+}
+
+#[tokio::test]
+async fn in_the_gassho_mode_a_note_goes_after_each_message_but_a_command_and_is_not_shown() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let note = crate::gassho_mode::note_on();
+    assert!(note.starts_with("<gasho-note kind=\"gassho-mode\">"));
+    assert_eq!(sent_in_the_mode(&s, &id, "はじめ", None).await, ["はじめ"]);
+    assert_eq!(sent_in_the_mode(&s, &id, "一つめ", Some(true)).await, ["一つめ", &note]);
+    assert_eq!(sent_in_the_mode(&s, &id, "二つめ", None).await, ["二つめ", &note]);
+    assert_eq!(sent_in_the_mode(&s, &id, "/compact", Some(true)).await, ["/compact"]);
+    assert_eq!(sent_in_the_mode(&s, &id, "三つめ", Some(false)).await, ["三つめ"]);
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["はじめ", "一つめ", "二つめ", "/compact", "三つめ"]);
+}
+
+#[tokio::test]
+async fn a_session_started_in_the_gassho_mode_is_told_from_its_first_message() {
+    let s = Setup::new();
+    for on in [true, false] {
+        let options = StartOptions {
+            gassho_mode: on,
+            ..StartOptions::default()
+        };
+        let (id, _) = s
+            .sessions
+            .start(&s.cwd, None, None, None, None, None, false, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            sent_in_the_mode(&s, &id, "一つめ", None).await.len(),
+            if on { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_read_back_from_the_agent_is_without_the_notes_of_the_gassho_mode() {
+    const PAST: &str = "11111111-1111-4111-8111-111111111111";
+    let s = Setup::new();
+    s.launch().await;
+    let (on, simple) = (crate::gassho_mode::note_on(), crate::g2::simplify::note());
+    s.agy.keep(
+        PAST,
+        &s.cwd,
+        "前の会話",
+        vec![
+            ("user", "前の質問"),
+            ("user", &simple),
+            ("user", &on),
+            ("agent", "答え"),
+        ],
+    );
+    s.sessions.history(&s.cwd, false).await;
+    let id = s.sessions.reopen(PAST, &|_| false, None).await.unwrap();
+    until(|| s.texts(&id).iter().any(|(r, _)| *r == Assistant)).await;
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["前の質問"]);
 }
 
 /// 4rtofl/Gasho.Daemon#410: a prompt's answer and what the agent says come on tasks of their own.
@@ -3498,4 +3603,95 @@ async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_wi
     until(|| prompts() == 4).await;
     assert_eq!(last_prompt(&s), ["もう一度"]);
     assert_eq!(s.sessions.orchestration(&id), None);
+}
+
+// ---- why agy does not switch (4rtofl/Gasho.Daemon#637) ----
+
+/// What the log has once agy has refused to switch what each of `lines` tells of, as it says `why`: in words of this
+/// test's own, as the sessions of the tests that run meanwhile have the same id.
+async fn refusals_logged(why: &str, lines: [String; 3]) {
+    // The mode's is the last.
+    let last = format!("{} {why}", lines[2]);
+    until(|| !shown_with(&last).is_empty()).await;
+    for line in lines {
+        assert_logged(
+            &format!("{line} {why}"),
+            &format!("{line} session/set_config_option: … (code -32603)"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn why_agy_does_not_switch_is_told_whole_and_the_files_of_the_log_have_its_code_and_not_what_it_said() {
+    const WHY: &str = "no seat for Tailspin";
+    let mut s = Setup::new();
+    for option in ["model", "thought_level", "mode"] {
+        let mut w = s.agy.world.lock().unwrap();
+        w.refuse_config.insert(option, internal_error(WHY));
+    }
+    let defaults = AgentDefault {
+        model: Some("claude-sonnet-5-5".into()),
+        effort: Some("low".into()),
+    };
+    let options = StartOptions::default();
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, Some(&defaults), None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning,
+        Some(format!(
+            "モデルを設定できず、Antigravity の既定のモデルで起動しました：{WHY}\n思考レベルを設定できず、Antigravity の既定のまま起動しました：{WHY}\nAntigravity を auto のモードにできず、既定のモードのまま起動しました：{WHY}"
+        ))
+    );
+    let lines = |again: &str| {
+        ["model", "thinking level", "mode"]
+            .map(|what| format!("could not set the {what} of Antigravity's session {id}{again}"))
+    };
+    refusals_logged(WHY, lines("")).await;
+
+    // Of an input that switches, the person alone is told.
+    let switch = to(Some("claude-sonnet-5-5"), Some("low"));
+    let r = s.sessions.input(&id, said("切り替えて"), &switch).await;
+    assert_eq!(
+        r.warning,
+        Some(format!(
+            "モデルを切り替えられませんでした：{WHY}\n思考レベルを切り替えられませんでした：{WHY}"
+        ))
+    );
+    s.idle(&id).await;
+    let r = s.sessions.input(&id, said("計画して"), &plan(true)).await;
+    assert_eq!(r.warning, Some(format!("Plan を切り替えられませんでした：{WHY}")));
+    s.idle(&id).await;
+
+    // Opened again, it is switched again.
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.start_again().await;
+    s.sessions.wake(&id);
+    refusals_logged(WHY, lines(" again")).await;
+    assert_eq!(kept_with("Tailspin"), Vec::<String>::new());
+}
+
+// The model kept is the one agy last said the session runs on.
+#[tokio::test]
+async fn a_model_agy_has_no_longer_is_not_named_in_the_files_of_the_log_as_its_session_is_opened_again() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    kept[0]["model"] = json!("wingtip-1");
+    std::fs::write(&s.file, kept.to_string()).unwrap();
+    s.start_again().await;
+    s.sessions.wake(&id);
+    let line = format!(
+        "could not set the model of Antigravity's session {id} again このモデルは、この Antigravity にありません"
+    );
+    let shown = format!("{line}：wingtip-1");
+    until(|| !shown_with(&shown).is_empty()).await;
+    assert_logged(&shown, &format!("{line}：…"));
 }

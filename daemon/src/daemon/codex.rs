@@ -28,7 +28,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{aside, js_len, shown};
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
@@ -124,7 +124,7 @@ pub(super) fn codex_parts(
                         let scope = format!("{scope}.scope");
                         let o = crate::util::Run::default();
                         if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
-                            log!("could not stop {scope} {}", e.message);
+                            log!("could not stop {scope} {}", e.logged());
                         }
                     }
                 })
@@ -459,7 +459,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of Codex over codex-acp {e}");
-                if e == crate::codex_acp::LOGIN {
+                if shown(&e) == crate::codex_acp::LOGIN {
                     spawn(self, |d| async move { d.refresh_codex().await });
                     return error(e);
                 }
@@ -530,7 +530,10 @@ impl Daemon {
         };
         match self.codex.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's thread {session_id} as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 CommandResult {
                     session_id: Some(fork_id),
                     ..result(true)
@@ -570,7 +573,10 @@ impl Daemon {
         };
         match self.codex_acp.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's session {session_id} over codex-acp as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's session {session_id} over codex-acp as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(fork_id),
@@ -655,7 +661,10 @@ impl Daemon {
                     }
                 }
                 Err(e) => {
-                    log!("could not open Codex's thread {thread_id} again over codex-acp {e}");
+                    log!(
+                        "could not open Codex's thread {thread_id} again over codex-acp {e}",
+                        e = aside(&e)
+                    );
                     error(e)
                 }
             };
@@ -721,6 +730,7 @@ impl Daemon {
             effort: switches.agent_effort.clone(),
             shell,
             simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             fast: switches.fast,
             plan: switches.plan,
             goal: switches.goal,
@@ -822,5 +832,5 @@ fn viewable_image(file: &Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

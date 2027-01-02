@@ -416,3 +416,36 @@ fn the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone() {
     assert_eq!(on.again(now), on);
     assert_eq!(off.again(on), off);
 }
+
+// 4rtofl/Gasho.Daemon#632: Claude Code loads the tools for writing a reply from the start, and the others when it looks
+// for them.
+#[test]
+fn the_tools_for_a_reply_alone_are_marked_to_load_from_the_start() {
+    let on = Tools {
+        screen: true,
+        table: true,
+        g2rusl: true,
+        orchestration: true,
+        ..Tools::ALL
+    };
+    let list = ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"].clone();
+    let list = list.as_array().unwrap();
+    let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, on.names());
+    let (marked, others): (Vec<&Value>, Vec<&Value>) =
+        list.iter().partition(|t| t["_meta"]["anthropic/alwaysLoad"] == true);
+    let mut marked: Vec<&str> = marked.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    marked.sort_unstable();
+    assert_eq!(
+        marked,
+        ["g2_check", "g2_guide", "set_steps", "visual_check", "visual_guide"]
+    );
+    // The others say nothing of it, not even false.
+    assert_eq!(
+        others.len(),
+        crate::senju::tools::NAMES.len() + crate::orchestration::NAMES.len()
+    );
+    for t in others {
+        assert!(t["_meta"].get("anthropic/alwaysLoad").is_none(), "{t}");
+    }
+}

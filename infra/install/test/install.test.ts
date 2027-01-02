@@ -99,6 +99,15 @@ test("routes the paths of the table in the issue", () => {
 	});
 });
 
+test("routes Windows' files: install.ps1 and the two tarballs", () => {
+	const text = "text/plain; charset=utf-8";
+	assert.deepEqual(route("/daemon/install.ps1", RELEASES), { kind: "fetch", url: `${RELEASES}/latest/download/install.ps1`, type: text });
+	assert.deepEqual(route("/daemon/1.2.3/install.ps1", RELEASES), { kind: "fetch", url: `${RELEASES}/download/daemon-v1.2.3/install.ps1`, type: text });
+	for (const file of ["gasho-daemon-windows-x64.tar.gz", "gasho-plugin-host-windows-x64.tar.gz"]) {
+		assert.deepEqual(route(`/daemon/1.2.3/${file}`, RELEASES), { kind: "redirect", url: `${RELEASES}/download/daemon-v1.2.3/${file}` });
+	}
+});
+
 test("anything else is not routed", () => {
 	for (const path of [
 		"/",
@@ -128,6 +137,8 @@ test("anything else is not routed", () => {
 		"/daemon/stable",
 		"/daemon/stable/",
 		"/daemon/stable/manifest.json",
+		"/daemon/stable/install.ps1",
+		"/daemon/1.0.0/gasho-plugin-host-linux-x64.tar.gz",
 		"/daemon/stable/1.0.0/install.sh",
 		"/daemon/stable/gasho-daemon-linux-x64.tar.gz",
 		"/hub/stable/latest.json",
