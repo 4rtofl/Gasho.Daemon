@@ -1,0 +1,20 @@
+{
+  "id": "g2-wrong",
+  "name": "動くカード：誤りのある札",
+  "description": "検査を通っていない札と、でたらめな札を置く（どちらもカードにならず、札の行のまま出る）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 47,
+  "steps": [
+    {
+      "card": "g2-wrong.g2",
+      "refused": true
+    },
+    {
+      "text": "検査を通っていない札は、カードになりません。次の行は、`g2_check` が誤りを返した文の札です。\n\n{card}\n\n次の行は、どの文のものでもない札です。\n\n[g2:zzzzzz]\n\nどちらも、札の行のまま見えます。"
+    }
+  ]
+}

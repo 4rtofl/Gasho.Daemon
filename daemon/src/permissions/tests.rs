@@ -413,7 +413,7 @@ fn questions_that_are_not_as_claude_code_sends_them_are_a_plain_request_which_ca
     assert!(
         s.p.answer("s1", &id, PermissionDecision::Allow, answers(&[&[0]]))
             .unwrap_err()
-            .contains("端末か公式アプリ")
+            .contains("ターミナルか公式アプリ")
     );
     // Denying still works: Claude stops.
     assert_eq!(
@@ -726,7 +726,7 @@ fn the_dialogs_text_tells_which_of_the_calls_without_a_result_it_is_about_or_not
     assert_eq!(
         shown_id(
             &[edit.clone(), other],
-            &editing.replace(" notes.txt\n", " sub/notes.txt\n")
+            &editing.replace(" notes.txt\n", &format!(" {}\n", gasho_os::fs::native("sub/notes.txt")))
         )
         .as_deref(),
         Some("toolu_11")
@@ -912,4 +912,39 @@ fn the_dialogs_text_tells_which_of_the_calls_without_a_result_it_is_about_or_not
     );
     let agent_reading = reading.replace(" Read file", " Read file · from the general-purpose agent      1 of 2");
     assert_eq!(shown_id(&[hosts_read], &agent_reading), None);
+}
+
+// 4rtofl/Gasho.Epic#2271
+/// Claude Code may give the hook more in its input than the transcript has, and its dialog shows a file's path from the
+/// folder Claude is in: the request is told from the dialog.
+#[test]
+fn the_request_of_a_dialog_answered_by_its_keys_is_the_one_the_dialog_shows() {
+    let edit = |file: &str| {
+        request(json!({
+            "cwd": "/w",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": file, "old_string": "line two", "new_string": "line 2", "replace_all": false },
+            "permission_suggestions": null,
+        }))
+    };
+    let mut editing = vec![rule(), " Edit file".into(), " notes.txt".into(), dashes()];
+    editing.extend(s(&[" 2 -line two", " 2 +line 2"]));
+    editing.push(dashes());
+    editing.extend(bottom(
+        &[" Do you want to make this edit to notes.txt?"],
+        FILE_CHOICES,
+        0,
+    ));
+    let shown = text(&lines(editing));
+    let mut s = Setup::new();
+    s.add(edit("/w/sub/notes.txt"));
+    let id = s.add(edit("/w/notes.txt"));
+    assert_eq!(s.p.answering_by_keys("s1", shown.clone()).as_ref(), Some(&id));
+    assert!(s.p.forget(&id));
+    // Its hook has not come: one request that the dialog shows is let go of as it comes, and no other.
+    assert_eq!(s.p.answering_by_keys("s1", shown), None);
+    assert_ne!(s.add(edit("/w/sub/notes.txt")), "");
+    assert_eq!(s.add(edit("/w/notes.txt")), "");
+    assert_ne!(s.add(edit("/w/notes.txt")), "");
+    assert_eq!(s.given(), [None, None]);
 }

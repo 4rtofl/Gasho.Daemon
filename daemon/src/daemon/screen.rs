@@ -8,7 +8,8 @@
 // The call is decided (senju.rs: Access::decide), sent to the Gasho server (screen.request) and answered with what
 // gasho-senju answers (screen.result). The Gasho server tells the Senjus (senju) and relays the person's operations:
 // answers to the questions asked here (permission.answer), screen.grant and screen.revoke. Every call is recorded as
-// an operation (a hook event Gasho:screen.<command>), which Gasho shows with the others.
+// an operation (a hook event Gasho:screen.<command>), which Gasho shows with the others. The browser tools
+// (browser_*) come the same way, by the same keys and records, and go on in browser.rs.
 //
 // The control socket only calls the tools: nothing there makes a grant or changes a Senju's policy.
 use std::collections::{HashMap, HashSet};
@@ -17,21 +18,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, DaemonToHub, HookEvent, HubToDaemon, PermissionDecision, ScreenCommand, ScreenLevel,
-    ScreenRefusalKind, ScreenResult, ScreenSession, SenjuInfo, SessionInfo,
+    CommandResult, DaemonToHub, HookEvent, HubToDaemon, PermissionDecision, PermissionRequestInfo, ScreenCommand,
+    ScreenLevel, ScreenRefusalKind, ScreenResult, ScreenSession, SenjuInfo, SessionInfo,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::Daemon;
 use super::busy::failed;
+use crate::browser::tools as browser;
 use crate::launch::{InputFrom, Switches, result};
 use crate::log;
 use crate::managed::random_uuid;
 use crate::senju::tools::{self, ANSWER_WAIT, CALL_OP, DEVICES, MAX_WAIT_SECONDS, RESULT_WAIT, WAIT};
 use crate::senju::{self, Access, Answer, Decision, level_of, level_words, refusal};
 use crate::session_args::{ScreenEnv, ScreenKeys};
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// The keys of the sessions, kept in the state folder: a restart of gasho-daemon (an update) leaves the sessions'
 /// servers with the keys they were started with.
@@ -64,14 +66,14 @@ impl ScreenTools {
     }
 
     fn save_keys(&self, keys: &HashMap<String, String>) {
-        use std::os::unix::fs::OpenOptionsExt;
+        use gasho_os::fs::OpenPrivate;
         let text = serde_json::to_vec(keys).unwrap_or_default();
         let tmp = self.keys_file.with_extension("json.tmp");
         let written = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
+            .private()
             .open(&tmp)
             .and_then(|mut f| std::io::Write::write_all(&mut f, &text))
             .and_then(|()| std::fs::rename(&tmp, &self.keys_file));
@@ -85,7 +87,7 @@ impl ScreenTools {
 fn record(session_id: &str, tool: &str, summary: String) -> Option<HookEvent> {
     serde_json::from_value(json!({
         "sessionId": session_id,
-        "event": format!("Gasho:screen.{}", tool.strip_prefix("screen_").unwrap_or(tool)),
+        "event": format!("Gasho:{}", tool.replacen('_', ".", 1)),
         "at": now_ms(),
         "toolName": tool,
         "summary": crate::util::clip(&summary, 300),
@@ -160,7 +162,7 @@ impl Daemon {
 
     /// The session a key names now: by the id it was bound to, which a session of Claude Code may have had before
     /// /clear.
-    fn session_of_key(&self, key: &str) -> Option<String> {
+    pub(super) fn session_of_key(&self, key: &str) -> Option<String> {
         let id = self.screen.keys.lock().unwrap().get(key).cloned()?;
         if self.codex.has(&id) || self.acp_has(&id) {
             return Some(id);
@@ -191,6 +193,11 @@ impl Daemon {
                 s.permission_requests.get_or_insert_with(Vec::new).extend(asked);
             }
         }
+    }
+
+    /// The questions of the screen tools open for the session.
+    pub(crate) fn screen_questions(&self, session_id: &str) -> Vec<PermissionRequestInfo> {
+        self.screen.access.lock().unwrap().questions_of(session_id)
     }
 
     // ---- the messages of the Gasho server ----
@@ -315,34 +322,31 @@ impl Daemon {
                 },
             };
             let line = format!("（Gasho）利用者が、{name}の画面を{}ことを{what}。", level_words(level));
-            let d = self.clone();
-            let session = session_id.to_string();
-            tokio::spawn(async move {
-                let id = format!("screen-late-{}", random_uuid());
-                let r = d
-                    .input_from(
-                        &id,
-                        &session,
-                        &line,
-                        Switches::default(),
-                        Vec::new(),
-                        InputFrom::Control,
-                    )
-                    .await;
-                if !r.ok {
-                    log!(
-                        "could not tell {session} the answer about the screens: {}",
-                        r.error.unwrap_or_default()
-                    );
-                }
-            });
+            self.tell_late(session_id, line);
         }
         result(true)
     }
 
-    // ---- a call of a screen tool (the control socket's screen.call) ----
+    /// Tells the session, in a line, the person's answer to a question whose call stopped waiting.
+    pub(super) fn tell_late(self: &Arc<Self>, session_id: &str, line: String) {
+        let d = self.clone();
+        let session = session_id.to_string();
+        tokio::spawn(async move {
+            let id = format!("screen-late-{}", random_uuid());
+            let (switches, from) = (Switches::default(), InputFrom::Control);
+            let r = d.input_from(&id, &session, &line, switches, Vec::new(), from).await;
+            if !r.ok {
+                log!(
+                    "could not tell {session} the answer about its tools: {}",
+                    aside(r.error.unwrap_or_default())
+                );
+            }
+        });
+    }
 
-    /// A call of a screen tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
+    // ---- a call of a screen or browser tool (the control socket's screen.call) ----
+
+    /// A call of a screen or browser tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
     pub(crate) async fn screen_call(self: &Arc<Self>, req: &Value) -> Value {
         let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
         let tool = s("tool").to_string();
@@ -352,6 +356,7 @@ impl Daemon {
                 "Gasho が、このセッションを見分けられません（gasho-daemon がこのセッションを知らないか、セッションが終わりました）。Gasho からセッションを開き直すと使えます。",
                 true,
             ),
+            Some(session) if browser::NAMES.contains(&tool.as_str()) => self.browser_tool(&session, &tool, &args).await,
             Some(session) => self.screen_tool(&session, &tool, &args).await,
         };
         json!({ "ok": true, "result": answer })
@@ -503,7 +508,7 @@ impl Daemon {
         }
     }
 
-    fn send_record(&self, session: &str, tool: &str, summary: String) {
+    pub(super) fn send_record(&self, session: &str, tool: &str, summary: String) {
         if let Some(event) = record(session, tool, summary) {
             self.hub.send(DaemonToHub::Hook { event });
         }
@@ -588,19 +593,25 @@ fn refused(r: gasho_protocol::ScreenRefusal) -> ScreenResult {
     }
 }
 
-/// The op of the control socket that calls a screen tool: its fields checked (it comes from another process).
-pub(crate) fn parse_call(r: &serde_json::Map<String, Value>) -> Result<Value, String> {
+/// An op of the control socket that calls a tool (CALL_OP, or orchestration::CALL_OP): its fields checked (it comes from
+/// another process).
+pub(crate) fn parse_call(op: &str, r: &serde_json::Map<String, Value>) -> Result<Value, String> {
     let key = r.get("key").and_then(Value::as_str).ok_or("key must be a string")?;
     let tool = r.get("tool").and_then(Value::as_str).ok_or("tool must be a string")?;
-    if !tools::NAMES.contains(&tool) {
-        return Err(format!("unknown screen tool: {tool}"));
+    let known = if op == CALL_OP {
+        tools::NAMES.contains(&tool) || browser::NAMES.contains(&tool)
+    } else {
+        crate::orchestration::NAMES.contains(&tool)
+    };
+    if !known {
+        return Err(format!("unknown tool of {op}: {tool}"));
     }
     let arguments = match r.get("arguments") {
         None | Some(Value::Null) => json!({}),
         Some(a @ Value::Object(_)) => a.clone(),
         Some(_) => return Err("arguments must be an object".into()),
     };
-    Ok(json!({ "op": CALL_OP, "key": key, "tool": tool, "arguments": arguments }))
+    Ok(json!({ "op": op, "key": key, "tool": tool, "arguments": arguments }))
 }
 
 #[cfg(test)]

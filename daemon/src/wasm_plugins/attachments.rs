@@ -208,7 +208,7 @@ impl Attachments {
     }
 
     /// As if the image at `url` had been read.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn known_image(&self, url: &str, media_type: &str, data: Vec<u8>) {
         let image = GithubImage {
             media_type: media_type.into(),
@@ -218,7 +218,7 @@ impl Attachments {
         self.keep(url, &Ok(Some(image)));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn known(&self, url: &str) -> Option<Answer> {
         self.inner.lock().unwrap().known(url)
     }
@@ -337,5 +337,5 @@ impl Attachments {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

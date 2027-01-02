@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::install::{Install, Layout, cli_in, install_command, is_version, machine, program_in, version_dir};
 use crate::setup::{LAUNCHD_LABEL, SYSTEMD_UNIT, ServiceForm, service_form};
-use crate::util::{Run, now_ms};
+use crate::util::{Run, aside, now_ms, panic_reason, shown};
 
 /// How gasho-daemon ends to be started again as another version (EX_TEMPFAIL: the service manager restarts it).
 pub const UPDATE_EXIT_CODE: i32 = 75;
@@ -105,7 +105,7 @@ fn trial_json(t: &Trial) -> Value {
     json!({ "from": t.from, "to": t.to, "at": t.at, "starts": t.starts })
 }
 
-/// Runs a command for an update: its stdout, or the end of what it said.
+/// Runs a command for an update: its stdout, or the end of what it said, as a line of the log has it (`util::aside`).
 async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<String, String> {
     let o = Run {
         cwd: Some(cwd),
@@ -120,9 +120,9 @@ async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<
         if e.killed {
             "時間がかかりすぎたので止めました".to_string()
         } else if said.is_empty() {
-            e.message
+            e.logged()
         } else {
-            said
+            e.logged_as(said)
         }
     })
 }
@@ -138,8 +138,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| d.join(name))
-        .find(|f| f.is_file() && crate::install::executable(f))
+        .find_map(|d| gasho_os::process::find_program(&d.join(name).to_string_lossy(), None))
 }
 
 /// `Date.now().toString(36)`.
@@ -227,7 +226,7 @@ pub async fn install_version(layout: &Layout, version: &str, node: &str, release
 }
 
 /// Runs the installed version once as the service would (program_in), with `version`, which loads all of it, and
-/// checks that it says it is `version`.
+/// checks that it says it is `version`. Why not, as a line of the log has it.
 pub async fn check_version(dir: &Path, version: &str, node: &str) -> Result<(), String> {
     let argv =
         program_in(dir, node).unwrap_or_else(|| vec![node.to_string(), cli_in(dir).to_string_lossy().into_owned()]);
@@ -242,7 +241,11 @@ pub async fn check_version(dir: &Path, version: &str, node: &str) -> Result<(), 
         .map(crate::js::trim)
         .unwrap_or("");
     if said != version {
-        let said = if said.is_empty() { "不明な版" } else { said };
+        let said = match said {
+            "" => "不明な版".to_string(),
+            v if is_version(v) => v.to_string(),
+            other => aside(other),
+        };
         return Err(format!("入れた gasho-daemon が {version} ではなく {said} でした。"));
     }
     Ok(())
@@ -254,10 +257,8 @@ pub fn switch_to(layout: &Layout, version: &str) -> std::io::Result<()> {
     let mut tmp = layout.current.clone().into_os_string();
     tmp.push(format!(".{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
     let versions = layout.versions.file_name().unwrap_or_default();
-    std::os::unix::fs::symlink(Path::new(versions).join(version), &tmp)?;
-    std::fs::rename(&tmp, &layout.current)
+    gasho_os::fs::replace_link_dir(&Path::new(versions).join(version), &layout.current, &tmp)
 }
 
 /// The version `current` links to, if it links to one.
@@ -478,7 +479,10 @@ pub fn start_on_trial(layout: &Layout, version: &str, log: &dyn Fn(&str), now: i
     }
     let _ = std::fs::remove_file(&layout.trial_file);
     let _ = std::fs::remove_file(&layout.last_error_file);
-    log(&format!("{to} did not start well; went back to {from}: {error}"));
+    log(&format!(
+        "{to} did not start well; went back to {from}: {}",
+        panic_reason(&error)
+    ));
     Some(from)
 }
 
@@ -515,18 +519,18 @@ pub fn record_failure(layout: &Layout, version: &str, message: &str, now: i64) {
 pub fn versions_in(layout: &Layout, processes: &str) -> std::collections::HashSet<String> {
     let mut used = std::collections::HashSet::new();
     let mut dirs = vec![layout.versions.clone()];
-    if let Ok(real) = std::fs::canonicalize(&layout.versions)
+    if let Ok(real) = gasho_os::fs::real_path(&layout.versions)
         && real != layout.versions
     {
         dirs.push(real);
     }
     for dir in dirs {
-        let prefix = format!("{}/", dir.display());
+        let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
         for line in processes.split('\n') {
             let mut from = 0;
             while let Some(at) = line[from..].find(&prefix) {
                 let start = from + at + prefix.len();
-                let version = line[start..].split('/').next().unwrap_or("");
+                let version = line[start..].split(std::path::is_separator).next().unwrap_or("");
                 if is_version(version) {
                     used.insert(version.to_string());
                 }
@@ -537,6 +541,13 @@ pub fn versions_in(layout: &Layout, processes: &str) -> std::collections::HashSe
     used
 }
 
+#[cfg(windows)]
+async fn list_processes() -> Option<String> {
+    let all = tokio::task::spawn_blocking(gasho_os::process::running_programs).await;
+    all.ok()?.ok()
+}
+
+#[cfg(unix)]
 async fn list_processes() -> Option<String> {
     let o = Run {
         cwd: Some(Path::new("/")),
@@ -555,9 +566,15 @@ pub fn run_as_service() -> bool {
         return cgroup.split('\n').any(|l| l.ends_with(&format!("/{SYSTEMD_UNIT}")));
     }
     if cfg!(target_os = "macos") {
-        // SAFETY: getppid(2) has no arguments and cannot fail.
-        let parent = unsafe { libc::getppid() };
+        let parent = gasho_os::process::parent();
         return std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCHD_LABEL) && parent == 1;
+    }
+    if cfg!(windows) {
+        // Told by gasho-daemon-service (service/src/windows.rs), which starts it itself.
+        let told = std::env::var("GASHO_DAEMON_SERVICE")
+            .ok()
+            .and_then(|pid| pid.parse().ok());
+        return told.is_some_and(|pid: i32| pid > 0 && pid == gasho_os::process::parent());
     }
     false
 }
@@ -656,6 +673,8 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
+        gone: None,
         conflict: None,
         ended: None,
         error,
@@ -670,6 +689,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         queued: None,
         scheduled_id: None,
         session_id: None,
+        setup_tools: None,
         skills: None,
         trust_warnings: None,
         unapplied: None,
@@ -824,7 +844,7 @@ impl Updater {
                     .map(|t| progress(&self.o.version, DaemonUpdateStep::Trial, t.at));
                 s.failed = Some(DaemonUpdateInfoFailed {
                     at: Int(self.now()),
-                    error,
+                    error: shown(&error),
                     version: version.into(),
                 });
             }
@@ -934,7 +954,7 @@ impl Updater {
         if text.is_some_and(|t| {
             matches!(
                 service_form(&t, self.layout()),
-                Some(ServiceForm::Script | ServiceForm::Copy)
+                Some(ServiceForm::Script | ServiceForm::Copy | ServiceForm::Current)
             )
         }) {
             return Ok(());
@@ -1040,5 +1060,5 @@ impl Updater {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

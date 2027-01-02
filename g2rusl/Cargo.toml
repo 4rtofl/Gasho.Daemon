@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "g2rusl"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "G2RUSL, the small language an agent writes a reply's interactive card in: reads a text, checks it, and calculates the tree of its screen"
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"

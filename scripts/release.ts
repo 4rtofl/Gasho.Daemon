@@ -71,6 +71,7 @@ export const SOURCES = [
   "scripts/sign.ts",
   "scripts/gasho-daemon.entitlements",
   "scripts/install.sh",
+  "scripts/install.ps1",
 ];
 
 /** series: x.y up to the series (<series>.0); patch: z up; first: the version in the source, as it is. */

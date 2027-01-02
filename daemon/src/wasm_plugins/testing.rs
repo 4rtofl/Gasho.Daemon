@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What the tests of the plugins share.
-use std::path::Path;
 
 /// A gh that prints its arguments, and fails (4) when the first is "fail".
-pub fn fake_gh(dir: &Path) -> String {
+#[cfg(unix)]
+pub fn fake_gh(dir: &std::path::Path) -> String {
     let gh = dir.join("gh");
     crate::util::write_program(
         &gh,

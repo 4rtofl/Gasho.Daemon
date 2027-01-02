@@ -103,6 +103,22 @@ fn a_session_a_plugin_starts_with_tables_has_the_guide_to_them() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#500: only the person's screen gives the orchestration tools.
+#[test]
+fn a_session_a_plugin_starts_has_no_orchestration_tools() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let r = d.launch_for_plugin(options(&f)).await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        let started = d.managed().get(SID).unwrap().start_options();
+        assert!(!started.orchestration && started.subtask.is_none());
+    });
+}
+
 // 5: each thing that keeps a worktree from being removed.
 #[test]
 fn a_session_uses_its_worktree_while_it_works_waits_or_was_used_a_short_while_ago() {
@@ -198,7 +214,7 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
         assert!(remove().await.unwrap_err().contains("作業中"));
         f.registry(mine, json!({ "pid": mine, "sessionId": "mine", "status": "idle" }));
         let id = d
-            .schedule_create("mine", "続けて", crate::util::now_ms() + 600_000)
+            .schedule_create("mine", "続けて", crate::util::now_ms() + 600_000, InputFrom::Scheduled)
             .scheduled_id
             .unwrap();
         assert!(remove().await.unwrap_err().contains("予約"));
@@ -215,7 +231,7 @@ fn a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sess
     });
 }
 
-fn unused(path: &str) -> RemoveUnused {
+pub(super) fn unused(path: &str) -> RemoveUnused {
     RemoveUnused {
         path: path.into(),
         branch: None,
@@ -223,6 +239,30 @@ fn unused(path: &str) -> RemoveUnused {
         pushed: Vec::new(),
         unused_for: Duration::ZERO,
     }
+}
+
+/// Has git wait as it counts the changes of the worktree "done", from when the first file is there until the second is:
+/// to count them, it reads a file whose time has changed through a filter, which waits.
+pub(super) fn counting(t: &crate::worktrees::tests::Repo) -> (PathBuf, PathBuf) {
+    let (counts, go) = (t.dir.join("counts"), t.dir.join("go"));
+    let filter = t.dir.join("filter");
+    let script = format!(
+        "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec cat\n",
+        counts.display(),
+        go.display()
+    );
+    crate::util::write_program(&filter, &script);
+    t.run(&t.repo, &["config", "filter.wait.clean", &filter.to_string_lossy()]);
+    let info = t.repo.join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "*.txt filter=wait\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(t.done.join("done-work.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    (counts, go)
 }
 
 // 9: without the Gasho server, no plugin knows which screens show a worktree: it stays, also when the connection is lost
@@ -239,25 +279,7 @@ fn a_worktree_is_not_removed_as_unused_without_the_gasho_server() {
         assert!(why.contains("Gasho サーバーとつながっていない"), "{why}");
         assert!(t.done.exists());
 
-        // To count them, git reads a file whose time has changed through this filter, which waits for `go`.
-        let (counts, go) = (t.dir.join("counts"), t.dir.join("go"));
-        let filter = t.dir.join("filter");
-        let script = format!(
-            "#!/bin/sh\n: >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec cat\n",
-            counts.display(),
-            go.display()
-        );
-        crate::util::write_program(&filter, &script);
-        t.run(&t.repo, &["config", "filter.wait.clean", &filter.to_string_lossy()]);
-        let info = t.repo.join(".git/info");
-        std::fs::create_dir_all(&info).unwrap();
-        std::fs::write(info.join("attributes"), "*.txt filter=wait\n").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(t.done.join("done-work.txt"))
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
-            .unwrap();
+        let (counts, go) = counting(&t);
         d.hub.set_connected_for_tests(Some(Duration::from_secs(31)));
         let lost = async {
             until("the changes to be counted", || counts.exists()).await;

@@ -11,8 +11,9 @@
 # and the run ends well. It runs only when started (workflow_dispatch): by hand, or by the Cloudflare Worker that starts
 # the releases every 15 minutes (infra/release-trigger of 4rtofl/Gasho.Epic).
 #
-# A release has gasho-daemon-darwin-arm64.tar.gz, gasho-daemon-linux-x64.tar.gz, manifest.json and install.sh with the
-# version and the SHA-256 of each tarball written into it (scripts/pack.ts),
+# A release has gasho-daemon-darwin-arm64.tar.gz, gasho-daemon-linux-x64.tar.gz, gasho-daemon-windows-x64.tar.gz,
+# gasho-plugin-host-windows-x64.tar.gz (for gasho-hub on Windows), manifest.json, and install.sh and install.ps1 with the
+# version and the SHA-256 of each tarball written into them (scripts/pack.ts),
 # and the provenance of each tarball (artifact attestations: gh attestation verify <tarball> -R 4rtofl/Gasho.Daemon).
 # darwin-arm64's gasho-daemon and gasho-terminal-host are signed with Developer ID and notarized by Apple, with the
 # organization's Actions secrets APPLE_DEVELOPER_ID_P12, APPLE_DEVELOPER_ID_PASSWORD, APPLE_TEAM_ID, APPLE_NOTARY_KEY,
@@ -74,10 +75,15 @@ jobs:
             runner: macos-15
           - platform: linux-x64
             runner: ubuntu-latest
+          - platform: windows-x64
+            runner: windows-latest
     runs-on: ${{ matrix.runner }}
     env:
       PLAN: ${{ needs.plan.outputs.plan }}
     steps:
+      # The files as they are in the repository: the release job compares the hash of the source with its own.
+      - if: matrix.platform == 'windows-x64'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
@@ -98,6 +104,13 @@ jobs:
           APPLE_NOTARY_KEY: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_KEY || '' }}
           APPLE_NOTARY_KEY_ID: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_KEY_ID || '' }}
           APPLE_NOTARY_ISSUER_ID: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_ISSUER_ID || '' }}
+      # The release job checks the tarballs on Linux, which runs only Linux's: windows-x64's is packed alone here and run
+      # once, as darwin-arm64's is below.
+      - if: matrix.platform == 'windows-x64'
+        name: check windows-x64's tarball
+        run: |
+          node scripts/pack.ts
+          node scripts/check-release.ts
       # The release job checks the tarballs on Linux, which runs only Linux's: darwin-arm64's is packed alone here and
       # checked on macOS, as the job tarball of CI does. With every secret, its programs must be signed with Developer
       # ID for the team, the hardened runtime and Apple's timestamp (scripts/check-release.ts).
@@ -145,6 +158,7 @@ jobs:
       # part (wasm-host/probe, GASHO_WASM_PROBE, and GASHO_WASM_PROBE_2_0 and _2_1 for plugin API 2.0 and 2.1) and a hub
       # part (plugin-host/probe, GASHO_HUB_PROBE and GASHO_HUB_PROBE_2_1). The tests of wasm_plugins.rs and of
       # gasho-plugin-host run them, and fail without them in CI.
+      # Not with scripts/probes.sh, which does the same: this workflow is main's, and the commit it builds may be older.
       - if: needs.plan.outputs.release == 'true'
         name: the tests' components
         run: |
@@ -159,7 +173,9 @@ jobs:
           echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
           echo "GASHO_HUB_PROBE_2_1=$PWD/plugin-host/probe/target/api-2-1/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - if: needs.plan.outputs.release == 'true'
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked -- --skip browser::tests::
+          cargo test --workspace --locked browser::tests:: -- --test-threads=4
       # The tarballs and manifest.json in dist/release, checked as install.sh and an update read them.
       - run: node scripts/release.ts pack
       - run: node scripts/check-release.ts

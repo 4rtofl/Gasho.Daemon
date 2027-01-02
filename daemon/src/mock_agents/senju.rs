@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::log;
+use crate::util::{aside, filed, shown};
 
 /// What a mock Senju is like: its name (its device's, which the scenarios name), its desktop, and its state.
 pub struct Mock {
@@ -192,7 +193,7 @@ pub fn code_of(output: &str) -> Option<String> {
 }
 
 /// A registration code of the Gasho server, from `gasho-hub pair` (which reads the Gasho server's GASHO_DB, given to
-/// gasho-daemon by the stage).
+/// gasho-daemon by the stage); or why there is none, as a line of the log has it (`util::aside`).
 fn registration_code(hub: &Path) -> Result<String, String> {
     let out = std::process::Command::new(hub)
         .arg("pair")
@@ -201,10 +202,16 @@ fn registration_code(hub: &Path) -> Result<String, String> {
         .map_err(|e| format!("could not run {}: {e}", hub.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     code_of(&text).ok_or_else(|| {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let code = match out.status.code() {
+            Some(code) => format!(" (exit code {code})"),
+            None => " (no exit code)".into(),
+        };
         format!(
-            "{} pair gave no code: {}",
+            "{} pair gave no code: {}{}",
             hub.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            aside(said.trim()),
+            filed(code)
         )
     })
 }
@@ -240,7 +247,7 @@ fn register(server: &str, hub: &Path, name: &str) -> Result<Registered, String> 
             device_id,
             token,
         }),
-        _ => Err(format!("registration failed ({}): {text}", status.as_u16())),
+        _ => Err(format!("registration failed ({}): {}", status.as_u16(), aside(text))),
     }
 }
 
@@ -300,7 +307,11 @@ async fn run(mock: &'static Mock, home: &Path, server: &str, hub: &Path) {
                         log!("mock senju: could not register {}: {e}", mock.name);
                         missing(
                             home,
-                            Some(&format!("{}を Gasho サーバーに登録できませんでした：{e}", mock.name)),
+                            Some(&format!(
+                                "{}を Gasho サーバーに登録できませんでした：{}",
+                                mock.name,
+                                shown(&e)
+                            )),
                         );
                         tokio::time::sleep(MOST_WAIT).await;
                         continue;
@@ -344,6 +355,8 @@ async fn connect(
     let (mut write, mut read) = ws.split();
     let hello = SenjuToHub::Hello {
         device_id: r.device_id.clone(),
+        // A machine of its own: it is not on the one gasho-daemon runs on.
+        host: None,
         platform: mock.platform,
         senju_version: VERSION.to_string(),
         token: r.token.clone(),
@@ -391,6 +404,7 @@ fn status(mock: &Mock) -> SenjuToHub {
             width: Int(WIDTH),
         }],
         stopped: mock.stopped,
+        update: None,
     }
 }
 

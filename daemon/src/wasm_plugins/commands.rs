@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::process;
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
 use super::STOPPED;
-use crate::agent_runs::{group_alive, signal_group};
+use process::{group_alive, signal_group};
 
 const KILL_AFTER: Duration = Duration::from_secs(5);
 /// What a command stopped by `end_all` has after SIGTERM, at least.
@@ -44,14 +45,14 @@ pub struct Commands {
 }
 
 impl Commands {
-    /// Starts `c`, which must be given a process group of its own (process_group(0)).
+    /// Starts `c` in a process group of its own.
     pub fn spawn(self: &Arc<Self>, c: &mut Command) -> std::io::Result<(Child, Group)> {
         // Held while it starts: `end_all` finds it, or it does not start.
         let mut s = self.state.lock().unwrap();
         if s.closed {
             return Err(std::io::Error::other(STOPPED));
         }
-        let child = c.spawn()?;
+        let child = process::spawn_group_async(c)?;
         let pgid = child
             .id()
             .and_then(|p| i32::try_from(p).ok())
@@ -74,14 +75,14 @@ impl Commands {
             if was.is_some_and(|e| e.stopping) {
                 return;
             }
-            signal_group(pgid, libc::SIGTERM);
+            signal_group(pgid, process::SIGTERM);
         }
         let me = self.clone();
         let follow = async move {
             let until = Instant::now() + KILL_AFTER;
             while group_alive(pgid) {
                 if Instant::now() >= until {
-                    signal_group(pgid, libc::SIGKILL);
+                    signal_group(pgid, process::SIGKILL);
                     break;
                 }
                 tokio::time::sleep(POLL).await;
@@ -103,7 +104,7 @@ impl Commands {
             s.closed = true;
             for e in s.groups.values_mut().filter(|e| !e.stopping) {
                 e.stopping = true;
-                signal_group(e.pgid, libc::SIGTERM);
+                signal_group(e.pgid, process::SIGTERM);
             }
         }
         loop {
@@ -115,7 +116,7 @@ impl Commands {
                 }
                 if Instant::now() >= by {
                     for (_, e) in s.groups.drain() {
-                        signal_group(e.pgid, libc::SIGKILL);
+                        signal_group(e.pgid, process::SIGKILL);
                     }
                     return;
                 }

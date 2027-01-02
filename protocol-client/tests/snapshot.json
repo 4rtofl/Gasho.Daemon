@@ -1,0 +1,740 @@
+{
+  "beta": {
+    "channel": "beta",
+    "concluded": [],
+    "features": [
+      {
+        "chosen": false,
+        "default": true,
+        "description": "設定 › サイドバーで、サイドバーの項目を並べ替えます。プラグインが足した項目を隠すと、「設定」の上の「その他のツール」から開けます。並びはどのブラウザでも同じです。",
+        "enabled": true,
+        "epic": "4rtofl/Gasho.Epic#768",
+        "id": "sidebar-items",
+        "missing": [],
+        "name": "サイドバーの項目の並べ替えとその他のツール",
+        "on": true,
+        "requires": {
+          "web": "1.89.0"
+        },
+        "status": "trial"
+      }
+    ]
+  },
+  "catalog": {
+    "checkedAt": 1798741533513,
+    "error": "e",
+    "genres": [
+      {
+        "id": "tools",
+        "name": "道具"
+      }
+    ],
+    "loading": true,
+    "plugins": [
+      {
+        "api": "1.31",
+        "daemon": true,
+        "description": "d",
+        "file": "kanban.tgz",
+        "genre": "tools",
+        "id": "kanban",
+        "name": "Kanban",
+        "permissions": [
+          "process"
+        ],
+        "release": "kanban-1.2.0",
+        "sha256": "ab",
+        "size": 1234,
+        "version": "1.2.0",
+        "wasm": {
+          "api": "2.2",
+          "commands": [
+            "gh"
+          ],
+          "permissions": [
+            "process"
+          ]
+        }
+      }
+    ],
+    "repo": "4rtofl/GashoPlugins",
+    "updatedAt": "2026-12-30T00:00:00Z"
+  },
+  "events": [
+    {
+      "at": 1798741533513,
+      "event": "Stop",
+      "machine": "machine-1",
+      "sessionId": "s1",
+      "summary": "終わりました"
+    },
+    {
+      "at": 1798741533513,
+      "event": "Gasho:session.input",
+      "machine": "machine-1",
+      "sessionId": "s1",
+      "summary": "整理 (by b)"
+    }
+  ],
+  "heartbeat": true,
+  "latest": {
+    "checkedAt": 1798741533513,
+    "checking": true,
+    "daemon": "1.122.0",
+    "error": "e",
+    "hub": "1.122.0",
+    "hubError": "e",
+    "senju": "1.20.0"
+  },
+  "machines": [
+    {
+      "accounts": {
+        "claude": {
+          "accounts": [
+            {
+              "cvp": true,
+              "default": true,
+              "email": "a@example.com",
+              "id": "default",
+              "modelCatalog": [
+                {
+                  "description": "d",
+                  "displayName": "Opus 5.6",
+                  "effortLevels": [
+                    "low",
+                    "high"
+                  ],
+                  "fast": true,
+                  "overflow": true,
+                  "resolvedModel": "claude-opus-5-6",
+                  "value": "claude-opus-5-6"
+                }
+              ],
+              "status": "available"
+            },
+            {
+              "api": {
+                "model": "m",
+                "name": "n"
+              },
+              "default": false,
+              "id": "api-1",
+              "status": "available"
+            }
+          ]
+        },
+        "codex": {
+          "accounts": [
+            {
+              "default": true,
+              "id": "default",
+              "status": "loginRequired"
+            }
+          ]
+        }
+      },
+      "agents": {
+        "claude": {
+          "canLaunch": true,
+          "operations": [
+            "model",
+            "effort",
+            "files",
+            "fork"
+          ],
+          "status": "available",
+          "version": "2.1.0"
+        },
+        "codex": {
+          "canLaunch": true,
+          "models": [
+            {
+              "defaultEffort": "low",
+              "efforts": [
+                "low",
+                "high"
+              ],
+              "fast": true,
+              "id": "gpt-5.5",
+              "name": "GPT-5.5"
+            }
+          ],
+          "operations": [],
+          "status": "available",
+          "version": "0.150.0"
+        }
+      },
+      "automations": [
+        {
+          "activeSince": 1798741533513,
+          "createdAt": 1798741533513,
+          "emoji": "👀",
+          "enabled": true,
+          "folder": {
+            "path": "/w/app",
+            "type": "path"
+          },
+          "id": "a1",
+          "lastRunAt": 1798741533513,
+          "name": "見張り",
+          "prompt": "p",
+          "trigger": {
+            "at": "09:00",
+            "days": [
+              "mon",
+              "fri"
+            ],
+            "type": "schedule"
+          }
+        }
+      ],
+      "canAddApiAccount": true,
+      "canAutomations": true,
+      "canBrowser": true,
+      "canCancelInput": true,
+      "canEnd": true,
+      "canLaunch": true,
+      "canLaunchAgentModel": true,
+      "canLaunchBrowser": true,
+      "canLaunchG2rusl": true,
+      "canLaunchOrchestration": true,
+      "canLaunchTables": true,
+      "canListCloneable": true,
+      "canListSkills": true,
+      "canManageAccounts": true,
+      "canManageAntigravityAccounts": true,
+      "canPickAccount": true,
+      "canPickAntigravityAccount": true,
+      "canPickCodexAccount": true,
+      "canPinSessions": true,
+      "canReactions": true,
+      "canReadAccountUsage": true,
+      "canReadAntigravityUsage": true,
+      "canReadFileEncodings": true,
+      "canReadGitHubRefs": true,
+      "canReadUsage": true,
+      "canRemoveWorktree": true,
+      "canResolveGitHubRefs": true,
+      "canResume": true,
+      "canScheduleMessages": true,
+      "canSenju": true,
+      "canSetAccountCvp": true,
+      "canSwitchAccount": true,
+      "canTakePluginCaller": true,
+      "canTerminal": true,
+      "claudeSubscriptionType": "max",
+      "connected": true,
+      "daemonVersion": "1.122.0",
+      "features": [
+        "model",
+        "effort",
+        "ultracode",
+        "files",
+        "fast",
+        "plan",
+        "goal",
+        "orchestration",
+        "simplify"
+      ],
+      "folderRepos": [
+        {
+          "path": "/w/app",
+          "worktreeCount": 2
+        }
+      ],
+      "folders": [
+        "/w/app"
+      ],
+      "id": "machine-1",
+      "lastSeen": 1798741533539,
+      "modelCatalog": [
+        {
+          "description": "d",
+          "displayName": "Opus 5.6",
+          "effortLevels": [
+            "low",
+            "high"
+          ],
+          "fast": true,
+          "overflow": true,
+          "resolvedModel": "claude-opus-5-6",
+          "value": "claude-opus-5-6"
+        }
+      ],
+      "models": [
+        {
+          "id": "opus",
+          "name": "Opus 5.6"
+        }
+      ],
+      "modelsAt": 1798741533513,
+      "name": "ubuntu",
+      "orchestrationDefaults": {
+        "limits": {
+          "commander": 95,
+          "worker": 80
+        },
+        "models": [
+          {
+            "agent": "claude",
+            "model": "opus",
+            "note": "n",
+            "tags": [
+              "設計"
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "candidates": [
+              {
+                "agent": "claude",
+                "model": "opus"
+              }
+            ],
+            "name": "設計"
+          }
+        ]
+      },
+      "pluginApi": "1.31",
+      "profiles": [
+        "chat"
+      ],
+      "repos": [
+        {
+          "github": {
+            "name": "app",
+            "owner": "4rtofl",
+            "url": "https://github.com/4rtofl/app"
+          },
+          "path": "/w/app",
+          "worktrees": [
+            {
+              "branch": "feat/1",
+              "path": "/w/app-worktrees/1"
+            }
+          ]
+        }
+      ],
+      "scheduledMessages": [
+        {
+          "createdAt": 1798741533513,
+          "id": "m1",
+          "sendAt": 1798745133513,
+          "sessionId": "s1",
+          "state": "waiting",
+          "text": "続けて"
+        }
+      ],
+      "sessions": [
+        {
+          "account": "default",
+          "agent": "claude",
+          "background": [
+            {
+              "id": "b1",
+              "kind": "shell",
+              "startedAt": 1798741533513,
+              "title": "npm run dev"
+            }
+          ],
+          "context": {
+            "at": 1798741533513,
+            "percent": 0.5,
+            "size": 200000,
+            "used": 1000
+          },
+          "costUSD": 1.25,
+          "cwd": "/w/app-worktrees/1",
+          "effort": "high",
+          "fast": false,
+          "gitBranch": "feat/1",
+          "github": {
+            "name": "app",
+            "owner": "4rtofl",
+            "url": "https://github.com/4rtofl/app"
+          },
+          "kind": "interactive",
+          "lastActivityAt": 1798741533513,
+          "limits": {
+            "at": 1798741533513,
+            "fiveHour": {
+              "percent": 12.5,
+              "resetsAt": 1798741533513
+            }
+          },
+          "managed": true,
+          "model": "claude-opus-5-6",
+          "name": "整理",
+          "pendingInputs": 1,
+          "permissionRequests": [
+            {
+              "always": "Bash(npm test:*)",
+              "at": 1798741533513,
+              "id": "p1",
+              "input": "{}",
+              "summary": "npm test",
+              "toolName": "Bash"
+            }
+          ],
+          "pid": 4242,
+          "pinned": true,
+          "prLinks": [
+            {
+              "number": 17,
+              "repository": "4rtofl/app",
+              "url": "https://github.com/4rtofl/app/pull/17"
+            }
+          ],
+          "previousSessionIds": [
+            "s0"
+          ],
+          "rcMode": "none",
+          "repos": [],
+          "sessionId": "s1",
+          "startedAt": 1798741533513,
+          "status": "busy",
+          "terminal": "tmux",
+          "title": "整理",
+          "tokenHours": [
+            [
+              1798740000000,
+              {
+                "cacheRead": 8,
+                "cacheWrite": 7,
+                "input": 5,
+                "output": 6
+              }
+            ]
+          ],
+          "tokens": {
+            "cacheRead": 8,
+            "cacheWrite": 7,
+            "input": 5,
+            "output": 6
+          },
+          "ultracode": false,
+          "work": {
+            "outputTokens": 6,
+            "startedAt": 1798741533526
+          },
+          "worktree": {
+            "branch": "feat/1",
+            "path": "/w/app-worktrees/1",
+            "repo": "/w/app"
+          }
+        }
+      ],
+      "sessionsSeq": 1,
+      "update": {
+        "canUpdate": true,
+        "failed": {
+          "at": 1798741533513,
+          "error": "e",
+          "version": "1.122.0"
+        },
+        "installed": [
+          "1.121.0"
+        ],
+        "previous": "1.121.0",
+        "progress": {
+          "at": 1798741533513,
+          "step": "trial",
+          "version": "1.122.0"
+        },
+        "rolledBack": {
+          "at": 1798741533513,
+          "error": "e",
+          "from": "1.122.0",
+          "to": "1.121.0"
+        },
+        "trialMs": 60000
+      },
+      "wasmApi": "2.2",
+      "worktreeHeadings": {
+        "/w/app-worktrees/1": "in-progress"
+      },
+      "worktreeNames": {
+        "/w/app-worktrees/1": "整理の木"
+      }
+    }
+  ],
+  "memory": {
+    "machine-1": {
+      "total": 17179869184,
+      "used": 8589934592
+    }
+  },
+  "notifications": [
+    {
+      "at": 1798741533513,
+      "body": "終わりました",
+      "id": "notification-1",
+      "kind": "done",
+      "machine": "machine-1",
+      "read": false,
+      "sessionId": "s1",
+      "title": "整理 の応答が終わりました"
+    }
+  ],
+  "operations": [
+    {
+      "at": 1798741533513,
+      "event": "Gasho:session.input",
+      "machine": "machine-1",
+      "sessionId": "s1",
+      "summary": "整理 (by b)"
+    }
+  ],
+  "plugins": [
+    {
+      "id": "rewind",
+      "manifest": {
+        "id": "rewind",
+        "name": "Rewind",
+        "version": "1.2.0",
+        "api": "1.22",
+        "web": {
+          "js": "web.js"
+        },
+        "methods": {
+          "list": {
+            "kind": "read",
+            "timeoutSeconds": 5
+          },
+          "move": {
+            "kind": "write"
+          },
+          "wait": {
+            "kind": "read",
+            "timeoutSeconds": 1
+          }
+        },
+        "permissions": [
+          "terminal",
+          "session.input"
+        ],
+        "settings": {
+          "color": {
+            "label": "色",
+            "scope": "server",
+            "type": "string",
+            "default": "blue"
+          }
+        },
+        "wasm": {
+          "api": "2.0",
+          "daemon": "daemon.wasm",
+          "hub": "hub.wasm",
+          "permissions": [
+            "process"
+          ],
+          "contributes": {
+            "page": [
+              {
+                "id": "main",
+                "label": "巻き戻し"
+              }
+            ],
+            "sessionCategories": [
+              {
+                "id": "sessions",
+                "hideSessionTabs": true
+              }
+            ]
+          },
+          "settings": {
+            "limit": {
+              "label": "件数",
+              "scope": "hub",
+              "type": "number",
+              "default": 20
+            }
+          }
+        }
+      },
+      "dev": false,
+      "enabled": true,
+      "values": {
+        "color": "red",
+        "limit": 50
+      },
+      "shared": {
+        "last": 7,
+        "order": [
+          "b",
+          "a"
+        ]
+      },
+      "hash": "2054fbe6c4bfc216",
+      "components": [
+        {
+          "part": "daemon",
+          "sha256": "a745af1e332e99ee8b96bcae0977381d04d6e6b09280e93fcf71227a9005883a",
+          "size": 34
+        },
+        {
+          "part": "hub",
+          "sha256": "cd5723843583ba764fe687a5d043fc54bb96909fa19057714949ba93ba283cf7",
+          "size": 31
+        }
+      ],
+      "hub": {
+        "state": "running",
+        "wasm": true
+      },
+      "daemon": {
+        "machine-1": {
+          "state": "old"
+        }
+      }
+    }
+  ],
+  "push": {
+    "publicKey": "BPk",
+    "subscriptions": [
+      {
+        "endpoint": "https://push.example/1",
+        "kinds": [
+          "done",
+          "permission"
+        ]
+      }
+    ]
+  },
+  "senju": [
+    {
+      "connected": true,
+      "id": "senju-1",
+      "lastSeen": 1798741167658,
+      "name": "desktop",
+      "platform": "x11",
+      "policy": "ask",
+      "screens": [
+        {
+          "height": 900,
+          "id": "0",
+          "name": "Xvfb",
+          "primary": true,
+          "width": 1440
+        }
+      ],
+      "update": {
+        "canUpdate": true,
+        "failed": {
+          "at": 1600000000000,
+          "error": "確かめられませんでした",
+          "version": "0.3.5"
+        },
+        "progress": {
+          "at": 1700000000000,
+          "step": "install",
+          "version": "0.4.0"
+        },
+        "rolledBack": {
+          "at": 1500000000000,
+          "error": "起動しませんでした",
+          "from": "0.3.4",
+          "to": "0.3.0"
+        }
+      },
+      "version": "0.1.0"
+    }
+  ],
+  "sentAt": [
+    1798741533513
+  ],
+  "server": {
+    "agentDefaults": {
+      "codex": {
+        "model": "gpt-5.5"
+      }
+    },
+    "dbWriteFailed": {
+      "at": 1798741533539,
+      "error": "constraint failed: database or disk is full (1811)",
+      "since": 1798741533539
+    },
+    "defaultAgent": "codex",
+    "defaultEffort": "high",
+    "defaultModel": "opus",
+    "headings": [
+      {
+        "id": "in-progress",
+        "title": "進行中"
+      },
+      {
+        "id": "in-review",
+        "title": "レビュー待ち"
+      }
+    ],
+    "homeNotificationKinds": [
+      "done",
+      "permission"
+    ],
+    "orchestration": {
+      "commander": {
+        "agent": "claude",
+        "model": "opus"
+      }
+    },
+    "pluginApi": "1.31",
+    "sidebarItems": {
+      "hidden": [
+        "plugin:kanban:board"
+      ],
+      "order": [
+        "home",
+        "devices"
+      ]
+    },
+    "update": {
+      "canUpdate": true,
+      "failed": {
+        "at": 1798741533513,
+        "error": "e",
+        "version": "1.122.0"
+      },
+      "installed": [
+        "1.121.0"
+      ],
+      "previous": "1.121.0",
+      "progress": {
+        "at": 1798741533513,
+        "step": "trial",
+        "version": "1.122.0"
+      },
+      "rolledBack": {
+        "at": 1798741533513,
+        "error": "e",
+        "from": "1.122.0",
+        "to": "1.121.0"
+      }
+    },
+    "version": "1.27.4",
+    "wasmApi": "2.3",
+    "web": "b1"
+  },
+  "type": "snapshot",
+  "usage": {
+    "machine-1": {
+      "usage": {
+        "at": 1798741533513,
+        "available": true,
+        "fiveHour": {
+          "percent": 12.5,
+          "resetsAt": 1798741533513
+        },
+        "models": [
+          {
+            "name": "Opus",
+            "percent": 1.5
+          }
+        ],
+        "sevenDay": {
+          "percent": 3.5
+        }
+      }
+    }
+  }
+}

@@ -468,6 +468,14 @@ impl H {
         seen
     }
 
+    /// The view "ok", in an app of `kind` that draws the parts up to `revision`.
+    fn view_in(&self, kind: &str, revision: u32) -> ViewContext {
+        let mut view = self.view("ok");
+        view.app.kind = kind.into();
+        view.app.revision = revision;
+        view
+    }
+
     fn view(&self, id: &str) -> ViewContext {
         ViewContext {
             slot: "session-panel".into(),
@@ -1160,17 +1168,38 @@ async fn the_same_component_is_got_and_compiled_once() {
     off.run = false;
     h.plugins.update(vec![off]);
     crate::wasm_plugins::testing::until(|| h.state("cached").0 == DaemonPluginStatusState::Off).await;
-    crate::util::LOGGED.lock().unwrap().clear();
+    // Not cleared: the other tests, which run at the same time, look for their lines in it.
+    let before = crate::util::LOGGED.lock().unwrap().len();
     h.plugins.update(vec![entry("cached", &h.sha, &[], &[])]);
     h.running("cached").await;
     assert_eq!(h.fetched.load(Ordering::SeqCst), 1);
-    let logged = crate::util::LOGGED.lock().unwrap().clone();
+    let logged = crate::util::LOGGED.lock().unwrap()[before..].to_vec();
     assert!(
         !logged
             .iter()
             .any(|l| l.contains("plugin cached: compiled its component")),
         "{logged:?}"
     );
+}
+
+// 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("says", &h.sha, &[], &[])]);
+    h.running("says").await;
+    let shown = crate::util::LOGGED.lock().unwrap().clone();
+    assert!(
+        shown.iter().any(|l| l == "plugin says (info): probe: init"),
+        "{shown:?}"
+    );
+    let kept = crate::util::KEPT.lock().unwrap().clone();
+    assert!(
+        kept.iter()
+            .any(|(_, _, l)| l.starts_with("plugin says: its component "))
+    );
+    assert!(!kept.iter().any(|(_, _, l)| l.contains("probe: init")));
 }
 
 // 完了の条件 11: ui-host.refresh tells the Gasho server (plugin.view.refresh), and invalidate the view.
@@ -1794,7 +1823,10 @@ async fn renders_events_and_contributions_wait_until_the_part_is_ready_in_their_
     let mut drawing = Box::pin(h.plugins.render("probe", "v1".into(), h.view("ok")));
     let mut other = Box::pin(h.plugins.render("probe", "v2".into(), h.view("ok")));
     let mut pressing = Box::pin(h.plugins.event("r1", "probe", Some("v1".into()), None, &toast));
-    let mut listing = Box::pin(h.plugins.contributions("probe", "worktree-tabs".into(), None, None, 2));
+    let mut listing = Box::pin(
+        h.plugins
+            .contributions("probe", "worktree-tabs".into(), None, None, h.view("").app),
+    );
     // Polled once, each has been asked.
     assert!(futures_util::FutureExt::now_or_never(&mut drawing).is_none());
     assert!(futures_util::FutureExt::now_or_never(&mut other).is_none());
@@ -2479,31 +2511,38 @@ fn error_of(r: &Value) -> &str {
     e.unwrap_or_else(|| panic!("no error: {r}"))
 }
 
-// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474: the components built for plugin API 2.0, 2.1 and 2.2 run, and draw
-// their views with the parts they were built with; one for 2.3 is not taken.
+// 完了の条件 1 of 4rtofl/Gasho.Daemon#462 and #474, and 1 to 3 of #561: the components built for plugin API 2.0 to 2.3
+// run, and draw their views with the parts they were built with (one for 2.3 is built with the WIT of 2.2, which 2.3
+// did not change); one for 2.4 is not taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn components_for_2_0_to_2_2_run_and_one_for_2_3_is_not_taken() {
-    for api in ["2.0", "2.1", "2.2"] {
+async fn components_for_2_0_to_2_3_run_and_one_for_2_4_is_not_taken() {
+    for api in ["2.0", "2.1", "2.2", "2.3"] {
         assert!(runs_component(&entry_for(api, "p", "00", &[])), "{api}");
     }
-    assert!(!runs_component(&entry_for("2.3", "p", "00", &[])));
+    assert!(!runs_component(&entry_for("2.4", "p", "00", &[])));
     let (Some(first), Some(second), Some(third)) = (probe_2_0(), probe_2_1(), probe()) else {
         return;
     };
     assert_ne!(cache::sha256_hex(&first), cache::sha256_hex(&second));
-    for (api, bytes, revision) in [("2.0", first, 1), ("2.1", second, 1), ("2.2", third, 2)] {
+    let built = [
+        ("2.0", first, 1),
+        ("2.1", second, 1),
+        ("2.2", third.clone(), 2),
+        ("2.3", third, 2),
+    ];
+    for (api, bytes, revision) in built {
         let h = harness(bytes);
         h.plugins.update(vec![entry_for(api, "probe", &h.sha, &[])]);
         h.running("probe").await;
         let r = h.call("probe", "echo", json!({"a": 1}), false).await.unwrap();
         assert_eq!(r["params"], json!({"a": 1}), "{api}");
         let info = h.call("probe", "info", json!({}), false).await.unwrap();
-        assert_eq!(info["api"], "2.2", "{api}");
+        assert_eq!(info["api"], "2.3", "{api}");
         let t = h.plugins.render("probe", "v".into(), h.view("ok")).await.unwrap();
         assert_eq!(t.revision, revision, "{api}");
         let t = h
             .plugins
-            .contributions("probe", "none".into(), None, None, 2)
+            .contributions("probe", "none".into(), None, None, h.view("").app)
             .await
             .unwrap();
         assert_eq!((t.revision, &t.tree["nodes"]), (revision, &json!([])), "{api}");

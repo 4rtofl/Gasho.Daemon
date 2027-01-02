@@ -7,7 +7,6 @@
 // then closed, and answers with `models` before it ends. No model is asked anything, so it uses nothing of the plan's
 // usage. It starts without hooks (whose SessionEnd would reach gasho-daemon as a session that never was), without MCP
 // servers, and keeps no transcript. The models are kept by account in accounts.rs.
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -58,6 +57,24 @@ pub fn is_value(v: &str) -> bool {
         && v.len() <= MAX_VALUE
         && !v.starts_with('-')
         && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:[]@/".contains(&b))
+}
+
+/// The effort level that the model `id` runs at when none is asked for or saved, which the reply does not tell (as of
+/// Claude Code 2.1.358): <https://code.claude.com/docs/en/model-config>, "Adjust effort level". None for one that has
+/// no levels, or that the page does not name.
+pub fn default_effort(id: &str) -> Option<EffortLevel> {
+    let mut parts = id.trim_end_matches("[1m]").strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let major: u32 = parts.next()?.parse().ok()?;
+    // "claude-opus-5-20260101" has a date there.
+    let minor = parts.next().and_then(|n| n.parse::<u32>().ok()).filter(|n| *n < 100);
+    match (family, (major, minor.unwrap_or(0))) {
+        ("opus" | "sonnet", version) if version >= (5, 5) => Some(EffortLevel::Medium),
+        ("fable", (5, 2)) | ("haiku", (5, 5)) => Some(EffortLevel::Medium),
+        ("opus", (4, 7)) => Some(EffortLevel::Xhigh),
+        ("opus", (4, 6 | 8) | (5, 0)) | ("sonnet", (4, 6) | (5, 0)) | ("fable", (5, 0 | 1)) => Some(EffortLevel::High),
+        _ => None,
+    }
 }
 
 /// One of the reply's `models` as Gasho tells it. None without a value `--model` can take, or without a name.
@@ -120,11 +137,23 @@ pub fn catalog_of(stdout: &str) -> Option<Vec<CatalogModel>> {
     None
 }
 
+/// Whether an account offered `models` is taken to be in the Cyber Verification Program (4rtofl/Gasho.Epic#1442): it is
+/// offered a model of Claude Mythos, which every tier of the program includes and other accounts are not offered.
+pub fn has_mythos(models: &[CatalogModel]) -> bool {
+    let mythos = |id: &str| id.starts_with("claude-mythos");
+    models
+        .iter()
+        .any(|m| mythos(&m.value) || m.resolved_model.as_deref().is_some_and(mythos))
+}
+
+/// Makes the empty folder an agent is asked in for the models it offers.
+pub fn make_folder(dir: &Path) -> Result<(), String> {
+    gasho_os::fs::create_private_dir_all(dir).map_err(|e| format!("cannot make {} {e}", dir.display()))
+}
+
 /// Asks Claude Code (`bin`, with the account's `env`) for the models it offers, in the empty folder `cwd`.
 pub async fn read(bin: &str, env: &[(String, String)], cwd: &Path) -> Result<Vec<CatalogModel>, String> {
-    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cwd) {
-        return Err(format!("cannot make {} {e}", cwd.display()));
-    }
+    make_folder(cwd)?;
     let request = request();
     let stdout =
         match crate::accounts::command_with(bin, &ARGS, env, TIMEOUT, Some(cwd), Some(request.as_bytes())).await {

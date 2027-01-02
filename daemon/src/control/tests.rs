@@ -99,7 +99,9 @@ fn a_socket_left_behind_by_a_daemon_that_ended_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let file = control_socket_of(dir.path());
         // A daemon killed while it listened leaves its socket file, which nobody answers on.
-        drop(std::os::unix::net::UnixListener::bind(&file).unwrap());
+        // Made by a socket that nobody can connect to: a child that another test starts at that moment may get it, and
+        // keep it open (macOS opens no socket that a child does not get).
+        drop(std::os::unix::net::UnixDatagram::bind(&file).unwrap());
         assert!(file.exists());
         let handler: Handler = Arc::new(|_| boxed(async { json!({ "ok": true, "sessions": [] }) }));
         start_control_server(&file, handler).await.unwrap();
@@ -183,6 +185,15 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "reactionId": "a1" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // The interactive cards of a reply (4rtofl/Gasho.Daemon#410), only as true.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true }))
+    );
+    assert_ne!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "g2rusl": "yes" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "g2rusl": true }))
+    );
     // The tables of a reply (4rtofl/Gasho.Daemon#343), only as true.
     assert_eq!(
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": true })),
@@ -190,6 +201,11 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
     );
     assert_eq!(
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": "yes" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
+    // The orchestration tools are given from the person's screen alone (4rtofl/Gasho.Daemon#500).
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "orchestration": true })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
     assert_eq!(
@@ -319,24 +335,20 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "effort": effort });
         assert!(parse_request(&req).unwrap_err().contains(error), "{req}");
     }
-    // A model is Claude Code's, which checks it itself; the other agents have models of their own.
-    assert_eq!(
-        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" })),
-        Ok(json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" }))
-    );
+    // A model is one of the agent's (4rtofl/Gasho.Daemon#499), which the launch checks.
+    for (agent, model) in [
+        ("claude", "claude-sonnet-5-5"),
+        ("codex", "gpt-5.5"),
+        ("antigravity", "gemini-4-neon"),
+        ("qwen", "qwen3.5-plus(openai)"),
+    ] {
+        let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "model": model });
+        assert_eq!(parse_request(&req), Ok(req));
+    }
     for (agent, model, error) in [
         (json!(null), json!(""), "model must not be empty"),
         (json!(null), json!(3), "model must be a string"),
-        (
-            json!("codex"),
-            json!("gpt-5.5"),
-            "model is for Claude Code only, not codex",
-        ),
-        (
-            json!("qwen"),
-            json!("sonnet"),
-            "model is for Claude Code only, not qwen",
-        ),
+        (json!("codex"), json!(""), "model must not be empty"),
     ] {
         let mut req = json!({ "op": "session.launch", "cwd": "/a", "model": model });
         if !agent.is_null() {
@@ -948,6 +960,53 @@ fn list_prints_one_line_per_session_or_json() {
     });
 }
 
+// 4rtofl/Gasho.Epic#2066
+#[test]
+fn list_marks_a_session_that_waits_with_whether_it_asks_a_question_or_for_a_permission() {
+    rt().block_on(async {
+        let session = |id: &str, status: &str, asks: Value| {
+            let mut s = json!({ "sessionId": id, "name": "n", "cwd": "/a", "agent": "codex", "status": status });
+            if !asks.is_null() {
+                s["asks"] = asks;
+            }
+            s
+        };
+        let question =
+            json!({ "kind": "question", "summary": "どの案？", "questions": [{ "question": "どの案？", "options": [] }] });
+        let permission = json!({ "kind": "permission", "summary": "rm a", "toolName": "Bash" });
+        let plan = json!({ "kind": "plan", "summary": "版を上げる", "toolName": "ExitPlanMode" });
+        let mut gone = session("id-5", "waiting", json!([question]));
+        gone["cwdMissing"] = json!(true);
+        let sessions = json!([
+            session("id-1", "waiting", json!([question])),
+            session("id-2", "waiting", json!([permission, permission])),
+            session("id-3", "waiting", json!([plan])),
+            session("id-4", "waiting", json!([permission, question, permission])),
+            gone,
+            session("id-6", "busy", Value::Null),
+            session("id-7", "idle", Value::Null),
+        ]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(listing(sessions.clone(), sent, |_| json!({ "ok": true })), p);
+        session_command(&args(&["list"]), &io).await.unwrap();
+        assert_eq!(
+            *p.out.borrow(),
+            [
+                "n\twaiting\t/a\tid-1\tcodex\t(question)",
+                "n\twaiting\t/a\tid-2\tcodex\t(permission)",
+                "n\twaiting\t/a\tid-3\tcodex\t(plan)",
+                "n\twaiting\t/a\tid-4\tcodex\t(permission, question)",
+                "n\twaiting\t/a\tid-5\tcodex\t(folder missing)\t(question)",
+                "n\tbusy\t/a\tid-6\tcodex",
+                "n\tidle\t/a\tid-7\tcodex",
+            ]
+        );
+        session_command(&args(&["list", "--json"]), &io).await.unwrap();
+        assert_eq!(out_json(p, 7), sessions);
+    });
+}
+
 #[test]
 fn codex_has_no_terminal_and_the_list_says_which_agent_runs_each_session() {
     rt().block_on(async {
@@ -1354,6 +1413,53 @@ fn launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it() {
     });
 }
 
+// 4rtofl/Gasho.Daemon#499: a gasho-daemon that knows --model for Claude Code only would refuse it, or start the session
+// without it: one that does not say it takes it for the other agents is not asked.
+#[test]
+fn launch_of_another_agent_with_a_model_asks_a_daemon_that_takes_it_for_every_agent() {
+    rt().block_on(async {
+        for agent in ["codex", "antigravity", "qwen"] {
+            for known in [false, true] {
+                let mut options = json!(["effort", "antigravity", "account", "qwen", "model", "noScreen", "tables"]);
+                if known {
+                    options.as_array_mut().unwrap().push(json!("agentModel"));
+                }
+                let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+                let status: &'static Value =
+                    Box::leak(Box::new(json!({ "ok": true, "version": "1.120.0", "launchOptions": options })));
+                let p = printed();
+                let io = cli(
+                    move |req| {
+                        calls.borrow_mut().push(req.clone());
+                        let answer = match req["op"].as_str().unwrap() {
+                            "daemon.status" => status.clone(),
+                            "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                            _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": agent }] }),
+                        };
+                        boxed(std::future::ready(Ok(answer)))
+                    },
+                    p,
+                );
+                let r = session_command(&args(&["launch", "--cwd", "/x", "--agent", agent, "--model", "m-1"]), &io).await;
+                if known {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "agent": agent, "model": "m-1" })
+                    );
+                } else {
+                    let e = r.unwrap_err();
+                    assert!(
+                        e.contains(&format!("does not know --model with --agent {agent}")) && e.contains("nothing was started"),
+                        "{e}"
+                    );
+                    assert_eq!(calls.borrow().len(), 1);
+                }
+            }
+        }
+    });
+}
+
 // 4rtofl/Gasho.Daemon#343: --tables asks for the tables of a reply; a daemon that does not know it is not asked.
 #[test]
 fn launch_with_tables_asks_a_daemon_that_knows_it_and_sends_it() {
@@ -1395,6 +1501,42 @@ fn launch_with_tables_asks_a_daemon_that_knows_it_and_sends_it() {
                         json!({ "op": "session.launch", "cwd": "/x", "tables": true })
                     );
                 }
+            }
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#410: --g2rusl asks for the interactive cards of a reply, likewise.
+#[test]
+fn launch_with_g2rusl_asks_a_daemon_that_knows_it_and_sends_it() {
+    rt().block_on(async {
+        for (options, knows) in [(json!(["effort", "tables"]), false), (json!(["effort", "tables", "g2rusl"]), true)] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.110.0", "launchOptions": options })));
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "claude" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                printed(),
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--g2rusl"]), &io).await;
+            if knows {
+                r.unwrap();
+                assert_eq!(
+                    calls.borrow()[1],
+                    json!({ "op": "session.launch", "cwd": "/x", "g2rusl": true })
+                );
+            } else {
+                let e = r.unwrap_err();
+                assert!(e.contains("does not know --g2rusl"), "{e}");
+                assert_eq!(calls.borrow().len(), 1);
             }
         }
     });

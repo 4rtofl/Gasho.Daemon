@@ -39,7 +39,8 @@ use super::redraws::Redraws;
 use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
-use crate::log;
+use crate::log_local;
+use crate::util::write_log_as;
 
 pub const READ_ONLY: &str =
     "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
@@ -150,7 +151,7 @@ impl PartCtx {
     /// Whether `command` is one of wasm.commands: a name without "/", looked for on PATH (or as gasho-daemon finds
     /// it: PartHost::program).
     fn command_allowed(&self, command: &str) -> bool {
-        !command.is_empty() && !command.contains('/') && self.commands.iter().any(|c| c == command)
+        !command.is_empty() && !command.contains(std::path::is_separator) && self.commands.iter().any(|c| c == command)
     }
 
     /// The folder `cwd` leads to, where a command may run: the data-dir, a folder Gasho offers (or one inside them), or
@@ -277,7 +278,7 @@ impl host::Host for PartState {
             LogLevel::Error => "error",
         };
         let message: String = message.chars().take(4000).collect();
-        log!("plugin {} ({level}): {message}", self.ctx.id);
+        log_local!("plugin {} ({level}): {message}", self.ctx.id);
         Ok(())
     }
 }
@@ -326,16 +327,20 @@ fn said_of(summary: Option<&str>, args: &[String]) -> String {
     }
 }
 
-/// What gasho-daemon's own log says of a write that `said` is told of: the same, or, where the plugin says nothing, only
-/// which command it is and of which repository. The texts it writes (a title, a comment) are not in the log.
-fn logged_of(summary: Option<&str>, said: &str, args: &[String], repo: &str) -> String {
-    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
-        return said.into();
-    }
+/// Logs a write that `said` is told of: the same on stdout, or, where the plugin says nothing, which command it is and of
+/// which repository. The files of the log have the command either way, and not what the plugin says. The texts it writes (a
+/// title, a comment) are in neither.
+fn log_write(plugin: &str, summary: Option<&str>, said: &str, args: &[String], repo: &str) {
     // What follows `api` is a path or a flag.
     let words = if args.first().is_some_and(|a| a == "api") { 1 } else { 2 };
     let command = args.iter().take(words).map(String::as_str).collect::<Vec<_>>();
-    in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX)
+    let command = in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX);
+    let kept = format!("plugin {plugin}: {command}");
+    let shown = match summary.map(|s| in_short(s, SUMMARY_MAX)) {
+        Some(s) if !s.is_empty() => format!("plugin {plugin}: {said}"),
+        _ => kept.clone(),
+    };
+    write_log_as(None, module_path!(), &shown, &kept);
 }
 
 /// github.write, and write-noted with its `summary`.
@@ -371,8 +376,7 @@ fn write_github(
         // what is refused is not.
         if write.screen || summary.is_some() {
             // Also here: what is written while the Gasho server cannot be reached is not told later.
-            let logged = logged_of(summary.as_deref(), &said, &args, &options.repo);
-            log!("plugin {}: {logged}", ctx.id);
+            log_write(&ctx.id, summary.as_deref(), &said, &args, &options.repo);
             (ctx.send)(DaemonToHub::PluginOperation {
                 plugin: ctx.id.clone(),
                 request_id: Some(write.request.clone()),
@@ -511,7 +515,6 @@ fn command(
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .process_group(0)
         .kill_on_drop(true);
     match path {
         Some(p) => c.env("PATH", p),
@@ -651,9 +654,8 @@ impl process::Host for PartState {
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let stopped = group.clone();
         tokio::spawn(async move {
-            use std::os::unix::process::ExitStatusExt as _;
             let end = match child.wait().await {
-                Ok(s) => (s.code(), s.signal()),
+                Ok(s) => (s.code(), gasho_os::process::signal_of(&s)),
                 Err(_) => (None, None),
             };
             group.ended();
@@ -860,7 +862,7 @@ async fn start<T: Send + 'static>(
 ) -> Result<Result<sessions::Started, sessions::LaunchError>> {
     let (ctx, o) = accessor.with(|mut a| {
         let s = a.get();
-        (s.ctx.clone(), s.core.table.get(&options).cloned())
+        (s.ctx.clone(), s.core.table.delete(options))
     });
     let o = o?;
     let origin = Origin::now(&ctx);
@@ -992,7 +994,7 @@ impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
     ) -> impl Future<Output = Result<Result<sessions::InputResult, PluginError>>> + Send {
         let (ctx, o) = accessor.with(|mut a| {
             let s = a.get();
-            (s.ctx.clone(), s.core.table.get(&options).cloned())
+            (s.ctx.clone(), s.core.table.delete(options))
         });
         let origin = Origin::now(&ctx);
         async move {

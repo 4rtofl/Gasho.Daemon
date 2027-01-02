@@ -58,7 +58,7 @@ fn attached(call: &Value, attachments: &Path) -> bool {
     real.parent() == Some(dir.as_path()) && real.is_file()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

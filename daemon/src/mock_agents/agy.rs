@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::limits;
 use super::login::{self, Account, Cli};
-use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
+use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Switches, Turn};
 use crate::managed::random_uuid;
 use crate::util::{iso_time, now_ms};
 
@@ -38,6 +39,14 @@ pub const QWEN_VERSION: &str = "0.30.0";
 const QWEN_MODEL: &str = "qwen4-mock";
 /// Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
 const QWEN_LEVELS: [&str; 4] = ["none", "low", "high", "xhigh"];
+/// Qwen Code's modes, as 0.30.0 offers them.
+const QWEN_MODES: [(&str, &str); 5] = [
+    ("plan", "Plan"),
+    ("default", "Default"),
+    ("auto-edit", "Auto Edit"),
+    ("auto", "Auto"),
+    ("yolo", "YOLO"),
+];
 
 /// Where the mock keeps its conversations.
 pub fn store() -> Option<Store> {
@@ -78,10 +87,7 @@ fn run_stdio(store: Store, qwen: bool) -> i32 {
             return 1;
         }
     };
-    use std::os::fd::FromRawFd;
-    // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
-    // reads or writes them.
-    let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+    let (input, output) = gasho_os::process::stdio();
     let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
     rt.block_on(serve(input, output, store, qwen));
     rt.shutdown_timeout(Duration::from_millis(100));
@@ -181,6 +187,7 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
         );
     };
     let (five, week) = me.used();
+    let marked = super::mock_home().and_then(|h| limits::used(&h, limits::AGY, now));
     let left = |used: u64| 1.0 - used as f64 / 100.0;
     let bucket = |window: &str, used: u64, resets: Option<i64>| {
         let mut b = json!({ "window": window, "remaining_fraction": left(used) });
@@ -198,7 +205,10 @@ fn usage(account: &Account, now: i64) -> (String, i32) {
                 "description": "Models within this group: Gemini 4 (mock)",
                 "buckets": [
                     bucket("weekly", week, Some(now + 43 * HOUR)),
-                    bucket("5h", five, Some(now + 2 * HOUR)),
+                    match marked {
+                        Some((percent, resets)) => bucket("5h", percent, Some(resets)),
+                        None => bucket("5h", five, Some(now + 2 * HOUR)),
+                    },
                 ],
             },
             {
@@ -252,8 +262,10 @@ const OVERTAKEN: u8 = 2;
 struct Session {
     model: String,
     level: String,
-    /// agy's mode: "default" each time the conversation opens, as agy's (not kept with it).
+    /// Its mode: "default" each time the conversation opens, as agy's (not kept with it).
     mode: String,
+    /// The goal /goal gave it last, while the agent runs.
+    goal: Option<String>,
     running: Option<Arc<AtomicU8>>,
     /// What gasho-daemon gave it for the screen tools (mcpServers of session/new, load, resume), when it did.
     screen: Option<super::screen::ScreenEnv>,
@@ -307,7 +319,7 @@ where
                     let answer = match agent.answer(&method, &params).await {
                         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                         Err((code, message)) => {
-                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+                            json!({ "jsonrpc": "2.0", "id": id, "error": agent.error(code, &message) })
                         }
                     };
                     agent.send(&answer);
@@ -344,6 +356,19 @@ impl Agent {
         let _ = self.out.send(format!("{v}\n"));
     }
 
+    /// Qwen Code 0.30.0 says why a turn failed in `details` only, but for a quota used up.
+    fn error(&self, code: i64, message: &str) -> Value {
+        if !self.qwen || code != -32603 {
+            return json!({ "code": code, "message": message });
+        }
+        let told = if message == limits::QWEN_TEXT {
+            message
+        } else {
+            "Internal error"
+        };
+        json!({ "code": code, "message": told, "data": { "details": message } })
+    }
+
     fn update(&self, session: &str, update: Value) {
         self.send(&json!({
             "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update },
@@ -366,14 +391,19 @@ impl Agent {
             .get(session)
             .map(|s| (s.model.clone(), s.level.clone(), s.mode.clone()))
             .unwrap_or_else(|| (self.model().into(), self.default_level().into(), "default".into()));
+        let modes: Vec<Value> = self
+            .modes()
+            .iter()
+            .map(|(v, n)| json!({ "value": v, "name": n }))
+            .collect();
         if self.qwen {
             let levels: Vec<Value> = QWEN_LEVELS
                 .iter()
                 .map(|l| json!({ "value": l, "name": if *l == "none" { "Thinking off".to_string() } else { l.to_string() } }))
                 .collect();
             return json!([
-                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
-                  "options": [{ "value": "default", "name": "Default" }] },
+                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode,
+                  "options": modes },
                 { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
                   "options": [{ "value": QWEN_MODEL, "name": "Qwen4 (mock)" }] },
                 { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
@@ -384,7 +414,6 @@ impl Agent {
             .iter()
             .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
             .collect();
-        let modes: Vec<Value> = MODES.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
         json!([
             { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
               "options": [{ "value": MODEL, "name": "Gemini 4 (mock)" }] },
@@ -399,6 +428,10 @@ impl Agent {
         if self.qwen { QWEN_MODEL } else { MODEL }
     }
 
+    fn modes(&self) -> &'static [(&'static str, &'static str)] {
+        if self.qwen { &QWEN_MODES } else { &MODES }
+    }
+
     fn default_level(&self) -> &'static str {
         if self.qwen { "high" } else { "medium" }
     }
@@ -411,10 +444,25 @@ impl Agent {
                 model: c.model.clone().unwrap_or_else(|| self.model().into()),
                 level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
                 mode: "default".into(),
+                goal: None,
                 running: None,
                 screen: super::screen::of_acp(p),
             },
         );
+    }
+
+    /// What is switched on in the session.
+    fn switches(&self, session: &str) -> Switches {
+        let sessions = self.sessions.lock().unwrap();
+        let Some(s) = sessions.get(session) else {
+            return Switches::default();
+        };
+        Switches {
+            plan: s.mode == "plan",
+            fast: None,
+            goal: s.goal.clone(),
+            orchestration: s.screen.as_ref().is_some_and(|e| e.orchestration),
+        }
     }
 
     fn commands(&self, session: &str) {
@@ -504,9 +552,7 @@ impl Agent {
                     match s("configId") {
                         Some("model") => sess.model = value.clone(),
                         Some("thought_level" | "reasoning_effort") => sess.level = value.clone(),
-                        Some("mode") if !self.qwen && MODES.iter().any(|(m, _)| *m == value) => {
-                            sess.mode = value.clone()
-                        }
+                        Some("mode") if self.modes().iter().any(|(m, _)| *m == value) => sess.mode = value.clone(),
                         _ => return Err((-32602, "no such option".into())),
                     }
                 }
@@ -550,20 +596,21 @@ impl Agent {
             }
             "session/prompt" => {
                 let id = session()?;
-                let prompt: String = p
-                    .get("prompt")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|b| b.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
+                let blocks = p.get("prompt").and_then(Value::as_array);
+                let texts: Vec<&str> = blocks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect();
+                let prompt = texts.join("\n");
                 let run = Arc::new(AtomicU8::new(RUN));
                 {
                     let mut sessions = self.sessions.lock().unwrap();
                     let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
+                    // The first block is what the person wrote: what gasho-daemon tells with it comes after.
+                    if let Some(goal) = texts.first().and_then(|t| scenario::goal_of(t)) {
+                        sess.goal = Some(goal);
+                    }
                     if let Some(before) = sess.running.replace(run.clone()) {
                         before.store(OVERTAKEN, Ordering::SeqCst);
                     }
@@ -663,6 +710,7 @@ impl Agent {
         let stopped = || run.load(Ordering::SeqCst) != RUN;
         let mut failure = None;
         let mut answer: Option<String> = None;
+        let mut giving = super::orchestration::Giving::default();
         let declined = |turn: &mut Turn, text: &str| {
             let id = format!("{}-{}", turn.id, turn.events.len());
             self.update(
@@ -679,7 +727,8 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref());
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref()));
+                    let text = self.switches(session).told(&text);
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -761,7 +810,8 @@ impl Agent {
                 | Step::Background(_)
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_) => {}
+                | Step::OlderPageError(_)
+                | Step::AutoMode => {}
                 Step::Image(rel) => {
                     let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
                     let _ = scenario::write_image(&cwd, &rel);
@@ -777,23 +827,28 @@ impl Agent {
                         error: false,
                     });
                 }
-                Step::Screen {
+                Step::Call {
                     tool,
                     input,
                     may_refuse,
                 } => {
+                    let input = giving.input(&tool, input);
+                    let refused = super::screen::refused_text(&tool);
                     let env = self
                         .sessions
                         .lock()
                         .unwrap()
                         .get(session)
                         .and_then(|s| s.screen.clone());
-                    if env.is_none() {
+                    if !env.as_ref().is_some_and(|e| e.has(&tool)) {
                         // agy has no such tool: the session was not given it.
-                        declined(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        declined(
+                            &mut turn,
+                            &super::screen::no_tools_text(&tool, super::mock_home().as_deref()),
+                        );
                         break;
                     }
-                    let call = screen_call(&id, &tool, &input, None);
+                    let call = mcp_call(&id, &tool, &input, None);
                     self.update(session, call.clone());
                     // agy asks for every call of a tool of an MCP server: gasho-daemon allows those of Gasho's
                     // (antigravity.rs, gasho_tool_allowed), and the person is asked by gasho-daemon's own question.
@@ -813,7 +868,7 @@ impl Agent {
                         == Some("allow");
                     if !allowed {
                         let said = "The user denied this tool call.";
-                        let mut done = screen_call(&id, &tool, &input, Some(said));
+                        let mut done = mcp_call(&id, &tool, &input, Some(said));
                         done["status"] = json!("failed");
                         self.update(session, done);
                         turn.events.push(Event::Tool {
@@ -823,7 +878,7 @@ impl Agent {
                             output: said.into(),
                             error: true,
                         });
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
                         break;
                     }
                     let (t, i) = (tool.clone(), input.clone());
@@ -832,7 +887,8 @@ impl Agent {
                         .ok()
                         .flatten();
                     let Some(called) = called else { break };
-                    let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
+                    giving.heard(&tool, &called);
+                    let mut done = mcp_call(&id, &tool, &input, Some(&called.text()));
                     if called.error() {
                         done["status"] = json!("failed");
                     }
@@ -845,7 +901,30 @@ impl Agent {
                         error: called.error(),
                     });
                     if called.error() && !may_refuse {
-                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        declined(&mut turn, refused);
+                        break;
+                    }
+                }
+                Step::PlanMode(on) => {
+                    let mode = if on { "plan" } else { "default" };
+                    if let Some(s) = self.sessions.lock().unwrap().get_mut(session) {
+                        s.mode = mode.into();
+                    }
+                    self.update(
+                        session,
+                        json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+                    );
+                }
+                Step::Limit(l) => {
+                    // The mocks' folder: the store is <home>/agy/sessions (store_in).
+                    let home = self.store.dir.ancestors().nth(2);
+                    let who = if self.qwen { limits::QWEN } else { limits::AGY };
+                    if home.is_some_and(|h| limits::step(h, who, l, now_ms()).is_some()) {
+                        if self.qwen {
+                            failure = Some(limits::QWEN_TEXT.into());
+                            break;
+                        }
+                        declined(&mut turn, &limits::agy_text(limits::RESETS_MS));
                         break;
                     }
                 }
@@ -882,25 +961,15 @@ impl Agent {
     }
 }
 
-/// A call of a screen tool, as mcp_call, with what agy puts in the rawInput of a call of an MCP server's tool (seen in
-/// the spike of 4rtofl/Gasho.Epic#782): the server's name (ServerName), which gasho-daemon allows without asking, and
-/// the tool's (ToolName).
-fn screen_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
-    let mut raw = input.as_object().cloned().unwrap_or_default();
-    raw.insert("ServerName".into(), json!(crate::mcp::SERVER_NAME));
-    raw.insert("ToolName".into(), json!(tool));
-    let mut call = mcp_call(id, tool, input, output);
-    call["rawInput"] = Value::Object(raw);
-    call
-}
-
-/// A call of a tool of Gasho's MCP server, pending until it has `output`. agy's own shape of it is not known (no call
-/// was seen): it is named as agy's binary names MCP tools (mcp_<server>_<tool>), with the tool's name as its title.
+/// A call of a tool of Gasho's MCP server, pending until it has `output`, as agy 1.6.2 to 1.6.7 tell it: a call of agy's
+/// own tool for MCP (call_mcp_tool), whose rawInput has the server's name (ServerName), which gasho-daemon allows
+/// without asking (antigravity.rs, gasho_tool_allowed), the tool's (ToolName) and what the tool was given (Arguments).
 fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
     let mut call = json!({
         "sessionUpdate": if output.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": id,
-        "name": format!("mcp_{}_{tool}", crate::mcp::SERVER_NAME), "title": tool, "kind": "other",
-        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": input,
+        "name": "call_mcp_tool", "title": format!("MCP Tool {tool}"), "kind": "other",
+        "status": if output.is_some() { "completed" } else { "pending" },
+        "rawInput": { "ServerName": crate::mcp::SERVER_NAME, "ToolName": tool, "Arguments": input },
     });
     if let Some(o) = output {
         call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": o } }]);
@@ -1088,10 +1157,18 @@ mod tests {
     fn connected_with(
         respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
     ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
+        connected_to(false, respond)
+    }
+
+    /// As connected_with; `qwen`: to the mock as Qwen Code.
+    fn connected_to(
+        qwen: bool,
+        respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
+    ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
-        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().join("agy")), qwen));
         let heard: Heard = Arc::default();
         let h = heard.clone();
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
@@ -1193,6 +1270,31 @@ mod tests {
         assert!(e.to_string().contains(&scenario::testing::fail_message()), "{e}");
     }
 
+    // 4rtofl/Gasho.Daemon#563: agy ends a turn at a limit without an error.
+    #[tokio::test]
+    async fn as_qwen_code_it_ends_a_turn_with_an_error_that_tells_a_usage_limit_from_another_failure() {
+        let (_dir, rpc, heard) = connected_to(true, |_, _| Value::Null);
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        for (text, limit) in [("エラー", false), ("上限", true)] {
+            let prompt = json!({ "sessionId": s["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+            let e = rpc.request("session/prompt", prompt, T).await.unwrap_err();
+            let crate::acp_rpc::RpcError::Failed { message, code, data } = &e else {
+                panic!("{e:?}");
+            };
+            assert_eq!(*code, Some(-32603), "{e:?}");
+            // As the real one's are told.
+            let hit = crate::orchestration::limits::qwen_hit(message, data.as_ref());
+            assert_eq!(hit.is_some(), limit, "{e:?}");
+            if !limit {
+                assert_eq!(message, "Internal error");
+                let details = data.as_ref().and_then(|d| d["details"].as_str());
+                assert_eq!(details, Some(scenario::testing::fail_message().as_str()));
+            }
+        }
+        // What it said until then stays.
+        assert!(kinds(&heard).contains(&"agent_message_chunk".to_string()));
+    }
+
     #[tokio::test]
     async fn it_ends_when_its_input_closes_also_while_it_waits_for_an_answer() {
         let dir = tempfile::tempdir().unwrap();
@@ -1227,7 +1329,7 @@ mod tests {
     #[tokio::test]
     async fn the_sample_conversation_is_listed_and_played_back_by_session_load() {
         let (dir, rpc, heard) = connected(true);
-        store_in(dir.path().into())
+        store_in(dir.path().join("agy"))
             .save(&scenario::sample_conversation(
                 "sample-agy",
                 "/w",
@@ -1258,22 +1360,28 @@ mod tests {
         );
     }
 
-    // The script of the steps: set_steps as a tool call that gasho-daemon names mcp_gasho_set_steps, with the list as
-    // its input.
+    // The script of the steps: set_steps as a call of agy's call_mcp_tool, which gasho-daemon names
+    // mcp__gasho__set_steps, with the list as its input.
     #[test]
-    fn set_steps_is_a_tool_call_named_as_agy_names_the_tools_of_an_mcp_server() {
+    fn set_steps_is_a_call_of_agys_tool_for_mcp_that_gasho_daemon_names_as_claude_code_does() {
         let input = scenario::testing::set_steps_input(1);
+        let call = mcp_call("c1", "set_steps", &input, None);
+        assert_eq!(call["name"], "call_mcp_tool");
+        assert_eq!(
+            call["rawInput"],
+            json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": input })
+        );
         let Some(gasho_protocol::TranscriptBlock::ToolUse {
             name,
             input: shown,
             summary,
             ..
-        }) = crate::antigravity::tool_use(&mcp_call("c1", "set_steps", &input, None))
+        }) = crate::antigravity::tool_use(&call)
         else {
             panic!("a tool use");
         };
-        assert_eq!(name, "mcp_gasho_set_steps");
-        assert_eq!(summary.as_deref(), Some("set_steps"));
+        assert_eq!(name, "mcp__gasho__set_steps");
+        assert_eq!(summary.as_deref(), Some("MCP Tool set_steps"));
         assert_eq!(serde_json::from_str::<Value>(&shown).unwrap(), input);
         let done = mcp_call("c1", "set_steps", &input, Some("工程を受けました"));
         assert_eq!(done["sessionUpdate"], "tool_call_update");
@@ -1328,7 +1436,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 14);
+        assert_eq!(names.len(), 1 + 33);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
@@ -1352,6 +1460,54 @@ mod tests {
             .map(|(_, p)| p["update"]["content"]["text"].as_str().unwrap())
             .collect();
         (id, written)
+    }
+
+    // 4rtofl/Gasho.Daemon#585
+    #[tokio::test]
+    async fn plan_and_a_goal_are_switched_as_agys_and_qwen_codes_and_told_and_plan_is_left_by_itself() {
+        for qwen in [false, true] {
+            let (_dir, rpc, heard) = connected_to(qwen, |_, _| Value::Null);
+            let (id, written) = prompted(&rpc, &heard, "/mock:switches").await;
+            assert!(
+                written.contains("- Plan：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし"),
+                "{written}"
+            );
+            let set = json!({ "sessionId": id, "configId": "mode", "value": "plan" });
+            let r = rpc.request("session/set_config_option", set, T).await.unwrap();
+            let options = r["configOptions"].as_array().unwrap();
+            assert_eq!(
+                options.iter().find(|o| o["id"] == "mode").unwrap()["currentValue"],
+                "plan"
+            );
+            let next = async |text: &str| {
+                heard.lock().unwrap().clear();
+                let prompt = json!([{ "type": "text", "text": text }, { "type": "text", "text": "<規則>" }]);
+                rpc.request("session/prompt", json!({ "sessionId": id, "prompt": prompt }), T)
+                    .await
+                    .unwrap();
+                let h = heard.lock().unwrap().clone();
+                let of = |kind: &str, at: &str| -> Vec<String> {
+                    h.iter()
+                        .filter(|(_, p)| p["update"]["sessionUpdate"] == kind)
+                        .map(|(_, p)| p["update"].pointer(at).unwrap().as_str().unwrap().to_string())
+                        .collect()
+                };
+                (
+                    of("agent_message_chunk", "/content/text").concat(),
+                    of("current_mode_update", "/currentModeId"),
+                )
+            };
+            next("/goal 試験をすべて通す").await;
+            let (written, left) = next("/mock:switches").await;
+            assert!(
+                written.contains("- Plan：オン\n- ゴール：試験をすべて通す\n"),
+                "{written}"
+            );
+            assert!(left.is_empty());
+            let (written, left) = next("/mock:leave-plan").await;
+            assert!(written.contains("- Plan：オフ"), "{written}");
+            assert_eq!(left, ["default"]);
+        }
     }
 
     // The question is ask_question and its form (elicitation/create): gasho-daemon shows it as Gasho's card of a
@@ -1501,7 +1657,7 @@ mod tests {
         }
         .with_screen(d.env.key.clone(), d.env.socket.clone().into());
         let (_dir, rpc, heard) = connected_with(|method, params| match method {
-            "session/request_permission" => match crate::antigravity::gasho_tool_allowed(params) {
+            "session/request_permission" => match crate::antigravity::gasho_tool_allowed("ServerName", params) {
                 Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
                 None => json!({ "outcome": { "outcome": "selected", "optionId": "deny" } }),
             },
@@ -1549,7 +1705,8 @@ mod tests {
             .map(|(_, p)| &p["update"])
             .collect();
         assert_eq!(failed.len(), 2);
-        assert_eq!(failed[0]["name"], "mcp_gasho_screen_screenshot");
+        assert_eq!(failed[0]["name"], "call_mcp_tool");
+        assert_eq!(failed[0]["rawInput"]["ToolName"], "screen_screenshot");
         let written: String = h
             .iter()
             .filter(|(_, p)| p["update"]["sessionUpdate"] == "agent_message_chunk")

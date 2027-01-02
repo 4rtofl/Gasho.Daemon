@@ -205,11 +205,20 @@ impl AcpRpc {
             finished: tokio::sync::Notify::new(),
         });
         // Writes until the connection is closed; then the agent's input closes.
+        let of = Arc::downgrade(&rpc);
         tokio::spawn(async move {
             while let Some(line) = rx.recv().await {
                 if write.write_all(line.as_bytes()).await.is_err() || write.flush().await.is_err() {
                     break;
                 }
+            }
+            // A named pipe has no half that closes alone (gasho_os::ipc): closed here, what the relay has still to say
+            // would be lost. The relay was told to let go, and closes it.
+            if cfg!(windows)
+                && relayed
+                && let Some(rpc) = of.upgrade()
+            {
+                rpc.heard_all().await;
             }
             let _ = write.shutdown().await;
             drop(write);
@@ -252,6 +261,11 @@ impl AcpRpc {
         if let Some(out) = self.out.lock().unwrap().take() {
             let _ = out.send(RELAY_DETACH.into());
         }
+        self.heard_all().await;
+    }
+
+    /// Waits until the connection has ended, DETACH_WAIT at most.
+    async fn heard_all(&self) {
         let finished = self.finished.notified();
         tokio::pin!(finished);
         finished.as_mut().enable();
@@ -410,6 +424,7 @@ impl AcpRpc {
                     .and_then(Value::as_str)
                     .map_or_else(|| format!("{} がエラーを返しました。", self.name), String::from),
                 code: e.get("code").and_then(Value::as_i64),
+                data: e.get("data").cloned(),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
         };

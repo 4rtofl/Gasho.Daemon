@@ -20,6 +20,7 @@ mod account_cli;
 mod accounts;
 mod acp_relay;
 mod acp_rpc;
+mod agent_commands;
 mod agent_runs;
 mod agy_hooks;
 mod agy_usage;
@@ -28,6 +29,7 @@ mod asleep;
 mod attach;
 mod automation_cli;
 mod automations;
+mod browser;
 mod chat;
 mod claude_tmp;
 mod codex;
@@ -41,13 +43,17 @@ mod config;
 mod control;
 mod daemon;
 mod dialogs;
+mod direct;
 mod env_file;
 mod fast_setting;
 mod files;
 mod folders;
+mod g2;
+mod gassho_mode;
 mod git;
 mod git_graph;
 mod github;
+mod github_ref_resolve;
 mod github_refs;
 mod hibernate;
 mod history;
@@ -65,11 +71,14 @@ mod media;
 mod mock_agents;
 mod model_catalog;
 mod models;
+mod monitor;
+mod orchestration;
 mod permissions;
 mod plan_usage;
 mod plugins;
 mod release;
 mod repos;
+mod runlog;
 mod screen;
 mod self_update;
 mod senju;
@@ -85,6 +94,7 @@ mod terminal;
 mod token_days;
 mod tokens;
 mod tool_hold;
+mod tools;
 mod transcript;
 mod turn_titles;
 mod turns;
@@ -117,6 +127,13 @@ use crate::util::home_dir;
 
 /// `gasho-daemon setting`'s lines of the usage.
 const SETTING_USAGE: &str = settings::USAGE;
+const DIRECT_USAGE: &str = direct::USAGE;
+
+/// `gasho-daemon uninstall`'s lines of the usage: on Windows alone.
+const UNINSTALL_USAGE: &str =
+    "  uninstall                                        take away what install put in place (docs/windows.md); the
+                                                   registration stays
+";
 
 fn usage(command: &str) -> String {
     format!(
@@ -125,7 +142,7 @@ fn usage(command: &str) -> String {
                                                    install this release in a folder of its own and keep it running
                                                    (a systemd user service on Linux, a launchd agent on macOS),
                                                    taking over from the version installed; install.sh runs it
-  register --server URL --code CODE [--name NAME] [--allow-http]
+{}  register --server URL --code CODE [--name NAME] [--allow-http]
                                                    register this working server with the Gasho server; an http URL of
                                                    a public IP address only with --allow-http
   run                                              start the daemon
@@ -152,27 +169,18 @@ fn usage(command: &str) -> String {
 {ACCOUNT_USAGE}
 {UPDATE_USAGE}
 {SETTING_USAGE}
+{DIRECT_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
-                                                   set_steps); the sessions Gasho starts are given it
+                                                   set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
 
 install and register take the code from {CODE_ENV} too, when there is no --code.
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
 The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
+        if cfg!(windows) { UNINSTALL_USAGE } else { "" },
         credentials_path().display()
     )
-}
-
-/// This machine's name (`os.hostname()`).
-pub(crate) fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return String::new();
-    }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
 /// The state folder: beside the registration.
@@ -231,6 +239,10 @@ fn service_node() -> String {
 /// The service's file (a systemd unit, a launchd agent) that runs gasho-daemon as `how` says.
 fn service_text(how: &Install, layout: &Layout, command: &str) -> Result<String, String> {
     let home = home_dir();
+    if cfg!(windows) {
+        let (argv, cwd) = install::service_command(how, "", &home, layout);
+        return Ok(setup::service_json(&argv, &cwd));
+    }
     let node = service_node();
     let (argv, cwd) = install::service_command(how, &node, &home, layout);
     let path = setup::service_path(&node, std::env::var("PATH").ok().as_deref());
@@ -252,24 +264,12 @@ fn service_text(how: &Install, layout: &Layout, command: &str) -> Result<String,
     ))
 }
 
-/// The name of the user running this (`os.userInfo().username`).
-fn user_name() -> String {
-    // SAFETY: getpwuid returns a pointer into static storage (or null), read at once here.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_name.is_null() {
-            return std::env::var("USER").unwrap_or_default();
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned()
-    }
-}
-
 /// On Linux, a user service stops when its user logs out, unless lingering is on.
 fn linger_hint() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let user = user_name();
+    let user = gasho_os::machine::user_name().unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
     let linger = std::process::Command::new("loginctl")
         .args(["show-user", &user, "-p", "Linger", "--value"])
         .stderr(std::process::Stdio::null())
@@ -297,7 +297,7 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
     // The copy launchd starts (macOS): current's gasho-daemon, or this one when current has none (the TypeScript one).
     let current = install::binary_in(&layout.current);
     let program = if install::executable(&current) {
-        std::fs::canonicalize(&current).unwrap_or(current)
+        gasho_os::fs::real_path(&current).unwrap_or(current)
     } else {
         this_program()
     };
@@ -320,7 +320,7 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
 fn register_with(server: &str, code: &str, name: Option<String>, allow_http: bool) -> Result<(), String> {
     let name = name
         .or_else(|| std::env::var("GASHO_MACHINE").ok())
-        .unwrap_or_else(hostname);
+        .unwrap_or_else(gasho_os::machine::hostname);
     let creds = register(server, code, &name, allow_http)?;
     let file = credentials_path();
     save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -342,7 +342,7 @@ async fn wait_listening(wait: std::time::Duration, older: bool) -> bool {
     let socket = hooks::hook_socket_of(&state_dir(), port);
     let until = tokio::time::Instant::now() + wait;
     loop {
-        if tokio::net::UnixStream::connect(&socket).await.is_ok()
+        if gasho_os::ipc::LocalStream::connect(&socket).await.is_ok()
             || (older && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok())
         {
             return true;
@@ -369,37 +369,16 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
     if let (Some(server), Some(code)) = (&a.server, &a.code) {
         register_with(server, code, a.name.clone(), a.allow_http)?;
     }
-    let registered = load_credentials(&credentials_path()).is_ok();
+    // Or it runs without a Gasho server, for the screens of this machine.
+    let registered = load_credentials(&credentials_path()).is_ok() || direct::enabled(&state_dir());
 
     println!("installing gasho-daemon {version} in {}", layout.versions.display());
     let node = service_node();
     let dir = installer::place_release(layout, version, &from)?;
-    self_update::check_version(&dir, version, &node).await?;
+    let checked = self_update::check_version(&dir, version, &node).await;
+    checked.map_err(|e| util::shown(&e))?;
 
-    match installer::link_bin(layout, &home).map_err(|e| format!("{}: {e}", installer::bin_dir(&home).display()))? {
-        installer::BinLink::Linked(link) => println!(
-            "linked {} to {}",
-            link.display(),
-            install::binary_in(&layout.current).display()
-        ),
-        installer::BinLink::Taken(link) => println!(
-            "left {} as it is (it is not a link); run {} instead",
-            link.display(),
-            install::binary_in(&layout.current).display()
-        ),
-    }
-    let bin = installer::bin_dir(&home);
-    if !installer::on_path(&bin, &std::env::var("PATH").unwrap_or_default()) {
-        let shell = std::env::var("SHELL").unwrap_or_default();
-        let zdotdir = std::env::var("ZDOTDIR").ok();
-        let (rc, line) = installer::rc_for(&home, &shell, zdotdir.as_deref(), cfg!(target_os = "macos"));
-        match installer::add_line(&rc, &line) {
-            Ok(true) => println!("added {} to PATH in {}", bin.display(), rc.display()),
-            Ok(false) => println!("{} puts {} on PATH already", rc.display(), bin.display()),
-            Err(e) => println!("could not add {} to PATH in {}: {e}", bin.display(), rc.display()),
-        }
-        println!("open a new shell to use gasho-daemon (or run: {line})");
-    }
+    installer::put_on_path(layout, &home)?;
 
     let managed = installer::managed(version);
     let text = service_text(&managed, layout, command)?;
@@ -482,14 +461,14 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
 /// current's gasho-daemon, which puts a copy of itself there and runs it. Before the trial (start_on_trial): a start
 /// counted before it would be counted again by the copy, and taken for a failure. Returns only when it runs as it is.
 fn run_from_service_copy(layout: &Layout) {
-    use std::os::unix::process::CommandExt;
+    use gasho_os::process::replace;
     let program = this_program();
     let args = || std::env::args_os().skip(1);
     if !install::is_service_copy(&program, layout) {
         match install::place_service_copy(&program, layout) {
             Ok(None) => {}
             Ok(Some(copy)) => {
-                let e = std::process::Command::new(&copy).args(args()).exec();
+                let e = replace(std::process::Command::new(&copy).args(args()));
                 log!(
                     "could not run {}: {e}; running from the version's folder",
                     copy.display()
@@ -507,7 +486,7 @@ fn run_from_service_copy(layout: &Layout) {
         install::CopyStart::Replace(current) => {
             match install::place_service_copy(&current, layout) {
                 Ok(_) => {
-                    let e = std::process::Command::new(&layout.service_copy).args(args()).exec();
+                    let e = replace(std::process::Command::new(&layout.service_copy).args(args()));
                     log!("could not run {}: {e}", layout.service_copy.display());
                 }
                 Err(e) => log!(
@@ -517,17 +496,18 @@ fn run_from_service_copy(layout: &Layout) {
                 ),
             }
             // From its version's folder: macOS still takes the copy for the program launchd started.
-            let e = std::process::Command::new(&current).args(args()).exec();
+            let e = replace(std::process::Command::new(&current).args(args()));
             log!(
                 "could not run {}: {e}; running {DAEMON_VERSION} as it is",
                 current.display()
             );
         }
         install::CopyStart::TypeScript(cli) => {
-            let e = std::process::Command::new(self_update::node_of())
-                .arg(&cli)
-                .args(args())
-                .exec();
+            let e = replace(
+                std::process::Command::new(self_update::node_of())
+                    .arg(&cli)
+                    .args(args()),
+            );
             log!(
                 "could not run {} on Node.js: {e}; running {DAEMON_VERSION} as it is",
                 cli.display()
@@ -536,9 +516,72 @@ fn run_from_service_copy(layout: &Layout) {
     }
 }
 
-/// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
-/// is taken from before the start is counted, so that one right after it is not taken for a failure.
+/// Takes the state folder, made for this user alone when it is not there (no registration made it), for this
+/// gasho-daemon until its process ends, however it ends: the lock of a file there, which stays when gasho-daemon ends
+/// (removed, two started at once could each lock a file of their own). What gasho-daemon starts does not get the file
+/// (std opens it close-on-exec). Err: another gasho-daemon has the folder.
+/// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
+/// by its sockets (Daemon::start_hooks).
+fn lock_state(state_dir: &Path) -> Result<(), String> {
+    use gasho_os::fs::OpenPrivate;
+    use std::fs::TryLockError;
+    let path = state_dir.join("daemon.lock");
+    let locked = gasho_os::fs::create_private_dir_all(state_dir)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .private()
+                .open(&path)
+        })
+        .map_err(TryLockError::Error)
+        .and_then(|file| file.try_lock().map(|()| file));
+    match locked {
+        // Never closed: the lock goes with the process.
+        Ok(file) => std::mem::forget(file),
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!(
+                "another gasho-daemon runs with this state folder ({} is locked)",
+                path.display()
+            ));
+        }
+        Err(TryLockError::Error(e)) => log!(
+            "cannot lock {}: {e}; another gasho-daemon with this state folder may not be noticed",
+            path.display()
+        ),
+    }
+    Ok(())
+}
+
+/// `run`, with its log (runlog.rs): the start, why it could not start or go on, and the end.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
+    // Before the log and the runtime, whose threads read the environment.
+    if let Some(state_dir) = credentials_path().parent() {
+        // Before anything is made in it: on Windows, a file is as private as the folder it is made in.
+        if cfg!(windows)
+            && state_dir.is_dir()
+            && let Err(e) = hooks::own_folder(state_dir)
+        {
+            log!("cannot close the state folder to other users: {e}");
+        }
+        tools::own_bin_on_path(state_dir);
+    }
+    runlog::open();
+    runlog::started(install);
+    let ended = run_logged(install, layout);
+    if let Err(e) = &ended {
+        log_error!("cannot start: {e}");
+    }
+    runlog::stopped(*ended.as_ref().unwrap_or(&1));
+    ended.map(|code| ExitCode::from(code as u8))
+}
+
+/// The trial first (see the top of this file), then the daemon; gives the exit code. A stop by the service manager, kill
+/// or Ctrl+C is taken from before the start is counted, so that one right after it is not taken for a failure.
+fn run_logged(install: &Install, layout: &Layout) -> Result<i32, String> {
+    #[cfg(unix)]
     match util::raise_open_files() {
         Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
         Ok(None) => {}
@@ -548,29 +591,27 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
     let counted = matches!(install, Install::Managed { .. }) && service;
     let rt = runtime()?;
     rt.block_on(async {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
-        let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        let mut told = gasho_os::process::Told::new().map_err(|e| e.to_string())?;
         let on_stop = layout.clone();
         tokio::spawn(async move {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
+            told.to_end().await;
             // On trial, a stop is no failure: the next start tries this version again.
             if counted {
                 self_update::stopped_on_trial(&on_stop, DAEMON_VERSION);
             }
             match daemon::RUNNING.get().and_then(std::sync::Weak::upgrade) {
                 Some(d) => d.quit(0).await,
-                None => std::process::exit(0),
+                None => {
+                    runlog::stopped(0);
+                    std::process::exit(0)
+                }
             }
         });
         // After an update, a version on trial that ended before it was confirmed goes back first.
         if counted && self_update::start_on_trial(layout, DAEMON_VERSION, &|s| log!("{s}"), util::now_ms()).is_some() {
             // The version before may have no `hooks relay`: the hooks must not fail at each of its hooks.
             hooks::fit_hooks_to_current(layout, &|s| log!("{s}"));
-            return Ok(ExitCode::from(UPDATE_EXIT_CODE as u8));
+            return Ok(UPDATE_EXIT_CODE);
         }
         // Why it could not start, for the version before to show once it has gone back.
         let failed = |e: String| {
@@ -579,20 +620,37 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             }
             e
         };
-        let creds = load_credentials(&credentials_path()).map_err(failed)?;
-        let mut cfg = load_config(&creds).map_err(failed)?;
+        // Without a registration it runs all the same: a screen may connect directly (direct.rs).
+        let (mut cfg, server) = match direct::start_of(&credentials_path()).map_err(failed)? {
+            direct::Start::Registered(creds) => {
+                runlog::hide(&creds.token);
+                (load_config(&creds).map_err(failed)?, Some(creds.server))
+            }
+            direct::Start::Direct(id) => (config::load_direct_config(&id).map_err(failed)?, None),
+        };
+        if let Some(secret) = &cfg.hook_secret {
+            runlog::hide(secret);
+        }
+        // Before anything of the state folder is read or changed: another gasho-daemon may be at it.
+        if let Err(e) = lock_state(&cfg.state_dir) {
+            log!("cannot start: {}", failed(e));
+            return Ok(1);
+        }
         // The mock agents in place of the real ones, when asked for (mock_agents.rs).
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
             let folder = mock_agents::sample_folder();
+            let delay = std::env::var(mock_agents::DELAY_ENV).ok();
             let program = lasting_program(install, layout);
-            let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
+            let home = mock_agents::prepare(&mut cfg, &program, &folder, delay.as_deref()).map_err(failed)?;
             log!(
                 "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
                 home.display()
             );
             // The mock Senjus, for the screen tools (mock_agents/senju.rs).
-            mock_agents::senju::start(home, creds.server.clone());
+            if let Some(server) = server {
+                mock_agents::senju::start(home, server);
+            }
         }
         let mut launched = launched(&cfg);
         // The sessions run Gasho's MCP server by the program that stays across updates.
@@ -605,8 +663,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             service,
             service_file,
         };
-        let code = Daemon::run(cfg, launched, update).await;
-        Ok(ExitCode::from(code as u8))
+        Ok(Daemon::run(cfg, launched, update).await)
     })
 }
 
@@ -663,6 +720,8 @@ fn env_file_path() -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // Before all else: it may be a mock's command, whose arguments are an agent's.
+    let mock = mock_agents::args_as_command();
     // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
     if std::env::args().nth(1).as_deref() == Some(agy_hooks::HOOK_WORDS[0]) {
         agy_hooks::hook_main();
@@ -677,7 +736,9 @@ fn main() -> ExitCode {
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Nor what gasho-daemon hands to itself as it runs anew.
+    direct::take_children();
+    let args = mock.unwrap_or_else(|| std::env::args().skip(1).collect());
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
     // service runs.
     let layout = layout_of();
@@ -706,6 +767,22 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         })(),
+        #[cfg(windows)]
+        "uninstall" => {
+            let claude_dir =
+                std::env::var_os("GASHO_CLAUDE_DIR").map_or_else(|| home_dir().join(".claude"), PathBuf::from);
+            let hooks = || match hooks::remove_hooks(&claude_dir.join("settings.json"), config::hook_port()?)? {
+                true => {
+                    println!("took the hooks out of Claude Code's settings");
+                    Ok(())
+                }
+                false => Ok(()),
+            };
+            installer::uninstall(&layout, &hooks).map(|()| {
+                println!("kept the registration and the state in {}", state_dir().display());
+                ExitCode::SUCCESS
+            })
+        }
         "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], env_code, &layout))),
         "run" => {
             if cfg!(target_os = "macos") && matches!(install, Install::Managed { .. }) && self_update::run_as_service()
@@ -980,6 +1057,21 @@ fn main() -> ExitCode {
             println!("{said}");
             ExitCode::SUCCESS
         }),
+        // The direct way (direct.rs): asked of the daemon that runs, or written for the next one.
+        "direct" => (|| {
+            let (next_start, said) = runtime()?.block_on(direct::command(&credentials_path(), &args[1..]))?;
+            println!("{said}");
+            // Installed without a registration, its service has not been started.
+            if next_start
+                && args.get(1).is_some_and(|a| a == "enable")
+                && let Some(file) = setup::service_file(&home_dir()).filter(|f| f.exists())
+                && self_update::current_version(&layout).is_some()
+            {
+                installer::activate(&file)?;
+                println!("started the service ({})", file.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        })(),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // The relay of an agent over ACP, started by gasho-daemon (acp_relay.rs).

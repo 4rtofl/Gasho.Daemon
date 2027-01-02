@@ -1,0 +1,58 @@
+state mode = "before"
+let merged = mode == "merge"
+let rebased = mode == "rebase"
+let ex = rebased ? 282 : 140
+let fx = rebased ? 344 : 200
+let ey = rebased ? 70 : 150
+
+<Card title="git の merge と rebase">
+  <Segment bind={mode} label="操作">
+    <Option value="before" label="操作の前" />
+    <Option value="merge" label="merge" />
+    <Option value="rebase" label="rebase" />
+  </Segment>
+  <Canvas width={400} height={220} label={merged ? "main に feature を merge すると、親が 2 つあるコミット M ができる" : rebased ? "feature を rebase すると、E と F が D の後ろに作り直されて E' と F' になる" : "操作の前。feature は B から分かれている"}>
+    <Line x1={40} y1={70} x2={220} y2={70} stroke="ink" width={3} />
+    <If test={!rebased}>
+      <Path d="M100 70 L140 150 L200 150" stroke="accent" width={3} />
+    </If>
+    <If test={merged}>
+      <Path d="M220 70 L290 70 M200 150 L290 70" stroke="ink" width={3} />
+    </If>
+    <If test={rebased}>
+      <Path d="M220 70 L344 70" stroke="accent" width={3} />
+      <Path d="M100 70 L140 150 L200 150" stroke="faint" width={2} dash={[4, 4]} />
+      <Circle x={140} y={150} r={18} stroke="soft" dash={[3, 3]} />
+      <Circle x={200} y={150} r={18} stroke="soft" dash={[3, 3]} />
+      <Label x={140} y={150} align="center" fill="soft">E</Label>
+      <Label x={200} y={150} align="center" fill="soft">F</Label>
+      <Label x={170} y={182} size={12} align="center" fill="soft">元の E・F は参照されなくなる</Label>
+    </If>
+    <Circle x={40} y={70} r={18} fill="bg" stroke="ink" width={2} />
+    <Circle x={100} y={70} r={18} fill="bg" stroke="ink" width={2} />
+    <Circle x={160} y={70} r={18} fill="bg" stroke="ink" width={2} />
+    <Circle x={220} y={70} r={18} fill="bg" stroke="ink" width={2} />
+    <Label x={40} y={70} align="center">A</Label>
+    <Label x={100} y={70} align="center">B</Label>
+    <Label x={160} y={70} align="center">C</Label>
+    <Label x={220} y={70} align="center">D</Label>
+    <Group x={ex} y={ey}>
+      <Circle x={0} y={0} r={18} fill="bg" stroke="accent" width={3} />
+      <Label x={0} y={0} align="center">{rebased ? "E'" : "E"}</Label>
+    </Group>
+    <Group x={fx} y={ey}>
+      <Circle x={0} y={0} r={18} fill="bg" stroke="accent" width={3} />
+      <Label x={0} y={0} align="center">{rebased ? "F'" : "F"}</Label>
+    </Group>
+    <If test={merged}>
+      <Circle x={290} y={70} r={18} fill="bg" stroke="ink" width={4} />
+      <Label x={290} y={70} align="center" weight="strong">M</Label>
+    </If>
+    <Tag x={merged ? 290 : 220} y={32}>main</Tag>
+    <Tag x={rebased ? 344 : 200} y={rebased ? 32 : 190}>feature</Tag>
+  </Canvas>
+  <If test={mode == "before"}><Text>B で分かれ、main は C・D、feature は E・F を積んでいます。</Text></If>
+  <If test={merged}><Text>merge は両方の歴史を残し、親が 2 つ（D と F）のマージコミット M を足します。元のコミットは変わりません。</Text></If>
+  <If test={rebased}><Text>rebase は E・F を D の先に作り直します（E'・F' は ID が別）。歴史は一直線になります。共有済みのブランチでは避けます。</Text></If>
+  <Text style="small">merge は main で git merge feature、rebase は feature で git rebase main をした場合の図です。</Text>
+</Card>

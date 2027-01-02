@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // `gasho-daemon doctor` as a person runs it, in a home of its own, where gasho-daemon is not registered.
+#![cfg(unix)]
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 

@@ -23,7 +23,7 @@ use gasho_wasm_host::asked::{AskedView, AskedViews, CLOSED};
 use gasho_wasm_host::bindings::export::{lifecycle, methods};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::cache::{self, ComponentCache};
-use gasho_wasm_host::core::{CallContext, Core, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::errors::{Why, cut};
 use gasho_wasm_host::screens::Later;
@@ -827,7 +827,7 @@ impl HubParts {
     /// The tree of a view that was asked for, checked.
     pub async fn draw(&self, asked: AskedView, view: ViewContext) -> Result<Drawn, String> {
         let part = self.part(&asked.plugin).map_err(|f| f.error)?;
-        views::drawn_by(view.app.revision, part.revision)?;
+        views::drawn_by(&view.app, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Render {
@@ -842,17 +842,17 @@ impl HubParts {
         tree.of_view()
     }
 
-    /// plugin.view.contributions, for an app that draws the parts up to `app_revision`.
+    /// plugin.view.contributions, for `app`.
     pub async fn contributions(
         &self,
         plugin: &str,
         place: String,
         session: Option<Session>,
         worktree: Option<Worktree>,
-        app_revision: u32,
+        app: &AppInfo,
     ) -> Result<Drawn, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
-        views::drawn_by(app_revision, part.revision)?;
+        views::drawn_by(app, part.revision)?;
         let tree = part
             .ask(
                 |reply| Req::Contributions {
@@ -973,28 +973,26 @@ fn changed_keys(was: &Map<String, Value>, now: &Map<String, Value>) -> Vec<(Stri
 /// The folder of the compiled code: made as make_private_dir makes it; one there already is taken only when it is this
 /// user's, and made private if others could enter it.
 async fn private_cache_dir(dir: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     make_private_dir(dir).await?;
-    let m = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // SAFETY: geteuid has no preconditions.
-    if m.uid() != unsafe { libc::geteuid() } {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    // Where the folder is reached through a link, the folder it leads to is asked.
+    let dir = &gasho_os::fs::real_path(dir).map_err(failed)?;
+    if !gasho_os::fs::is_own(dir).map_err(failed)? {
         return Err(format!("{}: この利用者のフォルダーではありません。", dir.display()));
     }
-    if m.mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !gasho_os::fs::is_private(dir).map_err(failed)? {
+        gasho_os::fs::make_private_dir(dir).map_err(failed)?;
     }
     Ok(())
 }
 
 async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true).mode(0o700);
     let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || b.create(&dir).map_err(|e| format!("{}: {e}", dir.display())))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// A part's store, serving what is asked of it until it is stopped or traps.

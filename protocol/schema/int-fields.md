@@ -134,10 +134,54 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 |---|---|---|---|
 | 512 | TranscriptTurn.index | 読んだ entry の数（`starts.len()`）か、切り替えの記録の添字 | daemon/src/transcript.rs の TranscriptTail::read、daemon/src/turns.rs |
 
-## セッションの環境でエージェントを動かす（4rtofl/Gasho.Daemon#311）
+## IntegratedBrowser（4rtofl/Gasho.Epic#1554）
 
-| 行 | 型.フィールド | 根拠 | 箇所 |
-|---|---|---|---|
+行番号は、動きやすいので書かない。
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| BrowserInstall.received・total | 落としたバイトの数と、ソースに書いた大きさ | daemon/src/browser/run.rs |
+| BrowserTab.errors、SessionBrowser.tabs | 数え上げ | daemon/src/browser/tab.rs、daemon/src/browser.rs |
+| BrowserConsoleEntry.at | `now_ms()` | daemon/src/browser/tab.rs |
+| BrowserPort.port | OS の一覧の番号（u16） | daemon/src/browser/ports.rs |
+| browser.frame の seq・width・height | 数え上げと、JPEG の頭に書かれた大きさ | daemon/src/browser/view.rs |
+| BrowserSelectList.selected、browser.select.choose の selected | `options` の中の位置 | daemon/src/browser/page.js |
+| browser.cursor の inMs | gasho-daemon が決めるミリ秒 | 4rtofl/Gasho.Daemon#430 で送る |
+| browser.open・browser.resize の width・height、browser.frame.ack の seq、BrowserInput の clicks・selectionStart・selectionEnd | アプリの値。gasho-hub が整数か確かめる | Gasho.Hub の docs/browser.md |
+
+`scale`、座標（BrowserRect、x・y・dx・dy）、`cssWidth`・`cssHeight` は小数になるので、印を付けない。
+
+## gasho-hub が画面に送るもの（4rtofl/Gasho.Epic#2037）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| HubToClient snapshot.sentAt | `events` の INTEGER 列（`now()`。int64 の ms） | Gasho.Hub go/internal/store の SentTimes |
+| DbWriteFailure.since・at | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/writes.go |
+
+## ソフトの導入（4rtofl/Gasho.Epic#2163）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| SetupInstall.startedAt | `now_ms()` | daemon/src/daemon/tools.rs |
+
+## 未信頼のフォルダーの確認（4rtofl/Gasho.Epic#2185）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| TrustRequest.at | `now_ms()` | daemon/src/daemon/orchestration/trust.rs |
+
+## ハードウェアモニタ（4rtofl/Gasho.Epic#2234）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| MonitorSample.at | `now_ms()` | daemon/src/daemon/monitor.rs |
+| MonitorSample.memory の total・used・swapTotal・swapUsed | sysinfo の返すバイト数（u64） | daemon/src/monitor.rs |
+| MonitorGpu.memoryUsed・memoryTotal | sysfs の整数（AMD）、`nvidia-smi` の MiB を整数にして × 1024 × 1024 したもの | daemon/src/monitor/gpu.rs |
+| MonitorGpu.clockMhz・clockMaxMhz | sysfs の整数 | 同上 |
+| MonitorDisk.total・used | `statvfs`（macOS は `getfsstat`）の整数どうしの積と差 | daemon/src/monitor/disks.rs・macos.rs |
+| diskIo・net・MonitorNet の毎秒のバイト | 数え上げの差を時間で割り、四捨五入した値 | daemon/src/monitor.rs |
+
+`usage`・`cores`・`load1` は小数になるので、印を付けない。
 
 ## 印を付けなかった `percent` について
 

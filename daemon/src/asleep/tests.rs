@@ -9,13 +9,17 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use gasho_protocol::{ModelOption, SessionModel};
+use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent, SwitchField};
 use serde_json::{Value, json};
 
 use super::*;
 use crate::config::DaemonConfig;
 use crate::launch::{Launched, Switches};
-use crate::machine::Models;
+use crate::machine::{ClaudeInfo, Models};
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
+use crate::orchestration::{RULE_TEXT, Switched};
 use crate::screen::{Screen, plain_screen};
 use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
 
@@ -56,6 +60,14 @@ fn claude_process() -> (i64, Arc<Mutex<Child>>) {
     (pid, c)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Esc {
+    #[default]
+    Taken,
+    Ignored,
+    Fails,
+}
+
 /// The terminal of the session: its prompt box, what was entered into it, and whether ultracode and fast mode are on.
 #[derive(Default)]
 struct Term {
@@ -67,6 +79,12 @@ struct Term {
     transcript: Option<std::path::PathBuf>,
     viewers: i64,
     footer: String,
+    /// The footer once a Claude Code was started; the same when none.
+    footer_started: Option<String>,
+    /// Esc does not reach the Claude Code, or changes nothing.
+    esc: Esc,
+    /// The next Enter is taken, but not known to be until this is told.
+    hold_enter: Option<Arc<tokio::sync::Notify>>,
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
@@ -78,6 +96,11 @@ struct Term {
     live: IndexMap<String, i64>,
     /// What the screen shows in place of the prompt box drawn from the rest.
     screen: Option<String>,
+    /// The Claude Codes started ask whether to trust the folder, and are listed once that is answered with "Yes": whether
+    /// the cursor is there.
+    asks_trust: Option<bool>,
+    /// How `claude agents` lists the one that asks, once it is answered.
+    listed_then: Option<Value>,
     /// A file read as a terminal starts, and what it held then.
     read_at_start: Option<PathBuf>,
     read: Vec<String>,
@@ -133,9 +156,14 @@ impl SessionTerminal for FakeTerm {
             }
             t.started.push(o);
             t.procs.push(c);
-            drop(t);
             let id = self.listed_as.lock().unwrap().clone();
-            self.agents(json!([row(pid, &id, &self.folder)]));
+            let listed = json!([row(pid, &id, &self.folder)]);
+            if t.asks_trust.is_some() {
+                t.listed_then = Some(listed);
+                self.agents(json!([]));
+            } else {
+                self.agents(listed);
+            }
             Ok(pid)
         };
         Box::pin(async move { r })
@@ -144,6 +172,10 @@ impl SessionTerminal for FakeTerm {
     fn screen<'a>(&'a self, _: &'a str) -> TBoxFuture<'a, Result<Screen, String>> {
         let t = self.t();
         if let Some(text) = t.screen.clone() {
+            return Box::pin(async move { Ok(plain_screen(&text)) });
+        }
+        if let Some(on_yes) = t.asks_trust.filter(|_| t.listed_then.is_some()) {
+            let text = crate::screen::tests::trust_screen(on_yes, &[]);
             return Box::pin(async move { Ok(plain_screen(&text)) });
         }
         let rule = "─".repeat(50);
@@ -155,7 +187,8 @@ impl SessionTerminal for FakeTerm {
             if t.fast {
                 "  ↯ ? for shortcuts".into()
             } else {
-                t.footer.clone()
+                let started = t.footer_started.clone().filter(|_| !t.started.is_empty());
+                started.unwrap_or_else(|| t.footer.clone())
             },
             String::new(),
         ]
@@ -165,8 +198,18 @@ impl SessionTerminal for FakeTerm {
 
     fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> TBoxFuture<'a, Result<(), String>> {
         let mut t = self.t();
+        let mut hold = None;
         for k in keys {
             match *k {
+                "Up" | "Down" if t.asks_trust.is_some() => t.asks_trust = Some(true),
+                "Enter" if t.asks_trust == Some(true) => {
+                    t.asks_trust = None;
+                    if let Some(listed) = t.listed_then.take() {
+                        self.agents(listed);
+                    }
+                }
+                "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
+                "Esc" if t.esc == Esc::Taken && t.footer == AT_LIMIT => t.footer = "  ? for shortcuts".into(),
                 "Ctrl u" | "Backspace" => t.typed.clear(),
                 "Enter" => {
                     let typed = std::mem::take(&mut t.typed);
@@ -188,11 +231,17 @@ impl SessionTerminal for FakeTerm {
                         }
                     }
                     t.entered.push(typed);
+                    hold = t.hold_enter.take();
                 }
                 _ => {}
             }
         }
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let Some(told) = hold {
+                told.notified().await;
+            }
+            Ok(())
+        })
     }
 
     fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> TBoxFuture<'a, Result<(), String>> {
@@ -265,12 +314,27 @@ fn make(
     claude: &str,
     term: &Arc<FakeTerm>,
     end_wait: Duration,
+    mcp_program: Option<PathBuf>,
+) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    make_hibernating(dir, claude_dir, claude, term, end_wait, mcp_program, Some(HOUR))
+}
+
+/// `make`, with how long the sessions are left alone before they hibernate (none: they never do by themselves).
+fn make_hibernating(
+    dir: &Path,
+    claude_dir: &Path,
+    claude: &str,
+    term: &Arc<FakeTerm>,
+    end_wait: Duration,
+    mcp_program: Option<PathBuf>,
+    hibernate_after_ms: Option<i64>,
 ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
         machine_id: "m".into(),
         token: "t".into(),
+        direct: false,
         hook_port: 0,
         hook_secret: None,
         claude_dir: claude_dir.to_path_buf(),
@@ -293,12 +357,14 @@ fn make(
         gh_bin: "gh".into(),
         attachments_dir: dir.join("attachments"),
         claude_tmp_dir: dir.join("claude-tmp"),
-        hibernate_after_ms: Some(HOUR),
-        mock_home: None,
+        hibernate_after_ms,
+        // The .claude.json of "home" is in `claude_dir`: not the one of who runs the tests.
+        mock_home: Some(dir.join("mocks")),
     };
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
     launched.end_wait = end_wait;
+    launched.mcp_program = mcp_program;
     let (hub, sent) = crate::hub_client::connected();
     let d = Daemon::new(cfg, launched, hub);
     {
@@ -325,7 +391,7 @@ impl Setup {
 
     /// A restart that gives a Claude Code being ended `end_wait` to end.
     fn make_waiting(&self, end_wait: Duration) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        make(&self.dir, &self.claude_dir, &self.claude, &self.term, end_wait)
+        make(&self.dir, &self.claude_dir, &self.claude, &self.term, end_wait, None)
     }
 
     /// The session as the last list of sessions sent shows it.
@@ -378,7 +444,7 @@ async fn setup() -> Setup {
     std::fs::create_dir_all(dir.join("accounts/claude").join(ACCOUNT)).unwrap();
     let saved = json!({ "claude": { "default": "home", "accounts": [ACCOUNT] } });
     std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
-    let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT);
+    let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT, None);
     let s = Setup {
         _tmp: tmp,
         dir,
@@ -395,7 +461,22 @@ async fn setup() -> Setup {
     m.launched_at = Int(now_ms() - 5 * HOUR);
     s.d.managed().add(m);
     s.d.refresh_wait().await;
+    settings(&s, json!({ "roles": roles() }));
     s
+}
+
+/// The candidates of the roles whose work goes on in another model here, whichever Gasho has for them.
+fn roles() -> Value {
+    let role = |name: &str, models: [&str; 2]| {
+        let candidates = models.map(|m| json!({ "agent": "claude", "model": m }));
+        json!({ "name": name, "candidates": candidates })
+    };
+    json!([role("設計", ["fable", "opus"]), role("実装", ["opus", "sonnet"])])
+}
+
+fn settings(s: &Setup, settings: Value) {
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    s.d.on_hub_message(serde_json::from_value(m).unwrap());
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
@@ -870,16 +951,46 @@ fn the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear() {
 
 // ---- forks and conversations opened again (launch.test.ts) ----
 
+/// The rows of one account made one (4rtofl/Gasho.Epic#2156).
+mod merge;
+
 const FORK: &str = "33333333-2222-3333-4444-777777777777";
+
+// 4rtofl/Gasho.Daemon#637: stdout has the sentences it had before the files of the log were kept, and the files an id
+// in place of a name.
+#[test]
+fn a_fork_is_told_on_stdout_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let s = setup().await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, Some("確かめるコピー"), None, None).await;
+        assert!(r.ok, "{r:?}");
+        crate::util::assert_logged(
+            &format!("forked 眠るセッション ({SID}) as \"確かめるコピー\" ({FORK})"),
+            &format!("forked … ({SID}) as \"…\" ({FORK})"),
+        );
+
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, Some("始まらないコピー"), None, None).await.ok);
+        let shown = "could not start a terminal for \"始まらないコピー\" no terminal";
+        assert_eq!(crate::util::shown_with("始まらないコピー\" no"), [shown]);
+        // Its terminal, whose name has no name of a session in it but for what is put aside.
+        let kept = crate::util::kept_with("could not start a terminal for \"…\" (gasho-…-");
+        assert!(kept.iter().any(|l| l.ends_with(") no terminal")), "{kept:?}");
+    });
+}
 
 #[test]
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
         let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.session_id.as_deref(), Some(FORK));
+        // 4rtofl/Gasho.Daemon#430: what its start asked for goes with it.
+        assert!(s.d.has_browser(FORK));
         let args = s.term.t().started[0].args.clone();
         assert_eq!(
             args[..4],
@@ -910,6 +1021,832 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
         assert!(r.ok, "{r:?}");
         assert!(s.term.t().started[1].args.contains(&"--chrome".to_string()));
         assert!(s.term.t().started[1].args[0] == "--remote-control=確かめる");
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500
+// 4rtofl/Gasho.Daemon#651
+#[test]
+fn a_session_in_the_gassho_mode_is_in_it_still_when_it_comes_back_and_so_is_its_fork() {
+    rt().block_on(async {
+        for on in [true, false] {
+            let s = setup().await;
+            s.d.managed().get_mut(SID).unwrap().gassho_mode = on;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            assert!(s.d.fork(SID, None, None, None).await.ok);
+            assert_eq!(s.d.managed().get(FORK).unwrap().gassho_mode, on);
+            let of = |id: &str| s.saved().into_iter().find(|m| m.session_id == id).unwrap().gassho_mode;
+            assert_eq!((of(SID), of(FORK)), (on, on));
+        }
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().gassho_mode = true;
+        typed(&s, "続き", Switches::default()).await;
+        assert_eq!(told(&s.d).as_deref(), Some(crate::gassho_mode::ON_RULE));
+    });
+}
+
+#[test]
+fn a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_in_its_fork() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+        let (d, _sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+        d.load_managed().await;
+        d.refresh_wait().await;
+        // Whether the start `i` had them, and was given a key that names `id`.
+        let has = async |i: usize, id: &str| {
+            let args = s.term.t().started[i].args.clone();
+            let config = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--mcp-config="))
+                .unwrap()
+                .to_string();
+            assert!(config.contains(r#""visuals,steps,orchestration""#), "{config}");
+            assert!(args.iter().any(|a| a.ends_with(crate::orchestration::RULE_TEXT)));
+            let config: Value = serde_json::from_str(&config).unwrap();
+            let key = config["mcpServers"]["gasho"]["env"]["GASHO_SCREEN_KEY"].clone();
+            let call =
+                json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+            assert_eq!(d.on_control(call).await["result"]["isError"], false);
+            assert!(d.managed().get(id).unwrap().orchestration);
+        };
+
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        has(0, SID).await;
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        has(1, FORK).await;
+    });
+}
+
+// 4rtofl/Gasho.Daemon#500
+#[test]
+fn a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_is_sent_its_instructions() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+            status: gasho_protocol::AgentStatus::Available,
+            subscription_type: Some("max".into()),
+            version: Some("2.1.358".into()),
+        });
+        s.d.accounts.set_catalog_for_tests(
+            crate::accounts::HOME,
+            Some(crate::model_catalog::tests::catalog_2_1_353()),
+        );
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        s.d.bind_screen_key("k", SID);
+        s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+            { "prompt": "入口を調べる", "isolation": "read", "name": "調査", "agent": "claude", "model": "claude-haiku-4-5-20251001", "effort": "high" },
+        ] } });
+        let r = s.d.on_control(call).await;
+        let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        // Haiku 4.5 has no effort levels: none is set.
+        assert_eq!(
+            told["tasks"][0],
+            json!({ "name": "調査", "status": "started", "session": FORK, "agent": "claude", "model": "claude-haiku-4-5-20251001", "isolation": "read" })
+        );
+        let start = s.term.t().started[0].clone();
+        assert_eq!(start.cwd, s.folder);
+        let after = |flag: &str| {
+            let at = start.args.iter().position(|a| a == flag)?;
+            start.args.get(at + 1).cloned()
+        };
+        assert_eq!(after("--permission-mode").as_deref(), Some("acceptEdits"));
+        assert_eq!(after("--model").as_deref(), Some("claude-haiku-4-5-20251001"));
+        assert!(start.args.iter().any(|a| a == "--disallowedTools=Edit,Write,NotebookEdit"));
+        // It is Claude Code's session that gives it: the settings of both are the same.
+        assert!(!start.args.iter().any(|a| a == "--restricted" || a == "--effort" || a.contains("orchestration")), "{:?}", start.args);
+        let entered = s.term.entered();
+        assert!(entered.len() == 1 && entered[0].ends_with("入口を調べる"), "{entered:?}");
+        let m = s.d.managed().get(FORK).unwrap().clone();
+        assert_eq!(m.launched_by.unwrap().session_id, SID);
+        assert_eq!(m.subtask.unwrap().isolation, Isolation::Read);
+    });
+}
+
+// A commit is asked for only where the person is not asked about it: the subtasks would all stop at their ends.
+#[test]
+fn a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode() {
+    const AUTO: &str = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+    const EDITS: &str = "  ⏵⏵ accept edits on (shift+tab to cycle)";
+    const MANUAL: &str = "  ⏸ manual mode on · ? for shortcuts";
+    rt().block_on(async {
+        for (giver, own, says) in [
+            (AUTO, AUTO, "終わったらコミットしてください"),
+            (EDITS, EDITS, "コミットはしないでください"),
+            // Claude Code starts in its manual mode with a model that auto mode does not take.
+            (AUTO, MANUAL, "コミットはしないでください"),
+        ] {
+            let s = setup().await;
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
+                assert!(ok.unwrap().success(), "{args:?}");
+            };
+            git(&["init", "--quiet", "--initial-branch=main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            s.d.accounts.set_catalog_for_tests(
+                crate::accounts::HOME,
+                Some(crate::model_catalog::tests::catalog_2_1_353()),
+            );
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            s.term.t().footer = giver.into();
+            s.term.t().footer_started = Some(own.into());
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "直す", "isolation": "worktree", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            let entered = s.term.entered();
+            assert!(entered.len() == 1 && entered[0].contains(says), "{own}: {r} {entered:?}");
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#542: its transcript marks a call that the person refused as one they stopped.
+#[test]
+fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what_it_asked_for_and_it_said_no_more() {
+    const STOPPED: &str = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。";
+    rt().block_on(async {
+        for (refusal, status, told) in [
+            (Some(None), "failed", "断り"),
+            // Told why, Claude goes on.
+            (Some(Some("作らずに答えて")), "done", "作らずに答えます"),
+            (None, "failed", STOPPED),
+        ] {
+            let s = setup().await;
+            let at = now_ms() - HOUR;
+            write_transcript(&s, FORK, &[line("user", json!("a を作る"), at)]);
+            given_to_claude(&s).await;
+
+            let input = json!({ "command": "touch a" });
+            let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
+            write_transcript(&s, FORK, &[line("assistant", call, at + 1)]);
+            if let Some(message) = refusal {
+                let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
+                                   "tool_name": "Bash", "tool_input": input });
+                let hold = s.d.hold_hook(&hook).unwrap();
+                let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK).unwrap();
+                let answer = json!({ "type": "permission.answer", "requestId": "r1", "sessionId": FORK, "decision": "deny",
+                                     "permissionId": info.permission_requests.unwrap()[0].id, "message": message });
+                s.d.on_hub_message(serde_json::from_value(answer).unwrap());
+                assert!(hold.reply.await.unwrap().is_some());
+            }
+            let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
+            let end = match status {
+                "done" => line("assistant", json!([{ "type": "text", "text": told }]), now_ms()),
+                _ => line("user", json!("[Request interrupted by user for tool use]"), at + 3),
+            };
+            write_transcript(&s, FORK, &[line("user", failed, at + 2), end]);
+            s.d.refresh_wait().await;
+
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let t = &r["subtasks"][0];
+            assert_eq!(t["status"], status, "{refusal:?}: {t}");
+            let says = t["error"].as_str().or(t["reply"].as_str()).unwrap();
+            assert!(says.contains(told), "{refusal:?}: {t}");
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: what was sent to it just now has it told as at work only until the turn of that ends.
+#[test]
+fn a_subtask_of_claude_code_refused_right_after_it_was_sent_its_work_is_told_as_refused_and_not_as_at_work() {
+    rt().block_on(async {
+        let s = setup().await;
+        write_transcript(&s, FORK, &[line("user", json!("a を作る"), now_ms())]);
+        let pid = given_to_claude(&s).await;
+        // As Claude Code writes it: with when it came to be in that state.
+        let wrote = async |status: &str, at: i64| {
+            let state = json!({ "pid": pid, "sessionId": FORK, "cwd": s.folder, "status": status, "statusUpdatedAt": at });
+            let file = s.claude_dir.join("sessions").join(format!("{pid}.json"));
+            std::fs::write(file, state.to_string()).unwrap();
+            s.d.refresh_wait().await;
+        };
+        let told = async || {
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            r["subtasks"][0].clone()
+        };
+        wrote("idle", now_ms() - HOUR).await;
+        assert_eq!(told().await["status"], "working", "before its turn begins");
+
+        wrote("busy", now_ms()).await;
+        let input = json!({ "command": "touch a" });
+        let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
+        write_transcript(&s, FORK, &[line("assistant", call, now_ms() - 1_000)]);
+        let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
+                           "tool_name": "Bash", "tool_input": input });
+        let hold = s.d.hold_hook(&hook).unwrap();
+        assert_eq!(told().await["status"], "waiting");
+
+        let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK).unwrap();
+        let answer = json!({ "type": "permission.answer", "requestId": "r1", "sessionId": FORK, "decision": "deny",
+                             "permissionId": info.permission_requests.unwrap()[0].id });
+        s.d.on_hub_message(serde_json::from_value(answer).unwrap());
+        assert!(hold.reply.await.unwrap().is_some());
+        let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
+        let end = line("user", json!("[Request interrupted by user for tool use]"), now_ms());
+        write_transcript(&s, FORK, &[line("user", failed, now_ms()), end]);
+        wrote("idle", now_ms()).await;
+        let t = told().await;
+        assert_eq!(t["status"], "failed", "{t}");
+        assert!(t["error"].as_str().unwrap().contains("断り"), "{t}");
+    });
+}
+
+/// A line of a transcript.
+fn line(role: &str, content: Value, at: i64) -> Value {
+    json!({ "type": role, "uuid": format!("{role}-{at}"), "timestamp": crate::util::iso_time(at),
+            "message": { "role": role, "content": content } })
+}
+
+/// Has the session SID give a subtask to a Claude Code, which is the session FORK: its process.
+async fn given_to_claude(s: &Setup) -> i64 {
+    s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+        status: gasho_protocol::AgentStatus::Available,
+        subscription_type: Some("max".into()),
+        version: Some("2.1.358".into()),
+    });
+    let catalog = crate::model_catalog::tests::catalog_2_1_353();
+    s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+    s.d.managed().get_mut(SID).unwrap().orchestration = true;
+    s.d.bind_screen_key("k", SID);
+    *s.term.listed_as.lock().unwrap() = FORK.into();
+    let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+        { "prompt": "a を作る", "isolation": "read", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+    ] } });
+    let r = s.d.on_control(call).await;
+    assert_eq!(s.term.t().started.len(), 1, "{r}");
+    let pid = pid_of(s.term.t().procs.last().unwrap());
+    s.term
+        .agents(json!([row(s.first.0, SID, &s.folder), row(pid, FORK, &s.folder)]));
+    s.d.refresh_wait().await;
+    pid
+}
+
+// 4rtofl/Gasho.Daemon#554: a turn that the person stops ends without a hook, and its transcript with their side.
+#[test]
+fn a_subtask_of_claude_code_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended() {
+    let marked = |s: &Setup| {
+        let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK);
+        serde_json::to_value(info.unwrap()).unwrap()["subtask"].clone()
+    };
+    let works = json!({ "firstSessionId": FORK });
+    rt().block_on(async {
+        // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+        for (begun, error) in [(true, false), (false, false), (true, true)] {
+            let s = setup().await;
+            // Long ago: one that is silent is taken to have stopped only after a while.
+            let at = now_ms() - HOUR;
+            write_transcript(&s, FORK, &[line("user", json!("a を作る"), at)]);
+            let pid = given_to_claude(&s).await;
+            let turn = async |status: &str| {
+                let mut child = row(pid, FORK, &s.folder);
+                child["status"] = json!(status);
+                s.term.agents(json!([row(s.first.0, SID, &s.folder), child]));
+                s.d.refresh_wait().await;
+            };
+            turn("busy").await;
+            assert_eq!(marked(&s), works);
+            if begun {
+                write_transcript(&s, FORK, &[line("assistant", json!([{ "type": "text", "text": "作ります" }]), at + 1)]);
+            }
+            let mut end = line("user", json!("[Request interrupted by user]"), at + 2);
+            if error {
+                end = line("assistant", json!([{ "type": "text", "text": "API Error: 529 Overloaded" }]), at + 2);
+                end["isApiErrorMessage"] = json!(true);
+            }
+            write_transcript(&s, FORK, &[end]);
+            turn("idle").await;
+            until("the stop is told", || marked(&s)["outcome"] == "failed").await;
+
+            turn("busy").await;
+            s.d.on_hook(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": FORK, "cwd": s.folder, "prompt": "続けて" }));
+            assert_eq!(marked(&s), works);
+            let end = json!([{ "type": "text", "text": "作りました" }]);
+            write_transcript(&s, FORK, &[line("user", json!("続けて"), at + 3), line("assistant", end, at + 4)]);
+            turn("idle").await;
+            until("the end is told", || marked(&s)["outcome"] == "done").await;
+        }
+    });
+}
+
+/// Adds `lines` to the transcript of the session `id`.
+fn write_transcript(s: &Setup, id: &str, lines: &[Value]) {
+    use std::io::Write;
+    let file = s.claude_dir.join("projects").join("p").join(format!("{id}.jsonl"));
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    for l in lines {
+        writeln!(out, "{l}").unwrap();
+    }
+}
+
+/// What a Claude Code notes when it stops at the week's limit of Opus.
+fn stopped_at_opus() -> Value {
+    let message = json!({ "role": "assistant", "model": "<synthetic>", "content": [{ "type": "text", "text": "You've hit your Opus limit" }] });
+    let limit = json!({ "status": "rejected", "resetsAt": now_ms() / 1000 + 3600, "rateLimitType": "seven_day_opus" });
+    json!({ "type": "assistant", "uuid": "limit", "timestamp": crate::util::iso_time(now_ms()), "message": message, "isApiErrorMessage": true,
+            "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorParams": { "rate_limit_info": limit } })
+}
+
+/// A hook of the session SID, or of the subagent `agent` of it, that names a permission mode.
+fn hook_in(s: &Setup, mode: &str, agent: Option<&str>) {
+    let mut hook = json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": s.folder, "prompt": "直して",
+                           "permission_mode": mode });
+    if let Some(agent) = agent {
+        hook["agent_id"] = agent.into();
+    }
+    s.d.on_hook(&hook);
+}
+
+/// Under the prompt box of a Claude Code that waits for its usage limit to be reset
+/// (code.claude.com/docs/en/interactive-mode), without its mode.
+const AT_LIMIT: &str =
+    "  Usage limit reached · limit resets 3:45pm\n  Continuing automatically at 3:45pm · esc to cancel";
+
+// 4rtofl/Gasho.Daemon#511: the session that gives the work and its subtask are under the same limit.
+#[test]
+fn a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_tells_of_a_limit_instead() {
+    const NEXT: &str = "44444444-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        // What it noted is auto mode; its hooks may tell of a narrower one.
+        for (told, mode) in [(None, "auto"), (Some("auto"), "auto"), (Some("default"), "manual")] {
+            let s = setup().await;
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let ok = Command::new("git").args(who).args(args).current_dir(&s.folder).status();
+                assert!(ok.unwrap().success(), "{args:?}");
+            };
+            git(&["init", "--quiet", "--initial-branch=main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            write_transcript(&s, FORK, &[stopped_at_opus()]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "直す", "isolation": "worktree", "role": "実装" },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
+
+            write_transcript(&s, SID, &[json!({ "type": "permission-mode", "permissionMode": "auto", "sessionId": SID })]);
+            if let Some(mode) = told {
+                hook_in(&s, mode, None);
+            }
+            // A subagent has a mode of its own.
+            hook_in(&s, "plan", Some("a1"));
+            // The list of sessions has only the subtask now: it leaves out the one that gave it, which runs on.
+            s.d.refresh_wait().await;
+            s.term.t().footer_started = Some(AT_LIMIT.into());
+            *s.term.listed_as.lock().unwrap() = NEXT.into();
+            s.d.subtask_stopped(FORK);
+            until("the next model", || s.term.t().started.len() == 2).await;
+            let args = s.term.t().started[1].args.clone();
+            let after = |flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].as_str());
+            assert_eq!(after("--permission-mode"), Some(mode), "{told:?}: {args:?}");
+            assert_eq!(after("--model"), Some("sonnet"), "{args:?}");
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#551
+#[test]
+fn a_subtask_in_another_folder_that_stops_at_a_usage_limit_goes_on_there_on_the_next_model_of_its_role() {
+    const NEXT: &str = "44444444-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        for isolation in ["read", "worktree"] {
+            let s = setup().await;
+            let other = crate::worktrees::tests::setup();
+            s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: Some("max".into()),
+                version: Some("2.1.358".into()),
+            });
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            s.d.managed().get_mut(SID).unwrap().orchestration = true;
+            s.d.bind_screen_key("k", SID);
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            write_transcript(&s, FORK, &[stopped_at_opus()]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+                { "prompt": "進める", "isolation": isolation, "role": "実装", "folder": other.repo },
+            ] } });
+            let r = s.d.on_control(call).await;
+            assert_eq!(s.term.t().started.len(), 1, "{r}");
+            let folder = s.term.t().started[0].cwd.clone();
+            let repo = other.repo.to_string_lossy().into_owned();
+            if isolation == "read" {
+                assert_eq!(folder, repo);
+            } else {
+                assert!(folder.starts_with(&format!("{repo}-worktrees/")), "{folder}");
+            }
+            let worktrees = other.run(&other.repo, &["worktree", "list"]);
+
+            s.d.refresh_wait().await;
+            *s.term.listed_as.lock().unwrap() = NEXT.into();
+            s.d.subtask_stopped(FORK);
+            until("the next model", || s.term.t().started.len() == 2).await;
+            let next = s.term.t().started[1].clone();
+            assert_eq!(next.cwd, folder);
+            let model = next.args.iter().position(|a| a == "--model").map(|at| next.args[at + 1].as_str());
+            assert_eq!(model, Some("sonnet"), "{:?}", next.args);
+            // The settings of that folder are not the first one's to go by, nor the next one's.
+            for args in [&s.term.t().started[0].args, &next.args] {
+                assert!(args.iter().any(|a| a == "--restricted"), "{args:?}");
+            }
+            assert_eq!(other.run(&other.repo, &["worktree", "list"]), worktrees);
+        }
+    });
+}
+
+#[test]
+fn a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was_last_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        // It is in auto mode when it hibernates.
+        s.d.managed().get_mut(SID).unwrap().subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: true,
+            elsewhere: false,
+            base: None,
+            commander: false,
+        });
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.refresh_wait().await;
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let args = s.term.t().started[0].args.clone();
+        let modes: Vec<&String> = args
+            .iter()
+            .skip_while(|a| *a != "--permission-mode")
+            .skip(1)
+            .take(1)
+            .collect();
+        assert_eq!(modes, ["manual"], "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        assert!(args.contains(&"--restricted".to_string()), "{args:?}");
+        assert!(args.iter().any(|a| a == "--resume"), "{args:?}");
+    });
+}
+
+fn asked(s: &Setup) -> Option<SessionHandoff> {
+    let all = s.d.plugin_sessions();
+    all.into_iter().find(|i| i.session_id == SID)?.handoff
+}
+
+/// SID has the orchestration tools and stopped at the week's limit of Opus: what the person is asked about it then.
+async fn asked_at_opus(s: &Setup) -> SessionHandoff {
+    s.d.state.lock().unwrap().claude = Some(ClaudeInfo {
+        status: gasho_protocol::AgentStatus::Available,
+        subscription_type: Some("max".into()),
+        version: Some("2.1.358".into()),
+    });
+    let catalog = crate::model_catalog::tests::catalog_2_1_353();
+    s.d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+    s.d.managed().get_mut(SID).unwrap().orchestration = true;
+    let said = json!({ "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "直しています" }] });
+    let lines = [
+        json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "入口を直してほしい" } }),
+        json!({ "type": "assistant", "uuid": "a2", "cwd": s.folder, "message": said }),
+        stopped_at_opus(),
+    ];
+    write_transcript(s, SID, &lines);
+    s.d.refresh_wait().await;
+    s.d.commander_ended(SID, true);
+    until("the question", || asked(s).is_some()).await;
+    asked(s).unwrap()
+}
+
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_was_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.term.t().footer = "  ⏵⏵ accept edits on (shift+tab to cycle)".into();
+        let h = asked_at_opus(&s).await;
+        assert_eq!(h.limit.kind, gasho_protocol::OrchestrationLimitKind::Reached);
+        let models: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
+        assert_eq!(models, ["fable", "sonnet"]);
+        assert!(s.term.t().started.is_empty());
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(FORK));
+        let start = s.term.t().started[0].clone();
+        assert_eq!(start.cwd, s.folder);
+        let after = |flag: &str| {
+            let at = start.args.iter().position(|a| a == flag)?;
+            start.args.get(at + 1).cloned()
+        };
+        assert_eq!(after("--permission-mode").as_deref(), Some("acceptEdits"));
+        assert_eq!(after("--model").as_deref(), Some("fable"));
+        // It is the person's as any other: it may go on by itself once a limit of its own is reset.
+        let not = ["--restricted", "--disallowedTools", "autoContinueAtUsageLimit"];
+        assert!(
+            !start.args.iter().any(|a| not.iter().any(|n| a.contains(n))),
+            "{:?}",
+            start.args
+        );
+        let entered = s.term.entered();
+        assert_eq!(entered.len(), 1, "{entered:?}");
+        for part in [
+            "Opus の週の利用枠の上限に達しています",
+            "\n\n入口を直してほしい\n\n",
+            "### 前のセッション\n\n",
+        ] {
+            assert!(entered[0].contains(part), "{part} is not in {}", entered[0]);
+        }
+
+        let m = s.d.managed().get(FORK).unwrap().clone();
+        assert!(m.orchestration && m.subtask.is_some_and(|k| k.commander));
+        assert_eq!((m.name.as_str(), m.launched_by), ("眠るセッション の引き継ぎ", None));
+        // The one before is left as it is.
+        assert!(s.d.managed().has(SID) && s.term.t().killed.is_empty());
+        assert_eq!(asked(&s), None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#543
+#[test]
+fn what_the_person_pasted_is_handed_on_without_the_tags_claude_code_puts_around_it_and_a_reply_as_it_is() {
+    const TAGGED: &str = "<pasted_content id=\"7f3a\">\n1. 調べる\n2. 直す\n</pasted_content id=\"7f3a\">";
+    rt().block_on(async {
+        let s = setup().await;
+        let quoted = format!("記録には {TAGGED} とあります。");
+        let said =
+            json!({ "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": quoted }] });
+        let first = json!({ "role": "user", "content": format!("入口を直して。\n{TAGGED}") });
+        let lines = [
+            json!({ "type": "user", "uuid": "u0", "cwd": s.folder, "message": first }),
+            json!({ "type": "assistant", "uuid": "a0", "cwd": s.folder, "message": said }),
+        ];
+        write_transcript(&s, SID, &lines);
+        let h = asked_at_opus(&s).await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(r.ok, "{r:?}");
+        let entered = s.term.entered();
+        let (goal, last) = entered[0].split_once("## 直近のやりとり").unwrap();
+        for part in [goal, last] {
+            assert!(part.contains("\n\n入口を直して。\n1. 調べる\n2. 直す\n\n"), "{part}");
+        }
+        assert!(!goal.contains("pasted_content"), "{goal}");
+        assert!(last.contains(&quoted), "{last}");
+        assert_eq!(last.matches("<pasted_content").count(), 1, "{last}");
+    });
+}
+
+#[test]
+fn the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead() {
+    rt().block_on(async {
+        for (noted, told, mode) in [
+            (Some("auto"), None, "auto"),
+            (Some("default"), None, "manual"),
+            (Some("auto"), Some("default"), "manual"),
+            (None, Some("auto"), "auto"),
+            (Some("auto"), Some("a new mode"), "plan"),
+            (None, None, "plan"),
+        ] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            if let Some(m) = noted {
+                write_transcript(
+                    &s,
+                    SID,
+                    &[json!({ "type": "permission-mode", "permissionMode": m, "sessionId": SID })],
+                );
+            }
+            if let Some(m) = told {
+                hook_in(&s, m, None);
+            }
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{r:?}");
+            let args = s.term.t().started[0].args.clone();
+            let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+            assert_eq!(args[at + 1], mode, "{noted:?}, {told:?}");
+        }
+    });
+}
+
+// Both would change the same folder once the limit is reset.
+#[test]
+fn the_work_of_a_claude_code_that_cannot_be_kept_from_going_on_by_itself_is_not_handed_on() {
+    rt().block_on(async {
+        for esc in [Esc::Fails, Esc::Ignored] {
+            let s = setup().await;
+            s.term.t().footer = AT_LIMIT.into();
+            let h = asked_at_opus(&s).await;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            s.term.t().esc = esc;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            let e = r.error.clone().unwrap_or_default();
+            assert!(!r.ok && e.contains("止められなかった"), "{esc:?}: {r:?}");
+            assert!(s.term.entered().is_empty(), "{esc:?}");
+            assert!(s.d.managed().has(SID) && !s.d.managed().has(FORK));
+            // The stand-in's list has only the one started last.
+            s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+            s.d.refresh_wait().await;
+            assert_eq!(asked(&s), Some(h.clone()));
+
+            // Once it can be, it is: the same question is still there to answer.
+            s.term.t().esc = Esc::Taken;
+            let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+            assert!(r.ok, "{esc:?}: {r:?}");
+            assert_eq!(s.term.entered().len(), 1);
+        }
+    });
+}
+
+// It can ask for them as soon as it reads that message: told that there are none, it would do their work again.
+#[test]
+fn the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message() {
+    const ENDED: &str = "44444444-2222-3333-4444-777777777777";
+    const STARTING: &str = "55555555-2222-3333-4444-777777777777";
+    rt().block_on(async {
+        let s = setup().await;
+        let mut m = ManagedSession::new(ENDED, "t2", 0, &s.folder, "調査");
+        m.launched_by = Some(SessionParent {
+            session_id: SID.into(),
+            cwd: s.folder.clone(),
+        });
+        m.subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Read,
+            foreign: false,
+            elsewhere: false,
+            base: None,
+            commander: false,
+        });
+        m.hibernated = Some(hibernated_now());
+        s.d.managed().add(m);
+        let said = json!({ "role": "assistant", "model": "claude-haiku-5-5", "content": [{ "type": "text", "text": "調べました" }] });
+        let lines = [
+            json!({ "type": "user", "uuid": "u1", "cwd": s.folder, "message": { "role": "user", "content": "調べて" } }),
+            json!({ "type": "assistant", "uuid": "a1", "cwd": s.folder, "message": said }),
+        ];
+        write_transcript(&s, ENDED, &lines);
+        s.d.track_hibernated(ENDED).await;
+        let h = asked_at_opus(&s).await;
+
+        // Another is still being started: it is being sent its instructions.
+        s.d.bind_screen_key("k", SID);
+        let hold = |listed_as: &str| {
+            *s.term.listed_as.lock().unwrap() = listed_as.into();
+            let told = Arc::new(tokio::sync::Notify::new());
+            s.term.t().hold_enter = Some(told.clone());
+            told
+        };
+        let started = hold(STARTING);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": [
+            { "prompt": "調べる", "isolation": "read", "name": "起動中", "agent": "claude", "model": "claude-haiku-4-5-20251001" },
+        ] } });
+        let d = s.d.clone();
+        let starting = tokio::spawn(async move { d.on_control(call).await });
+        until("the instructions", || s.term.entered().len() == 1).await;
+        // The stand-in's list has only the one started last.
+        let pid = pid_of(s.term.t().procs.last().unwrap());
+        s.term
+            .agents(json!([row(s.first.0, SID, &s.folder), row(pid, STARTING, &s.folder)]));
+        s.d.refresh_wait().await;
+
+        let taken = hold(FORK);
+        let (d, id, to) = (s.d.clone(), h.id.clone(), h.candidates[0].clone());
+        let handing = tokio::spawn(async move { d.answer_handoff(SID, &id, Some(to)).await });
+        until("the first message", || s.term.entered().len() == 2).await;
+        s.d.bind_screen_key("next", FORK);
+        let subtasks = async |arguments: Value| {
+            let call = json!({ "op": "orchestration.call", "key": "next", "tool": "orchestration_collect", "arguments": arguments });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let all = r["subtasks"].as_array().unwrap().iter();
+            all.map(|t| json!([t["name"], t["status"], t["reply"]])).collect::<Vec<_>>()
+        };
+        let both = [json!(["調査", "done", "調べました"]), json!(["起動中", "working", null])];
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        // Asked for by its id, it is not refused as another's.
+        assert_eq!(subtasks(json!({ "sessions": [ENDED] })).await, both[..1]);
+        assert!(!handing.is_finished());
+
+        // They are its own from then on, the one that has started since too.
+        taken.notify_one();
+        let r = handing.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        let now = subtasks(json!({ "waitSeconds": 0 })).await;
+        assert!(both.iter().all(|t| now.contains(t)), "{now:?}");
+        started.notify_one();
+        starting.await.unwrap();
+        for id in [ENDED, STARTING] {
+            let by = s.d.managed().get(id).unwrap().launched_by.clone();
+            assert_eq!(by.unwrap().session_id, FORK, "{id}");
+        }
+    });
+}
+
+// The settings are the same for every working server, and the API connections are not.
+#[test]
+fn an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one() {
+    const HAIKU: &str = "claude-haiku-4-5-20251001";
+    rt().block_on(async {
+        for (account, models) in [
+            (json!("api-elsewhere"), &["fable", "sonnet"][..]),
+            (json!("home"), &[HAIKU, "fable", "sonnet"]),
+            (Value::Null, &[HAIKU, "fable", "sonnet"]),
+        ] {
+            let s = setup().await;
+            let mut commander = json!({ "agent": "claude", "model": HAIKU });
+            if !account.is_null() {
+                commander["account"] = account.clone();
+            }
+            settings(&s, json!({ "commander": commander, "roles": roles() }));
+            let h = asked_at_opus(&s).await;
+            let offered: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
+            assert_eq!(offered, models, "{account}");
+        }
+    });
+}
+
+#[test]
+fn when_claude_code_does_not_start_the_work_stays_where_it_was() {
+    rt().block_on(async {
+        let s = setup().await;
+        let h = asked_at_opus(&s).await;
+        s.term.t().fail_start = true;
+        let r = s.d.answer_handoff(SID, &h.id, Some(h.candidates[0].clone())).await;
+        assert!(
+            !r.ok && r.error.as_ref().is_some_and(|e| e.contains("起動できませんでした")),
+            "{r:?}"
+        );
+        assert_eq!(asked(&s), Some(h));
+        assert!(s.d.managed().has(SID));
+        assert!(!s.d.managed().has(FORK));
+    });
+}
+
+// It is the person's to let go further, as a session they started.
+#[test]
+fn a_claude_code_that_went_on_with_anothers_work_comes_back_in_the_mode_it_was_left_in() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().subtask = Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: true,
+            elsewhere: false,
+            base: None,
+            commander: true,
+        });
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.refresh_wait().await;
+        assert!(input(&d, SID, "続き").await.ok);
+        waking(&d).await;
+        let args = s.term.t().started[0].args.clone();
+        let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+        assert_eq!(args[at + 1], "auto", "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--permission-mode").count(), 1);
+        // What it is given besides its mode stays.
+        assert!(args.contains(&"--restricted".to_string()), "{args:?}");
     });
 }
 
@@ -994,6 +1931,10 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
         assert_eq!(
             s.term.t().started[0].args[..3],
             ["--remote-control=前の作業の題", "--resume", old]
+        );
+        crate::util::assert_logged(
+            &format!("resumed {old} as \"前の作業の題\" ({old})"),
+            &format!("resumed {old} as \"…\" ({old})"),
         );
         let (name, auto) = {
             let mg = s.d.managed();
@@ -1095,6 +2036,42 @@ fn a_session_a_reaction_started_stays_its_hibernated_after_a_restart_and_woken()
     });
 }
 
+// 4rtofl/Gasho.Daemon#554
+#[test]
+fn a_subtask_stays_marked_as_one_hibernated_after_a_restart_and_woken_and_a_fork_of_it_is_none() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        // As orchestration_delegate keeps it: it went on with what another session was given.
+        let given = json!({ SID: {
+            "task": { "prompt": "調べる", "isolation": "read" }, "name": "調査", "cwd": s.folder, "outcome": "done",
+            "on": { "agent": "claude", "model": "claude-haiku-5-5" }, "tried": [], "rerouted": [], "before": ["first"],
+        } });
+        std::fs::write(s.dir.join("subtasks.json"), given.to_string()).unwrap();
+        s.term.agents(json!([]));
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        assert!(hibernated(&again, SID).is_some());
+        let marked = json!({ "firstSessionId": "first", "outcome": "done" });
+        assert_eq!(s.shown().unwrap()["subtask"], marked);
+        assert!(input(&again, SID, "続き").await.ok);
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        again.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["subtask"]["firstSessionId"], "first");
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = again.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        let all = again.plugin_sessions();
+        let fork = all.into_iter().find(|i| i.session_id == FORK);
+        assert_eq!(serde_json::to_value(fork.unwrap()).unwrap()["subtask"], Value::Null);
+    });
+}
+
 #[test]
 fn a_fork_of_a_session_a_reaction_started_is_not_the_reactions() {
     rt().block_on(async {
@@ -1181,6 +2158,35 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
         assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
         s.d.probe_models_when_stale(&HashSet::new()).await;
         assert_eq!(s.term.entered(), ["/model"]);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_picker_that_could_not_be_read_is_told_by_the_name_of_the_session_on_stdout_and_by_its_id_in_the_files_of_the_log()
+{
+    rt().block_on(async {
+        let tries = [
+            (
+                "Adatum との合併",
+                Esc::Taken,
+                "; trying again in a day",
+                "; trying again in a day",
+            ),
+            ("Adatum の買収", Esc::Fails, " no terminal", " …"),
+        ];
+        for (name, esc, shown, kept) in tries {
+            let s = setup().await;
+            s.d.state.lock().unwrap().models = None;
+            s.d.managed().get_mut(SID).unwrap().name = name.into();
+            s.term.t().esc = esc;
+            s.d.probe_models_when_stale(&HashSet::new()).await;
+            crate::util::assert_logged(
+                &format!("could not read the model names in {name}{shown}"),
+                &format!("could not read the model names in … ({SID}){kept}"),
+            );
+        }
+        assert_eq!(crate::util::kept_with("Adatum"), Vec::<String>::new());
     });
 }
 
@@ -2515,5 +3521,547 @@ fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
                 .await;
         assert_eq!(r.error.as_deref(), Some(switch::NOT_GASHOS));
         assert!(!signalled(&s.first.1));
+    });
+}
+
+// ---- an account logged out while a session has it (4rtofl/Gasho.Epic#2155) ----
+
+/// An account no longer saved, which a session may still have.
+const GONE: &str = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+
+/// The account ACCOUNT is logged out, as account.logout with `force` does while a session has it.
+async fn logged_out(s: &Setup) {
+    s.d.accounts
+        .logout(crate::accounts::Agent::Claude, ACCOUNT)
+        .await
+        .unwrap();
+    assert!(!s.d.accounts.has(crate::accounts::Agent::Claude, ACCOUNT));
+    assert_eq!(s.d.accounts.default_id(crate::accounts::Agent::Claude), "home");
+}
+
+#[test]
+fn a_hibernated_session_whose_account_was_logged_out_goes_to_the_default_account_and_goes_on_with_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        logged_out(&s).await;
+        // An input would wake it, and it says why it does not.
+        assert!(input(&s.d, SID, "続きをお願いします").await.ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert!(shown["resumeError"].as_str().unwrap().contains("ログアウト"), "{shown}");
+        // It still tells the account that is gone: the screen lets the default one be picked by that.
+        assert_eq!(shown["account"], ACCOUNT);
+
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+        assert_eq!(s.shown().unwrap()["account"], "home");
+
+        // Resumed, the same conversation goes on with it as the same session, and takes the input.
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_hibernated_session_whose_account_is_gone_goes_on_with_one_that_is_not_the_default() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(GONE.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_was_logged_out_goes_on_with_the_default_account() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["account"], ACCOUNT);
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_is_gone_stays_hibernated_and_says_why_when_the_one_picked_cannot_start() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.term.t().fail_once = true;
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(!r.ok, "{r:?}");
+        let said = r.error.unwrap_or_default();
+        assert!(said.contains("端末を用意できませんでした"), "{said}");
+        assert!(said.contains("元のアカウントはログアウトされている"), "{said}");
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        // The session shows why the one picked did not start.
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした"),
+            "{shown}"
+        );
+
+        // It can be picked again.
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+    });
+}
+
+#[test]
+fn a_switch_to_the_account_a_session_runs_with_is_refused_running_or_hibernated() {
+    // The session's own account, the default, and the one asked for. Without its own, it runs with the default.
+    for (own, default, asked) in [
+        (Some(ACCOUNT), "home", ACCOUNT),
+        (Some("home"), "home", "home"),
+        (None, "home", "home"),
+        (None, ACCOUNT, ACCOUNT),
+    ] {
+        rt().block_on(async {
+            let s = setup().await;
+            switching(&s);
+            s.d.managed().get_mut(SID).unwrap().account = own.map(String::from);
+            if default != "home" {
+                s.d.accounts
+                    .set_default(crate::accounts::Agent::Claude, default)
+                    .await
+                    .unwrap();
+            }
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert!(!signalled(&s.first.1));
+            s.d.hibernate(SID, "auto").await;
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert_eq!(account_of(&s).as_deref(), own);
+        });
+    }
+}
+
+#[test]
+fn a_session_of_an_api_connection_never_leaves_it_though_the_connection_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let api = api_account(&s.d).await;
+        let r = s.d.switch_account(SID, &api).await;
+        assert!(r.ok, "{r:?}");
+        s.d.accounts.remove_api(&api).await.unwrap();
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "running, {other}");
+        }
+        // Saving the sessions does not forget it; nor does a restart.
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "hibernated, {other}");
+        }
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.save_managed().await;
+        for other in ["home", ACCOUNT] {
+            let r = d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "restarted, {other}");
+        }
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some(api.as_str()));
+    });
+}
+
+/// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
+fn memory_dir(s: &Setup, n: usize) -> Option<String> {
+    let args = s.term.t().started[n].args.clone();
+    let at = args.iter().position(|a| a == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+    settings["autoMemoryDirectory"].as_str().map(String::from)
+}
+
+// 4rtofl/Gasho.Epic#1744
+#[test]
+fn a_session_of_another_account_is_told_the_same_memory_folder_when_it_wakes_and_when_it_is_forked() {
+    rt().block_on(async {
+        let s = setup().await;
+        let name: String = s
+            .folder
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let want = s.claude_dir.join("projects").join(name).join("memory");
+        let want = Some(want.to_string_lossy().into_owned());
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        assert!(s.term.t().started[0].args.iter().any(|a| a == "--resume"));
+        assert_eq!(memory_dir(&s, 0), want);
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(memory_dir(&s, 1), want);
+        // One of "home" is told none.
+        *s.term.listed_as.lock().unwrap() = "44444444-2222-3333-4444-777777777777".into();
+        let r = s.d.fork(SID, Some("ほかで"), None, Some("home")).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(memory_dir(&s, 2), None);
+    });
+}
+
+// ---- a worktree a session is starting in (worktrees.remove-unused, 4rtofl/Gasho.Daemon#475) ----
+
+const STARTING: &str = "起動している途中";
+
+async fn in_use(s: &Setup) -> Option<String> {
+    s.d.worktree_in_use(Path::new(&s.folder), Duration::ZERO).await
+}
+
+/// Whether the folder was told to have a session starting in it before `running` said no: told so once, it is told so
+/// all the while.
+async fn told_as_starting(s: &Setup, running: impl Fn() -> bool) -> bool {
+    let mut told = false;
+    while running() {
+        let why = in_use(s).await;
+        if !running() {
+            break;
+        }
+        let starting = why.as_ref().is_some_and(|w| w.contains(STARTING));
+        assert!(starting || !told, "{why:?}");
+        told |= starting;
+        sleep(Duration::from_millis(1)).await;
+    }
+    told
+}
+
+#[test]
+fn the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up() {
+    rt().block_on(async {
+        let s = setup().await;
+        assert_eq!(in_use(&s).await, None);
+        // Listed under the source's id only: the copy waits for its own.
+        let d = s.d.clone();
+        let forking = tokio::spawn(async move { d.fork(SID, None, None, None).await });
+        until("the copy to start", || s.term.t().started.len() == 1).await;
+        let why = in_use(&s).await.unwrap();
+        assert!(why.contains(STARTING), "{why}");
+        forking.abort();
+        assert!(forking.await.is_err());
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, None, None, None).await.ok);
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+    });
+}
+
+#[test]
+fn the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting() {
+    rt().block_on(async {
+        let s = setup().await;
+        let old = "55555555-2222-3333-4444-777777777777";
+        conversation(&s, old, "前の作業");
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let d = s.d.clone();
+        let opening = tokio::spawn(async move { d.resume(old, None).await });
+        assert!(told_as_starting(&s, || !opening.is_finished()).await);
+        let r = opening.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        assert!(in_use(&s).await.is_none_or(|w| !w.contains(STARTING)));
+    });
+}
+
+#[test]
+fn the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another_account_or_wakes() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let d = s.d.clone();
+        let going = tokio::spawn(async move { d.switch_account(SID, ACCOUNT).await });
+        assert!(told_as_starting(&s, || !going.is_finished()).await);
+        let r = going.await.unwrap();
+        assert!(r.ok, "{r:?}");
+        assert_eq!(in_use(&s).await, None);
+
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        // Hibernated, it does not use its folder.
+        assert_eq!(in_use(&s).await, None);
+        assert!(s.d.wake_asked(SID).ok);
+        assert!(told_as_starting(&s, || s.d.is_waking(SID)).await);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(in_use(&s).await, None);
+    });
+}
+
+// ---- the orchestration tools switched with an input (4rtofl/Gasho.Daemon#585) ----
+
+/// The session of `s` runs on under a daemon that knows the program of Gasho's MCP server.
+async fn with_mcp(s: &mut Setup) {
+    let m = s.d.managed().get(SID).cloned().unwrap();
+    s.d.managed().remove(SID);
+    let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+    (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+    s.d.managed().add(m);
+    s.d.refresh_wait().await;
+}
+
+fn orchestration(on: bool) -> Switches {
+    Switches {
+        orchestration: Some(on),
+        ..Switches::default()
+    }
+}
+
+/// Sends `text` with `switches`, and waits until it is typed.
+async fn typed(s: &Setup, text: &str, switches: Switches) -> CommandResult {
+    let r = s.d.input("r1", SID, text, switches, Vec::new()).await;
+    until("the input was typed", || s.term.entered().iter().any(|e| e == text)).await;
+    until("nothing is typed", || s.d.launched.flushing.lock().unwrap().is_empty()).await;
+    r
+}
+
+/// What Claude is told with a message now.
+fn told(d: &Arc<Daemon>) -> Option<String> {
+    let told = d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }))?;
+    Some(told["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+/// Whether the `n`th Claude Code started has the orchestration tools.
+fn has_tools(s: &Setup, n: usize) -> bool {
+    let t = s.term.t();
+    let config = t.started[n].args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
+    config.unwrap().contains(r#""visuals,steps,orchestration""#)
+}
+
+#[test]
+fn a_session_started_without_the_orchestration_tools_comes_back_with_them_before_the_message_that_asks() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        let both = Switches {
+            simplify: Some(true),
+            ..orchestration(true)
+        };
+        went(&typed(&s, "任せて", both).await);
+        // The same conversation, in the mode it was in.
+        assert!(signalled(&s.first.1));
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--resume", SID]);
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(has_tools(&s, 0));
+        assert_eq!(s.term.entered(), ["任せて"]);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.shown().unwrap()["orchestration"], true);
+        // A conversation gone on with keeps the instructions of its start: the rule goes with the message, once.
+        let first = told(&s.d).unwrap();
+        assert!(first.contains(RULE_TEXT) && first.contains(crate::g2::simplify::TOLD));
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+
+        went(&typed(&s, "続けて", orchestration(true)).await);
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+        let saved = s.saved().remove(0);
+        assert!(saved.orchestration && saved.switched == Switched::default());
+    });
+}
+
+// Claude Code has no conversation to go on with before the first message.
+#[test]
+fn a_session_nothing_was_said_in_is_started_again_under_its_id_with_the_orchestration_tools_and_the_rule() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        std::fs::remove_file(s.claude_dir.join("projects/p").join(format!("{SID}.jsonl"))).unwrap();
+        with_mcp(&mut s).await;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--session-id", SID]);
+        assert!(has_tools(&s, 0) && args.iter().any(|a| a.ends_with(RULE_TEXT)));
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = typed(&s, "任せて", orchestration(true)).await;
+        assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(has_tools(&s, 0));
+        assert!(told(&s.d).unwrap().contains(RULE_TEXT));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[test]
+fn a_session_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.join("\n");
+        assert!(args.contains(r#""visuals,steps,browser,orchestration""#), "{args}");
+        assert!(s.d.has_browser(SID));
+    });
+}
+
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+#[test]
+fn an_input_sent_while_the_session_ends_to_be_given_the_orchestration_tools_does_not_bring_it_back_without_them() {
+    rt().block_on(async {
+        for (switches, on) in [(Switches::default(), true), (orchestration(false), false)] {
+            let mut s = setup().await;
+            with_mcp(&mut s).await;
+            let d = s.d.clone();
+            let first =
+                tokio::spawn(async move { d.input("r1", SID, "任せて", orchestration(true), Vec::new()).await });
+            until("it is being ended", || {
+                s.d.managed().get(SID).unwrap().hibernated.is_some()
+            })
+            .await;
+            let r = s.d.input("r2", SID, "続けて", switches, Vec::new()).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+            went(&first.await.unwrap());
+            assert_eq!(s.term.entered()[0], "任せて");
+            assert_eq!(s.term.t().started.len(), 1);
+            assert!(has_tools(&s, 0));
+            assert_eq!(s.d.orchestration(SID), Some(on));
+        }
+    });
+}
+
+#[test]
+fn orchestration_switched_off_stays_so_when_the_session_wakes_after_a_restart_and_on_again_is_told_once() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        with_mcp(&mut s).await;
+        assert_eq!(s.d.orchestration(SID), Some(true));
+        went(&typed(&s, "やめて", orchestration(false)).await);
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        assert_eq!(s.shown().unwrap().get("orchestration"), None);
+        // Only its calls are refused: nothing is started again, nor told.
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        assert_eq!(told(&s.d), None);
+
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+        (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+        s.d.load_managed().await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        typed(&s, "続き", Switches::default()).await;
+        assert!(has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (Some(false), None));
+
+        went(&typed(&s, "また任せて", orchestration(true)).await);
+        assert_eq!((s.d.orchestration(SID), s.term.t().started.len()), (Some(true), 1));
+        let again = told(&s.d).unwrap();
+        assert!(!again.contains(RULE_TEXT), "{again}");
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_session_that_cannot_come_back_with_the_orchestration_tools_goes_on_without_them_and_the_text_goes() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        // Its work in the background would end with its Claude Code: it is left as it is.
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background =
+            Some(vec![gasho_protocol::BackgroundTask {
+                command: None,
+                id: "b1".into(),
+                kind: gasho_protocol::BackgroundTaskKind::Shell,
+                started_at: None,
+                title: "npm run dev".into(),
+            }]);
+        let r = typed(&s, "一つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "バックグラウンド");
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background = None;
+
+        s.term.t().fail_once = true;
+        let r = typed(&s, "二つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(!has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (None, None));
+
+        // Not even without them: the text waits, and the session says why.
+        s.term.t().fail_start = true;
+        let r = s.d.input("r3", SID, "三つめ", orchestration(true), Vec::new()).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(r.queued, Some(true));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした")
+        );
+        s.term.t().fail_start = false;
+        assert!(s.d.wake_asked(SID).ok);
+        until("the input was typed", || s.term.entered().iter().any(|e| e == "三つめ")).await;
+        assert!(!has_tools(&s, 1));
     });
 }

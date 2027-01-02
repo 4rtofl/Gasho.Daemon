@@ -58,6 +58,27 @@ fn what_the_person_typed_and_claudes_texts_are_kept_and_the_rest_is_left_out() {
     assert_eq!(said[1].id.as_deref(), Some("r4"));
 }
 
+// 4rtofl/Gasho.Daemon#543
+#[test]
+fn the_tags_claude_code_puts_around_pasted_text_are_left_out_of_what_the_person_said_only() {
+    let pasted = |t: &str| format!("<pasted_content id=\"7f3a\">\n{t}\n</pasted_content id=\"7f3a\">");
+    let quoted = format!("記録では {} になります。", pasted("例"));
+    let lines = [
+        user(json!(format!("直して。\n{}", pasted("一行目\n二行目")))),
+        assistant("r1", text(&quoted)),
+        // Pasted by the person: not a command's own line.
+        user(json!(pasted("<bash-input>ls</bash-input>"))),
+    ];
+    assert_eq!(
+        texts(&of_transcript(&lines.join("\n"))),
+        [
+            ("user", "直して。\n一行目\n二行目"),
+            ("assistant", quoted.as_str()),
+            ("user", "<bash-input>ls</bash-input>"),
+        ]
+    );
+}
+
 #[test]
 fn claude_codes_own_words_on_resuming_are_left_out_and_an_error_of_the_api_is_not() {
     let synthetic = |error: bool, t: &str| {

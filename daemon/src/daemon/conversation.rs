@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gasho_protocol::{AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
+use gasho_protocol::{
+    AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptEntry, TranscriptTurn,
+};
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -21,6 +23,7 @@ use crate::agy_usage::AgyUsageCache;
 use crate::claude_tmp::{session_of_tmp_file, uid};
 use crate::config::DaemonConfig;
 use crate::plan_usage::PlanUsageReader;
+use crate::screen::PLAN;
 use crate::sessions::{AgentRow, RegistryInfo, map_status};
 use crate::token_days::TokenDays;
 use crate::tokens::TokenCounter;
@@ -120,6 +123,8 @@ pub(super) struct Reading {
     read_due: Mutex<HashMap<String, tokio::time::Instant>>,
     /// The transcripts that the hooks of the sessions not yet following one name (see note_transcript_path).
     named: Mutex<HashMap<String, PathBuf>>,
+    /// The permission mode that the hooks of each session named last (see note_permission_mode).
+    modes: Mutex<HashMap<String, String>>,
     /// The sessions whose transcript is read for the first time, without their conversation's lock (see follow), each
     /// with what tells the end of that read (the channel closes).
     first_reads: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
@@ -144,6 +149,7 @@ impl Reading {
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
             named: Mutex::new(HashMap::new()),
+            modes: Mutex::new(HashMap::new()),
             first_reads: Mutex::new(HashMap::new()),
         }
     }
@@ -335,6 +341,56 @@ impl Daemon {
         self.reading.named.lock().unwrap().insert(id.into(), path);
     }
 
+    /// A hook names the session's permission mode (`permission_mode`; not every event does, StopFailure for one). One
+    /// that fires in a subagent (`agent_id`) names that of the subagent.
+    pub(super) fn note_permission_mode(self: &Arc<Self>, payload: &Value) {
+        let text = |key| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let (Some(id), Some(mode), None) = (text("session_id"), text("permission_mode"), text("agent_id")) {
+            let before = self.reading.modes.lock().unwrap().insert(id.into(), mode.into());
+            self.note_plan(id, mode, before.as_deref());
+        }
+    }
+
+    /// A session started from Gasho is in the permission mode `mode`, as a hook of its or its screen says, and was in
+    /// `before` as far as its hooks said: whether that is plan mode shows (SessionInfo.plan), and the mode to go back to
+    /// is kept while it is.
+    pub(crate) fn note_plan(self: &Arc<Self>, id: &str, mode: &str, before: Option<&str>) {
+        let on = mode == PLAN;
+        let kept = {
+            let mut mg = self.managed();
+            let Some(m) = mg.get_mut(id) else { return };
+            let kept = m.before_plan.clone();
+            if !on {
+                m.before_plan = None;
+            } else if kept.is_none() {
+                // "default" is the hooks' name for manual mode.
+                m.before_plan = before
+                    .filter(|b| *b != PLAN)
+                    .map(|b| if b == "default" { "manual" } else { b }.into());
+            }
+            m.before_plan != kept
+        };
+        if kept {
+            super::spawn(self, |d| async move { d.save_managed().await });
+        }
+        let shown = on.then_some(true);
+        let changed = self
+            .state
+            .lock()
+            .unwrap()
+            .tracked
+            .get_mut(id)
+            .is_some_and(|i| std::mem::replace(&mut i.plan, shown) != shown);
+        if changed {
+            self.schedule_emit();
+        }
+    }
+
+    /// The permission mode that the hooks of the session named last, since gasho-daemon started.
+    pub(crate) fn mode_in_hooks(&self, id: &str) -> Option<String> {
+        self.reading.modes.lock().unwrap().get(id).cloned()
+    }
+
     /// Where the transcript of a session that follows none is now: the file its hooks named, that of the folder Claude
     /// Code makes of the session's folder, and, at most every SEARCH_EVERY, any folder of ~/.claude/projects.
     async fn look_for_transcript(&self, id: &str, c: &mut Conversation) -> Option<PathBuf> {
@@ -485,8 +541,15 @@ impl Daemon {
     /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
     /// counted (their days stay after they are gone).
     pub(super) async fn forget_conversations(&self) {
+        let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+        {
+            // `claude agents` may leave out one that runs on. Without its hooks' mode, only what its transcript noted
+            // would tell how far a subtask of it may go, which may be further.
+            let managed = self.managed();
+            let mut modes = self.reading.modes.lock().unwrap();
+            modes.retain(|id, _| tracked.contains(id) || managed.has(id));
+        }
         let gone: Vec<(String, Shared)> = {
-            let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
             let mut all = self.reading.conversations.lock().unwrap();
             let ids: Vec<String> = all.keys().filter(|id| !tracked.contains(id)).cloned().collect();
             self.reading.named.lock().unwrap().retain(|id, _| tracked.contains(id));
@@ -596,8 +659,9 @@ impl Daemon {
             let hub = &self.hub;
             let named = c.meta.custom_title.clone();
             let turns_before = tail.turns().len();
-            tail.read(&mut c.meta, |entries| {
+            tail.read(&mut c.meta, |meta, mut entries| {
                 self.note_prompts(&id, &entries);
+                meta.cards.attach(&mut entries);
                 for batch in append_batches(entries, None) {
                     hub.send(DaemonToHub::TranscriptAppend {
                         session_id: id.clone(),
@@ -710,37 +774,62 @@ impl Daemon {
             return;
         };
         // Waits for the first read of the transcript.
-        let c = self.read_conversation(&session_id, &shared).await;
+        let mut guard = self.read_conversation(&session_id, &shared).await;
+        let c = &mut *guard;
         let Some(tail) = c.tail.as_ref() else {
             // A new session has no transcript until its first message; that is an empty conversation, not an error.
             self.hub.send(empty());
             return;
         };
         let m = match tail.page(before.map(|b| b.0), limit.0).await {
-            Ok(p) => match reply(p.entries, p.start, p.total, None) {
-                DaemonToHub::TranscriptPage {
-                    request_id,
-                    session_id,
-                    entries,
-                    start,
-                    total,
-                    error,
-                    ..
-                } if turns => DaemonToHub::TranscriptPage {
-                    turns: Some(self.titled(&session_id, tail.turns())),
-                    request_id,
-                    session_id,
-                    entries,
-                    start,
-                    total,
-                    error,
-                },
-                m => m,
-            },
+            Ok(mut p) => {
+                c.meta.cards.attach(&mut p.entries);
+                match reply(p.entries, p.start, p.total, None) {
+                    DaemonToHub::TranscriptPage {
+                        request_id,
+                        session_id,
+                        entries,
+                        start,
+                        total,
+                        error,
+                        ..
+                    } if turns => DaemonToHub::TranscriptPage {
+                        turns: Some(self.titled(&session_id, tail.turns())),
+                        request_id,
+                        session_id,
+                        entries,
+                        start,
+                        total,
+                        error,
+                    },
+                    m => m,
+                }
+            }
             Err(e) => reply(Vec::new(), 0, 0, Some(format!("Error: {e}"))),
         };
-        drop(c);
+        drop(guard);
         self.hub.send(m);
+    }
+
+    /// A page of a conversation of Claude Code's, as far as its transcript has been read: as AgySessions::page gives one.
+    pub(super) async fn transcript_page(
+        &self,
+        id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> (Vec<TranscriptEntry>, i64, i64, Option<String>) {
+        let none = |error| (Vec::new(), 0, 0, error);
+        let Some(shared) = self.reading.get(id) else {
+            return none(None);
+        };
+        let c = self.read_conversation(id, &shared).await;
+        let Some(tail) = c.tail.as_ref() else {
+            return none(None);
+        };
+        match tail.page(before, limit).await {
+            Ok(p) => (p.entries, p.start, p.total, None),
+            Err(e) => none(Some(e.to_string())),
+        }
     }
 
     /// The turns with the titles made of them.
@@ -761,7 +850,7 @@ impl Daemon {
     pub(super) fn tell_turn(&self, session_id: String, turn: TranscriptTurn) {
         let _one = self.reading.telling.lock().unwrap();
         for turn in self.titled(&session_id, std::slice::from_ref(&turn)) {
-            self.hub.send(DaemonToHub::TranscriptTurn {
+            self.hub.send_gained(DaemonToHub::TranscriptTurn {
                 session_id: session_id.clone(),
                 turn,
             });
@@ -893,7 +982,7 @@ impl Daemon {
     }
 
     /// How often the session's transcript was opened to read what was appended, for the tests of other modules.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn transcript_opened_for_tests(&self, id: &str) -> usize {
         match self.reading.get(id) {
             Some(c) => c.lock().await.tail.as_ref().map_or(0, |t| t.opened),
@@ -902,7 +991,7 @@ impl Daemon {
     }
 
     /// The tokens per day and the forks it keeps, for the tests of other modules.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn token_days_for_tests(&self) -> std::sync::MutexGuard<'_, TokenDays> {
         self.reading.token_days.lock().unwrap()
     }
@@ -1094,12 +1183,8 @@ impl Daemon {
     }
 
     /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
-    /// this daemon does not follow.
+    /// this daemon does not follow, or not yet: the caller waits for the first refresh.
     pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {
-        // As send_transcript_page: what the conversation sent is known once it is followed.
-        if self.reading.get(session_id).is_none() {
-            self.first_refresh().await;
-        }
         if !self.state.lock().unwrap().tracked.contains_key(session_id) {
             return None;
         }
@@ -1111,5 +1196,5 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

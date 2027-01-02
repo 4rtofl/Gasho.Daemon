@@ -6,7 +6,6 @@
 // of Codex's app-server, forking one, listing a folder's threads and opening one again, and what the Gasho server asks
 // of one (its conversation, inputs, approvals, stopping it). The threads themselves are codex_sessions.rs's; what only
 // Claude Code's sessions do is refused here as daemon.ts refuses it.
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -18,22 +17,22 @@ use gasho_protocol::{
 use gasho_wasm_host::core::Session;
 
 use super::{Daemon, every, spawn};
-use crate::codex::{start_codex_server, stop_codex_server};
+use crate::codex::{StartedServers, start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
-use crate::launch::{InputFrom, Switches, error, result};
+use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{aside, js_len, shown};
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
-const MAX_INPUT: usize = 20_000;
 /// How long a folder's past conversations wait for Codex's threads when the app-server is connected: without them by
 /// then, Codex's are those it listed the last time (see CodexSessions::history).
 const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(2);
@@ -62,8 +61,7 @@ pub(super) fn codex_parts(
         move || me.get().and_then(Weak::upgrade)
     };
     let codex_bin = cfg.codex_bin.clone();
-    // The scope of the app-server that gasho-daemon started last for each account, to be stopped with it.
-    let scopes: Arc<std::sync::Mutex<HashMap<String, String>>> = Arc::default();
+    let started = Arc::new(StartedServers::load(cfg.state_dir.join("codex-app-servers.json")));
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
@@ -83,9 +81,9 @@ pub(super) fn codex_parts(
         screen_keys: Some(Arc::new(super::screen::DaemonKeys(Arc::new(daemon.clone())))),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
-            let (codex_bin, scopes, accounts) = (codex_bin.clone(), scopes.clone(), accounts.clone());
+            let (codex_bin, started, accounts) = (codex_bin.clone(), started.clone(), accounts.clone());
             Arc::new(move |id: &str| {
-                let (terminals, codex_bin, scopes) = (terminals.clone(), codex_bin.clone(), scopes.clone());
+                let (terminals, codex_bin, started) = (terminals.clone(), codex_bin.clone(), started.clone());
                 let account = accounts.prepare(crate::accounts::Agent::Codex, id);
                 let id = id.to_string();
                 Box::pin(async move {
@@ -98,30 +96,36 @@ pub(super) fn codex_parts(
                         .await;
                     let in_scope = command.first().is_some_and(|c| c == "systemd-run");
                     let server = start_codex_server(&command, &codex_env(&account)).await?;
-                    if server.started && in_scope {
-                        scopes.lock().unwrap().insert(id, name);
+                    if server.started {
+                        started.add(&id, &server.socket, in_scope.then_some(name));
                     }
                     Ok(server)
                 })
             })
         },
+        started_before: started.accounts(),
         // `codex app-server daemon stop` leaves a process in the scope it was started in: the scope is stopped too.
         stop_server: {
             let accounts = accounts.clone();
             Arc::new(move |id: &str| {
-                let codex_bin = codex_bin.clone();
+                let (codex_bin, started) = (codex_bin.clone(), started.clone());
                 let account = accounts.env(crate::accounts::Agent::Codex, id);
-                let unit = scopes.lock().unwrap().remove(id);
+                let id = id.to_string();
                 Box::pin(async move {
+                    let Some(server) = started.take(&id) else { return };
+                    if !server.runs().await {
+                        log!("Codex's app-server that gasho-daemon started runs no more; one started since is left");
+                        return;
+                    }
                     let command = vec![codex_bin, "app-server".into(), "daemon".into(), "stop".into()];
                     if let Err(e) = stop_codex_server(&command, &codex_env(&account)).await {
                         log!("could not stop Codex's app-server {e}");
                     }
-                    if let Some(unit) = unit {
-                        let scope = format!("{unit}.scope");
+                    if let Some(scope) = server.scope() {
+                        let scope = format!("{scope}.scope");
                         let o = crate::util::Run::default();
                         if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
-                            log!("could not stop {scope} {}", e.message);
+                            log!("could not stop {scope} {}", e.logged());
                         }
                     }
                 })
@@ -158,10 +162,16 @@ pub(super) fn codex_parts(
         event: {
             let (hub, daemon) = (hub.clone(), daemon.clone());
             Arc::new(move |event| {
-                if event.event == "UserPromptSubmit"
-                    && let Some(d) = daemon()
-                {
-                    d.turn_started(&event.session_id);
+                if let Some(d) = daemon() {
+                    match event.event.as_str() {
+                        "UserPromptSubmit" => d.turn_started(&event.session_id),
+                        "Stop" => d.commander_ended(&event.session_id, false),
+                        "StopFailure" => {
+                            d.subtask_stopped(&event.session_id);
+                            d.commander_ended(&event.session_id, true);
+                        }
+                        _ => {}
+                    }
                 }
                 hub.send(DaemonToHub::Hook { event })
             })
@@ -176,7 +186,7 @@ pub(super) fn codex_parts(
         },
         append: {
             let hub = hub.clone();
-            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+            Arc::new(move |session_id, entries| hub.send_gained(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
         turn: {
             let daemon = daemon.clone();
@@ -304,21 +314,21 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given, with the `defaults` of
-    /// agent.defaults that Codex offers (else Codex's own). `launched_by` is the session that runs the command
-    /// (control.rs: caller_session_id), remembered as its parent as a session of Claude Code's is. It runs with
-    /// `account`, else with the default.
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` and on `model` if given (refused
+    /// when Codex does not offer it), with the `defaults` of agent.defaults that Codex offers (else Codex's own).
+    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as a
+    /// session of Claude Code's is. It runs with `account`, else with the default.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -360,11 +370,11 @@ impl Daemon {
                             &dir,
                             checked.as_deref(),
                             effort,
+                            model,
                             defaults,
                             parent,
                             chat,
-                            no_screen,
-                            tables,
+                            options,
                             account,
                         )
                         .await;
@@ -381,11 +391,11 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
+                model,
                 defaults,
                 parent,
                 chat,
-                no_screen,
-                tables,
+                options,
                 account,
             )
             .await
@@ -420,27 +430,17 @@ impl Daemon {
         dir: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
         match self
             .codex_acp
-            .start(
-                dir,
-                name,
-                effort,
-                defaults,
-                parent,
-                chat,
-                no_screen,
-                tables,
-                Some(account),
-            )
+            .start(dir, name, effort, model, defaults, parent, chat, options, Some(account))
             .await
         {
             Ok((session_id, warning)) => {
@@ -460,13 +460,24 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of Codex over codex-acp {e}");
-                if e == crate::codex_acp::LOGIN {
+                if shown(&e) == crate::codex_acp::LOGIN {
                     spawn(self, |d| async move { d.refresh_codex().await });
                     return error(e);
                 }
                 error(format!("Codex のセッションを起動できませんでした：{e}"))
             }
         }
+    }
+
+    /// Reads the models Codex offers when they are not known yet: codex-acp's, or without them the app-server's.
+    pub(super) async fn read_codex_models(self: &Arc<Self>) -> Result<(), String> {
+        if self.codex_models().is_none() {
+            self.read_codex_acp_models().await;
+        }
+        if self.codex_models().is_none() {
+            self.codex.read_models_now().await?;
+        }
+        Ok(())
     }
 
     /// Reads codex-acp's models while the setting codex-acp is on, codex-acp is found, and they are not known yet
@@ -494,7 +505,7 @@ impl Daemon {
 
     /// Whether Codex was last found installed and logged in. Not looked for again here: a listing or an opening that
     /// is not Codex's would start it otherwise.
-    fn codex_available(&self) -> bool {
+    pub(super) fn codex_available(&self) -> bool {
         self.codex_info().map(|c| c.status) == Some(AgentStatus::Available)
     }
 
@@ -513,13 +524,17 @@ impl Daemon {
         let Some(source) = self.codex.sessions().into_iter().find(|s| s.session_id == session_id) else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
         };
         match self.codex.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's thread {session_id} as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 CommandResult {
                     session_id: Some(fork_id),
                     ..result(true)
@@ -552,13 +567,17 @@ impl Daemon {
         else {
             return error("このセッションは見つかりません。");
         };
+        let _starting = self.launched.starting.begin(&source.cwd);
         let checked = match fork_named(name, &source) {
             Ok(n) => n,
             Err(e) => return error(e),
         };
         match self.codex_acp.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's session {session_id} over codex-acp as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's session {session_id} over codex-acp as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(fork_id),
@@ -643,16 +662,21 @@ impl Daemon {
                     }
                 }
                 Err(e) => {
-                    log!("could not open Codex's thread {thread_id} again over codex-acp {e}");
+                    log!(
+                        "could not open Codex's thread {thread_id} again over codex-acp {e}",
+                        e = aside(&e)
+                    );
                     error(e)
                 }
             };
         }
-        match self
-            .codex
-            .reopen(thread_id, &|cwd: &str| folders.contains(cwd), account)
-            .await
-        {
+        // Its folder is known once Codex has told it, right before the thread is opened there.
+        let starting = std::sync::Mutex::new(None);
+        let chat_folder = |cwd: &str| {
+            *starting.lock().unwrap() = Some(self.launched.starting.begin(cwd));
+            folders.contains(cwd)
+        };
+        match self.codex.reopen(thread_id, &chat_folder, account).await {
             Ok(id) => {
                 log!("opened Codex's thread {id} again");
                 CommandResult {
@@ -668,7 +692,7 @@ impl Daemon {
     }
 
     /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact"), and
-    /// with one of Codex's models and effort levels to switch to.
+    /// with one of Codex's models and effort levels, its Fast and its Plan to switch to.
     /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
     /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
     /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
@@ -686,7 +710,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         let shell = from == InputFrom::Screen;
         if let Some(refused) = shell.then(|| shell_input_problem(body, files.len())).flatten() {
@@ -696,7 +720,6 @@ impl Daemon {
             (switches.model.is_some(), SwitchField::Model),
             (switches.effort.is_some(), SwitchField::Effort),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
-            (switches.fast.is_some(), SwitchField::Fast),
         ]
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
@@ -707,6 +730,12 @@ impl Daemon {
             model: switches.agent_model.clone(),
             effort: switches.agent_effort.clone(),
             shell,
+            simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
+            fast: switches.fast,
+            plan: switches.plan,
+            goal: switches.goal,
+            orchestration: switches.orchestration,
             ..CodexInput::default()
         };
         if !files.is_empty() {
@@ -732,7 +761,7 @@ impl Daemon {
         let r = self.codex.input(session_id, input).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
-                unapplied: Some(unapplied),
+                unapplied: Some([unapplied, r.unapplied.unwrap_or_default()].concat()),
                 ..r
             };
         }
@@ -785,5 +814,5 @@ fn viewable_image(file: &Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -24,7 +24,7 @@ plugin API 2 のプラグインの部分（WebAssembly の component、WIT は `
 
 ## WIT の写し
 
-`wit/` は、[Gasho.Plugins](https://github.com/4rtofl/Gasho.Plugins) の `wit/` を deps ごと写したものです。正は Gasho.Plugins にあり、ここでは直しません。CI の `protocol` が、Gasho.Plugins の main か、開いている PR（fork からのものを除く）のどれかの `wit/` と同じかを確かめます（`scripts/check-wit.ts`。main に `wit/` が無いあいだは比べません）。PR とも比べるのは、承認の要る Epic では、Gasho.Plugins の PR もここの PR も、承認までマージされないためです。
+`wit/` は、[Gasho.Plugins](https://github.com/4rtofl/Gasho.Plugins) の `wit/` を deps ごと写したものです。正は Gasho.Plugins にあり、ここでは直しません。CI の `protocol` が、Gasho.Plugins の main か、開いている PR（fork からのものを除く）のどれかの `wit/` と同じかを確かめます（`scripts/check-wit.ts`。どれとも同じでなければ落ちます。main に `wit/` が無いときは、それも違いに数えます）。PR とも比べるのは、承認の要る Epic では、Gasho.Plugins の PR もここの PR も、承認までマージされないためです。
 
 Gasho.Plugins の `wit/` が変わったら、次で写し直します（`<ref>` は main か、マージ前の PR のブランチ）。
 

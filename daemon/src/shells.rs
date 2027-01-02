@@ -18,17 +18,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::ipc::{LocalStream, OwnedReadHalf, OwnedWriteHalf};
 use gasho_protocol::{DaemonToHub, Int};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::log;
+use crate::managed::random_hex;
 use crate::terminal::{HostHello, TerminalStart, Terminals};
+use crate::util::shown;
 
 /// The shells that may run on one working server at a time (those that exited and still show their end are not
 /// counted).
@@ -66,29 +68,34 @@ fn clamp_size(cols: i64, rows: i64) -> (u16, u16) {
     (cols.clamp(2, 500) as u16, rows.clamp(1, 200) as u16)
 }
 
-/// The name of the shell of `cwd`: its terminal's socket and systemd scope.
+/// The name of the shell of `cwd`: its terminal's, and so its socket's. Its systemd scope's starts with it (scope_name).
 pub fn shell_name(cwd: &str) -> String {
     let hash = Sha256::digest(cwd.as_bytes());
     let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     format!("gasho-shell-{hex}")
 }
 
-/// The user's login shell: SHELL, else the one the user database names, else /bin/sh.
-fn login_shell(env: &IndexMap<String, String>) -> String {
-    if let Some(s) = env.get("SHELL").filter(|s| s.starts_with('/')) {
-        return s.clone();
-    }
-    // SAFETY: getpwuid returns a pointer into static storage (or null), read at once here.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if !pw.is_null() && !(*pw).pw_shell.is_null() {
-            let s = std::ffi::CStr::from_ptr((*pw).pw_shell).to_string_lossy().into_owned();
-            if s.starts_with('/') {
-                return s;
-            }
-        }
-    }
-    "/bin/sh".into()
+/// The name of the systemd scope one start of the shell `name` runs in, another each time: what was started from the
+/// shell may run on after it, and keeps the scope, whose name no other can have meanwhile (4rtofl/Gasho.Epic#2200).
+fn scope_name(name: &str) -> String {
+    format!("{name}-{}", random_hex(8))
+}
+
+/// The user's shell, and its arguments: on macOS and Linux their login shell (SHELL, else the one the user database
+/// names, else /bin/sh).
+#[cfg(unix)]
+fn login_shell(env: &IndexMap<String, String>) -> (String, Vec<String>) {
+    let set = env.get("SHELL").cloned();
+    let of_user = gasho_os::machine::login_shell();
+    let shell = set.into_iter().chain(of_user).find(|s| s.starts_with('/'));
+    (shell.unwrap_or_else(|| "/bin/sh".into()), vec!["-l".into()])
+}
+
+/// The user's shell, and its arguments: PowerShell, as Windows' own terminal opens it.
+#[cfg(windows)]
+fn login_shell(_: &IndexMap<String, String>) -> (String, Vec<String>) {
+    let shell = gasho_os::process::power_shell();
+    (shell.to_string_lossy().into_owned(), vec!["-NoLogo".into()])
 }
 
 /// Sends to the Gasho server.
@@ -185,7 +192,7 @@ impl Shells {
 
     fn refuse(&self, o: &Opening, error: String) {
         if self.end_opening(o) {
-            self.opened(&o.terminal, Some(error));
+            self.opened(&o.terminal, Some(shown(&error)));
         }
     }
 
@@ -221,7 +228,7 @@ impl Shells {
     }
 
     /// Opens a terminal whose session is known already.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn open(self: &Arc<Self>, terminal: String, cwd: Option<String>, cols: i64, rows: i64) {
         let o = self.begin(terminal);
         self.open_begun(o, cwd, cols, rows).await;
@@ -247,15 +254,16 @@ impl Shells {
         if !std::path::Path::new(cwd).is_dir() {
             return Err(format!("セッションのフォルダーがありません: {cwd}"));
         }
+        let (file, args) = login_shell(&self.env);
         let start = TerminalStart {
             name: name.to_string(),
             cwd: cwd.to_string(),
-            file: login_shell(&self.env),
-            args: vec!["-l".into()],
+            file,
+            args,
             env: self.env.clone(),
         };
         self.terminals
-            .start_sized(start, cols, rows)
+            .start_sized(start, &scope_name(name), cols, rows)
             .await
             .map(|_| ())
             .map_err(|e| format!("シェルを起動できませんでした: {e}"))
@@ -284,7 +292,7 @@ impl Shells {
     /// connection to the shell's host then ends here).
     async fn attach(self: &Arc<Self>, o: &Opening, name: &str, cols: u16, rows: u16) -> Result<bool, String> {
         let socket = self.terminals.socket_of(name);
-        let c = UnixStream::connect(&socket).await.map_err(not_attached)?;
+        let c = LocalStream::connect(&socket).await.map_err(not_attached)?;
         let (read, mut write) = c.into_split();
         let mut lines = BufReader::new(read).lines();
         let attach = json!({ "op": "attach", "cols": cols, "rows": rows });
@@ -338,8 +346,8 @@ impl Shells {
     async fn pass(
         &self,
         terminal: &str,
-        mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        mut write: tokio::net::unix::OwnedWriteHalf,
+        mut lines: tokio::io::Lines<BufReader<OwnedReadHalf>>,
+        mut write: OwnedWriteHalf,
         mut rx: mpsc::UnboundedReceiver<ToConn>,
     ) -> Option<Ended> {
         let mut out = Output {
@@ -524,5 +532,5 @@ impl Output {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

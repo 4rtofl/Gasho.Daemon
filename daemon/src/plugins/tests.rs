@@ -4,7 +4,6 @@
 
 // What gasho-daemon does with the list of plugins, without any component that runs (the numbers are of the 完了の条件 of
 // 4rtofl/Gasho.Daemon#489). With one that does: wasm_plugins/tests.rs.
-use std::os::unix::fs::symlink;
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{CommandResult, DaemonPluginWasm, PluginComponent, PluginPartKind};
@@ -266,7 +265,8 @@ fn the_code_of_a_daemon_js_is_a_message_not_known() {
 fn tree(dir: &Path) -> Vec<String> {
     fn walk(at: &Path, base: &Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(at).unwrap().flatten() {
-            out.push(e.path().strip_prefix(base).unwrap().to_string_lossy().into_owned());
+            let path = e.path().strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            out.push(path.replace('\\', "/"));
             if e.file_type().unwrap().is_dir() {
                 walk(&e.path(), base, out);
             }
@@ -315,17 +315,6 @@ fn the_code_of_daemon_js_kept_before_is_removed_and_nothing_else_is() {
         write(&cache.join(f));
     }
     write(&cache.join("kanban/0123456789abcdef/daemon.mjs"));
-    // Where links lead is not looked at.
-    let elsewhere = dir.path().join("elsewhere");
-    write(&elsewhere.join("0123456789abcdef/daemon.mjs"));
-    symlink(&elsewhere, cache.join("linked")).unwrap();
-    symlink(
-        elsewhere.join("0123456789abcdef"),
-        cache.join("kanban/aaaaaaaaaaaaaaaa"),
-    )
-    .unwrap();
-    std::fs::create_dir_all(cache.join("holds-a-link/bbbbbbbbbbbbbbbb")).unwrap();
-    symlink(&elsewhere, cache.join("holds-a-link/bbbbbbbbbbbbbbbb/link")).unwrap();
     let data = dir.path().join("plugin-data");
     write(&data.join("github-review/0123456789abcdef/kept.json"));
 
@@ -344,14 +333,10 @@ fn the_code_of_daemon_js_kept_before_is_removed_and_nothing_else_is() {
             "github-review/fedcba9876543210",
             "github-review/fedcba9876543210/daemon.mjs",
             "github-review/fedcba9876543210/daemon.mjs.42.tmp",
-            "holds-a-link",
-            "holds-a-link/bbbbbbbbbbbbbbbb",
-            "holds-a-link/bbbbbbbbbbbbbbbb/link",
             "kanban/0123456789abcdef",
             "kanban/0123456789abcdef/daemon.mjs",
         ]
     );
-    assert!(elsewhere.join("0123456789abcdef/daemon.mjs").exists());
     assert_eq!(
         tree(&data),
         [
@@ -367,7 +352,27 @@ fn the_code_of_daemon_js_kept_before_is_removed_and_nothing_else_is() {
     remove_old_code(&dir.path().join("none"));
 }
 
+// 5: where links lead is not looked at.
+#[cfg(unix)]
+#[test]
+fn the_code_of_daemon_js_is_not_removed_where_a_link_leads() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let elsewhere = dir.path().join("elsewhere");
+    write(&elsewhere.join(HASH).join("daemon.mjs"));
+    write(&cache.join("kanban").join(HASH).join("daemon.mjs"));
+    symlink(&elsewhere, cache.join("linked")).unwrap();
+    symlink(elsewhere.join(HASH), cache.join("kanban/aaaaaaaaaaaaaaaa")).unwrap();
+    std::fs::create_dir_all(cache.join("holds-a-link/bbbbbbbbbbbbbbbb")).unwrap();
+    symlink(&elsewhere, cache.join("holds-a-link/bbbbbbbbbbbbbbbb/link")).unwrap();
+    remove_old_code(&cache);
+    assert_eq!(tree(&cache), ["kanban", "kanban/aaaaaaaaaaaaaaaa", "linked"]);
+    assert!(elsewhere.join(HASH).join("daemon.mjs").exists());
+}
+
 // 5: what cannot be removed is left, and the rest is removed.
+#[cfg(unix)]
 #[test]
 fn the_code_of_daemon_js_that_cannot_be_removed_does_not_keep_the_rest() {
     use std::os::unix::fs::PermissionsExt;

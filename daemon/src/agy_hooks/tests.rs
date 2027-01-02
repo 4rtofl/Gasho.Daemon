@@ -118,7 +118,8 @@ fn relative_paths_dots_and_links_are_taken_as_the_file_system_takes_them() {
         );
     }
     // A file URI is a path.
-    let uri = format!("file://{}/z.txt", work.display());
+    let root = if cfg!(windows) { "/" } else { "" };
+    let uri = format!("file://{root}{}/z.txt", work.display());
     assert_eq!(decision(&call("write_file", &uri, &work)), "allow");
 }
 
@@ -163,6 +164,45 @@ fn what_cannot_be_read_is_asked_about_in_gasho_and_left_to_agy_outside_it() {
     assert_eq!(decide(Some(&no_path), false), json!({ "decision": "allow" }));
     let outside = call("write_file", "/tmp/x", work.path());
     assert_eq!(decide(Some(&outside), false), json!({ "decision": "allow" }));
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[test]
+fn every_write_of_a_session_that_is_to_change_no_file_is_refused_with_why_and_the_others_are_answered_as_before() {
+    let work = tempfile::tempdir().unwrap();
+    let inside = work.path().join("x.rs");
+    for tool in ["write_file", "edit_file"] {
+        for path in [&*inside.to_string_lossy(), "/tmp/x", ""] {
+            let input = call(tool, path, work.path());
+            assert_eq!(
+                answer(Some(&input), READ_SESSION),
+                json!({ "decision": "deny", "reason": READ_ONLY }),
+                "{tool} {path}"
+            );
+            assert_eq!(answer(Some(&input), "1"), decide(Some(&input), true));
+            assert_eq!(answer(Some(&input), ""), decide(Some(&input), false));
+        }
+    }
+    // Not JSON (no input).
+    assert_eq!(answer(None, READ_SESSION)["decision"], "deny");
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[test]
+fn the_hook_is_installed_only_while_its_entry_is_there_turned_on_and_runs_this_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hooks.json");
+    let program = Path::new("/h/current/gasho-daemon");
+    assert!(!installed(&file, program));
+    install(&file, program, false).unwrap();
+    assert!(installed(&file, program));
+    assert!(!installed(&file, Path::new("/other/gasho-daemon")));
+    let mut off = hook_entry(program);
+    off["enabled"] = json!(false);
+    for text in [json!({ "gasho": off }).to_string(), "{}".into(), "[]".into()] {
+        std::fs::write(&file, &text).unwrap();
+        assert!(!installed(&file, program), "{text}");
+    }
 }
 
 #[test]

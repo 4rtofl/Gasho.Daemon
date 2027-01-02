@@ -10,10 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use gasho_os::unix_socket::UnixStream;
 use serde_json::{Map, Value, json};
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
+
+use crate::util::{aside, at_stage, filed};
 
 /// How long a request may take; starting a thread loads its settings and plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -24,7 +26,11 @@ pub enum RpcError {
     /// The connection ended before the answer came: nothing says whether the request was carried out.
     Closed(String),
     /// What the app-server answered the request with, as an error.
-    Failed { message: String, code: Option<i64> },
+    Failed {
+        message: String,
+        code: Option<i64>,
+        data: Option<Value>,
+    },
     /// It could not be asked, or no answer came in time.
     Other(String),
 }
@@ -34,6 +40,30 @@ impl fmt::Display for RpcError {
         match self {
             RpcError::Closed(m) | RpcError::Other(m) | RpcError::Failed { message: m, .. } => f.write_str(m),
         }
+    }
+}
+
+impl RpcError {
+    /// It, in a line of the log. What the agent answered may say anything it was given, so the files of the log have its
+    /// code; the other errors are gasho-daemon's own.
+    pub fn logged(&self) -> String {
+        self.logged_as(self)
+    }
+
+    /// `logged`, with `text` for its message.
+    pub fn logged_as(&self, text: impl fmt::Display) -> String {
+        match self {
+            RpcError::Failed { code, .. } => {
+                let code = code.map(|c| filed(format!(" (code {c})"))).unwrap_or_default();
+                format!("{}{code}", aside(text))
+            }
+            RpcError::Closed(_) | RpcError::Other(_) => text.to_string(),
+        }
+    }
+
+    /// `logged`, with what was asked of the agent in the files of the log.
+    pub fn at(&self, method: &str) -> String {
+        at_stage(method, self.logged())
     }
 }
 
@@ -74,7 +104,7 @@ const SOCKET_PATH_MAX: usize = 107;
 /// The path to connect to the socket `socket` on. Under a long CODEX_HOME (a Gasho account's), Codex's app-server puts
 /// its socket in /tmp and leaves a link to it where it says its socket is: that path is too long to connect to, so
 /// the link's target is.
-fn reachable(socket: &str) -> std::path::PathBuf {
+pub(crate) fn reachable(socket: &str) -> std::path::PathBuf {
     let path = std::path::PathBuf::from(socket);
     if socket.len() <= SOCKET_PATH_MAX {
         return path;
@@ -86,14 +116,15 @@ fn reachable(socket: &str) -> std::path::PathBuf {
 }
 
 impl CodexRpc {
-    /// Connects to the app-server on `socket` and introduces this client.
-    pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, RpcError> {
+    /// Connects to the app-server on `socket` and introduces this client; or why it cannot, as a line of the log has it
+    /// (`util::aside`), with how far it came.
+    pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, String> {
         let stream = UnixStream::connect(reachable(socket))
             .await
-            .map_err(|e| RpcError::Other(format!("connect {socket}: {e}")))?;
+            .map_err(|e| format!("connect {socket}: {e}"))?;
         let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
             .await
-            .map_err(|e| RpcError::Other(e.to_string()))?;
+            .map_err(|e| at_stage("WebSocket handshake", e))?;
         let (mut write, mut read) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let rpc = Arc::new(CodexRpc {
@@ -125,11 +156,13 @@ impl CodexRpc {
         }
         let hello = json!({
             "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": version },
-            "capabilities": null,
+            // For thread/settings/update and turn/start's collaborationMode (Plan). Seen of 0.180.0: all it tells more
+            // for it are notifications that codex_sessions.rs passes over.
+            "capabilities": { "experimentalApi": true },
         });
         if let Err(e) = rpc.request("initialize", hello).await {
             rpc.close();
-            return Err(e);
+            return Err(e.at("initialize"));
         }
         rpc.send(&json!({ "method": "initialized" }));
         Ok(rpc)
@@ -218,6 +251,7 @@ impl CodexRpc {
                     .unwrap_or("Codex がエラーを返しました。")
                     .to_string(),
                 code: e.get("code").and_then(Value::as_i64),
+                data: e.get("data").cloned(),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
         };
@@ -249,5 +283,5 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

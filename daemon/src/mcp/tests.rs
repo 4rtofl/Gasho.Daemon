@@ -5,7 +5,7 @@
 // Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call.
 use serde_json::{Value, json};
 
-use super::{Tools, answer_line, serve};
+use super::{StartOptions, Tools, answer_line, serve};
 
 /// The server as the sessions started before `--tools` run it: the figures' tools alone.
 const VISUALS: Tools = Tools {
@@ -279,6 +279,63 @@ fn set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool()
 
 // 4rtofl/Gasho.Epic#851: data-table, with "table" alone (the Beta feature reply-data-table).
 #[test]
+fn the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone() {
+    let on = Tools {
+        g2rusl: true,
+        ..VISUALS
+    };
+    assert_eq!(on.words(), "visuals,g2rusl");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    let names = |on: Tools| {
+        ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(on), ["visual_guide", "visual_check", "g2_guide", "g2_check"]);
+    assert_eq!(names(VISUALS), ["visual_guide", "visual_check"]);
+    assert_eq!(
+        on.rule(),
+        format!("{}{}", crate::visuals::RULE_TEXT, crate::g2::RULE_TEXT)
+    );
+    assert_eq!(VISUALS.rule(), crate::visuals::RULE_TEXT);
+
+    let call = |on: Tools, name: &str, arguments: Value| {
+        ask_of(
+            on,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
+        )
+    };
+    assert_eq!(call(VISUALS, "g2_check", json!({}))["error"]["code"], -32602);
+    assert_eq!(call(VISUALS, "g2_guide", json!({}))["error"]["code"], -32602);
+    let guide = call(on, "g2_guide", json!({}))["result"]["content"][0]["text"].clone();
+    assert_eq!(guide, json!(crate::g2::guide::guide()));
+
+    let right = call(on, "g2_check", json!({ "source": crate::g2::tests::CHOOSE }))["result"].clone();
+    assert_eq!(right["isError"], false);
+    let ticket = right["structuredContent"]["ticket"].as_str().unwrap();
+    assert_eq!(ticket, g2rusl::ticket(crate::g2::tests::CHOOSE));
+    assert!(
+        right["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("[g2:{ticket}]"))
+    );
+    let wrong = call(
+        on,
+        "g2_check",
+        json!({ "source": "<Card title=\"t\">\n  {none}\n</Card>" }),
+    )["result"]
+        .clone();
+    assert_eq!(wrong["structuredContent"]["ok"], false);
+    assert_eq!(wrong["structuredContent"]["diagnostics"][0]["line"], 2);
+    assert!(!wrong["content"][0]["text"].as_str().unwrap().contains("[g2:"));
+    assert_eq!(call(on, "g2_check", json!({}))["result"]["isError"], true);
+}
+
+#[test]
 fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
     let on = Tools { table: true, ..VISUALS };
     assert_eq!(on.words(), "visuals,table");
@@ -317,4 +374,110 @@ fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
     let off = check(VISUALS);
     assert_eq!(off["ok"], false);
     assert_eq!(off["errors"][0]["path"], "component");
+}
+
+// 4rtofl/Gasho.Daemon#430, 10: with "browser" alone, and none of them by itself
+#[test]
+fn the_browser_tools_are_served_with_browser_alone() {
+    use crate::browser::tools as browser;
+    let on = Tools {
+        browser: true,
+        ..VISUALS
+    };
+    assert_eq!(on.words(), "visuals,browser");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    assert!(on.rule().ends_with(browser::RULE_TEXT) && !VISUALS.rule().contains(browser::RULE_TEXT));
+    let served = |tools: Tools| {
+        let a = ask_of(tools, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        let list = a["result"]["tools"].as_array().unwrap().clone();
+        list.iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let has = |tools: Tools| browser::NAMES.iter().all(|n| served(tools).iter().any(|s| s == n));
+    assert!(has(on));
+    assert!(!served(Tools::ALL).iter().any(|n| n.starts_with("browser_")));
+    // Beside the interactive cards of a reply, each has its own.
+    let both = Tools { g2rusl: true, ..on };
+    assert_eq!(both.words(), "visuals,browser,g2rusl");
+    assert_eq!(Tools::of_args(&["--tools".into(), both.words()]), both);
+    let cards = ["g2_guide", "g2_check"];
+    assert!(has(both) && cards.iter().all(|n| served(both).iter().any(|s| s == n)));
+    assert!(both.rule().contains(browser::RULE_TEXT) && both.rule().contains(crate::g2::RULE_TEXT));
+    // Started again: its own, whatever one started now has.
+    assert!(on.again(Tools::ALL).browser && !Tools::ALL.again(on).browser);
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and their paragraph of the rule, with "orchestration" alone: a session
+// whose start did not ask for them is given what it was given before.
+#[test]
+fn the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone() {
+    let now = Tools {
+        screen: true,
+        ..Tools::ALL
+    };
+    let on = now.asked(&StartOptions {
+        orchestration: true,
+        ..StartOptions::default()
+    });
+    let off = now.asked(&StartOptions::default());
+    assert_eq!(off, now);
+    assert_eq!(on.words(), format!("{},orchestration", off.words()));
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    let names = |on: Tools| -> Vec<String> {
+        ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(!names(off).iter().any(|n| n.starts_with("orchestration")));
+    let mut with = names(off);
+    with.extend(crate::orchestration::NAMES.map(String::from));
+    assert_eq!(names(on), with);
+    assert!(!off.rule().contains("orchestration"));
+    assert_eq!(on.rule(), format!("{}{}", off.rule(), crate::orchestration::RULE_TEXT));
+    let call = ask_of(
+        off,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "orchestration_roster", "arguments": {} } }),
+    );
+    assert_eq!(call["error"]["code"], -32602);
+
+    // A session that starts again keeps its own, whatever a session started now is given.
+    assert_eq!(on.again(now), on);
+    assert_eq!(off.again(on), off);
+}
+
+// 4rtofl/Gasho.Daemon#632: Claude Code loads the tools for writing a reply from the start, and the others when it looks
+// for them.
+#[test]
+fn the_tools_for_a_reply_alone_are_marked_to_load_from_the_start() {
+    let on = Tools {
+        screen: true,
+        table: true,
+        g2rusl: true,
+        orchestration: true,
+        ..Tools::ALL
+    };
+    let list = ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"].clone();
+    let list = list.as_array().unwrap();
+    let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, on.names());
+    let (marked, others): (Vec<&Value>, Vec<&Value>) =
+        list.iter().partition(|t| t["_meta"]["anthropic/alwaysLoad"] == true);
+    let mut marked: Vec<&str> = marked.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    marked.sort_unstable();
+    assert_eq!(
+        marked,
+        ["g2_check", "g2_guide", "set_steps", "visual_check", "visual_guide"]
+    );
+    // The others say nothing of it, not even false.
+    assert_eq!(
+        others.len(),
+        crate::senju::tools::NAMES.len() + crate::orchestration::NAMES.len()
+    );
+    for t in others {
+        assert!(t["_meta"].get("anthropic/alwaysLoad").is_none(), "{t}");
+    }
 }

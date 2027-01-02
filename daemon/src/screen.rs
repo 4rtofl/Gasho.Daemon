@@ -335,6 +335,8 @@ pub struct TrustQuestion {
     pub on_yes: bool,
     pub yes_below: bool,
     pub warnings: Vec<String>,
+    /// All of them, none cut: what a person is held to have answered. None when the screen may not show where they begin.
+    pub said: Option<Vec<String>>,
 }
 
 pub fn trust_question(screen: &str) -> Option<TrustQuestion> {
@@ -369,10 +371,12 @@ fn trust_question_with(screen: &str, yes: &Regex) -> Option<TrustQuestion> {
     if lines[yes_end.max(no) + 1..].iter().filter(|l| !l.is_empty()).count() > 3 {
         return None;
     }
+    let (said, whole) = trust_said(&lines[..yes.min(no)]).unwrap_or_default();
     Some(TrustQuestion {
         on_yes: regex!(r"^\s*❯").is_match(lines[yes]),
         yes_below: yes > no,
-        warnings: trust_warnings(&lines[..yes.min(no)]),
+        warnings: said.iter().take(12).map(|w| js_slice(w, 600)).collect(),
+        said: whole.then_some(said),
     })
 }
 
@@ -409,7 +413,9 @@ fn js_slice(s: &str, n: usize) -> String {
 /// From 2.1.358: the paragraphs under the heading "Trust this repository?" (or from the box on, when the heading is not
 /// on the screen), but the line "Learn more". The box has the repository's folder and, for a worktree, a second line
 /// "Opened from …", each a paragraph here.
-fn trust_warnings(lines: &[&str]) -> Vec<String> {
+///
+/// With whether the line they come after is on the screen: without it, more may have scrolled away.
+fn trust_said(lines: &[&str]) -> Option<(Vec<String>, bool)> {
     let old = lines
         .iter()
         .rposition(|l| regex!(r"execute files here\.?\s*$").is_match(l));
@@ -417,19 +423,16 @@ fn trust_warnings(lines: &[&str]) -> Vec<String> {
         Some(_) => regex!(r"^\s*Security guide\s*$").is_match(l),
         None => regex!(r"^\s*Learn more\s*$").is_match(l),
     });
-    let from = match old {
-        Some(start) if link.is_some_and(|l| l > start) => start + 1,
-        Some(_) => return Vec::new(),
-        None => match under_trust_heading(lines) {
-            Some(from) => from,
-            None => return Vec::new(),
-        },
+    let (from, whole) = match old {
+        Some(start) if link.is_some_and(|l| l > start) => (start + 1, true),
+        Some(_) => return None,
+        None => under_trust_heading(lines)?,
     };
     let mut paragraphs = Vec::new();
     let mut current: Vec<String> = Vec::new();
     let mut end_paragraph = |current: &mut Vec<String>| {
         if !current.is_empty() {
-            paragraphs.push(js_slice(&current.join(" "), 600));
+            paragraphs.push(current.join(" "));
             current.clear();
         }
     };
@@ -457,22 +460,22 @@ fn trust_warnings(lines: &[&str]) -> Vec<String> {
             current.push(l.to_string());
         }
     }
-    paragraphs.truncate(12);
-    paragraphs
+    Some((paragraphs, whole))
 }
 
-/// The line under the heading of the trust question of 2.1.358, or the first of its last box without the heading.
-fn under_trust_heading(lines: &[&str]) -> Option<usize> {
+/// The line under the heading of the trust question of 2.1.358, or the first of its last box without the heading; and
+/// whether the heading is there.
+fn under_trust_heading(lines: &[&str]) -> Option<(usize, bool)> {
     let heading = lines
         .iter()
         .rposition(|l| regex!(r"^\s*Trust this (?:folder|repository)(?: and your home folder)?\?\s*$").is_match(l));
     if let Some(heading) = heading {
-        return Some(heading + 1);
+        return Some((heading + 1, true));
     }
     let in_box = |l: &str| l.trim_start().starts_with('│');
     let last = lines.iter().rposition(|l| in_box(l))?;
     let above = lines[..last].iter().rposition(|l| !in_box(l));
-    Some(above.map_or(0, |above| above + 1))
+    Some((above.map_or(0, |above| above + 1), false))
 }
 
 /// Claude Code's question about the MCP servers in a folder's .mcp.json that it has not been told about yet ("New MCP
@@ -667,20 +670,30 @@ pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
     Some((effort, m.get(2).is_some()))
 }
 
+/// Plan mode, by the name `--permission-mode` and the hooks give it.
+pub const PLAN: &str = "plan";
+
 /// The permission mode Claude Code shows under the prompt box ("⏸ manual mode on · ? for shortcuts", "⏵⏵ accept edits
 /// on (shift+tab to cycle)"), by the name `--permission-mode` takes. A status line can be drawn there too. None when the
 /// screen does not show one of these: "bypass permissions" is left out on purpose, as starting in it asks for a
 /// confirmation that nobody would answer (permissionModeShown in managed.ts).
 pub fn permission_mode_shown(screen: &str) -> Option<&'static str> {
+    mode_shown(screen).filter(|m| *m != "bypassPermissions")
+}
+
+/// permission_mode_shown, with "bypassPermissions" too.
+pub fn mode_shown(screen: &str) -> Option<&'static str> {
     let lines = screen_lines(screen);
     let (_, bottom) = prompt_box(&lines)?;
     lines[bottom + 1..].iter().find_map(|line| {
-        let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask) on\b").captures(line)?;
+        let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask|bypass permissions) on\b")
+            .captures(line)?;
         Some(match &m[1] {
             "manual mode" => "manual",
             "accept edits" => "acceptEdits",
-            "plan mode" => "plan",
+            "plan mode" => PLAN,
             "auto mode" => "auto",
+            "bypass permissions" => "bypassPermissions",
             _ => "dontAsk",
         })
     })

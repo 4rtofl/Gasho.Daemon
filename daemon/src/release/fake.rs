@@ -192,9 +192,17 @@ pub fn release(version: &str, c: Contents) -> Release {
         b.append(&h, body).unwrap();
     };
     let prints = c.prints.unwrap_or(version);
-    add("gasho-daemon", 0o755, format!("#!/bin/sh\necho {prints}\n").as_bytes());
+    let program = |name: &str| gasho_os::fs::program_file(name);
+    add(
+        &program("gasho-daemon"),
+        0o755,
+        format!("#!/bin/sh\necho {prints}\n").as_bytes(),
+    );
     if !c.no_terminal_host {
-        add("gasho-terminal-host", 0o755, b"#!/bin/sh\n");
+        add(&program("gasho-terminal-host"), 0o755, b"#!/bin/sh\n");
+    }
+    if cfg!(windows) {
+        add(&program("gasho-daemon-service"), 0o755, b"");
     }
     add(
         "claude-plugin/.claude-plugin/plugin.json",

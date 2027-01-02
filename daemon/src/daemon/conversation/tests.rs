@@ -66,6 +66,7 @@ fn daemon_of(dir: &Path, claude_bin: &str, mock_home: Option<PathBuf>) -> (Arc<D
         server: None,
         machine_id: "m".into(),
         token: "t".into(),
+        direct: false,
         hook_port: 0,
         hook_secret: None,
         claude_dir: dir.join("claude"),
@@ -211,15 +212,23 @@ async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it
         session_id: "s1".into(),
         path: String::new(),
     });
+    d.on_hub_message(HubToDaemon::MediaGet {
+        request_id: "r3".into(),
+        session_id: "s1".into(),
+        path: agents.to_string_lossy().into_owned(),
+        offset: Int(0),
+        length: Int(1),
+    });
     let answers = tokio::time::timeout(
         Duration::from_secs(10),
-        first_of(&mut sent, &["transcript.page", "dir"]),
+        first_of(&mut sent, &["transcript.page", "dir", "media"]),
     )
     .await
     .expect("the answers");
     let page = &answers["transcript.page"];
     assert_eq!((page["error"].clone(), page["total"].clone()), (Value::Null, json!(10)));
     assert_eq!(answers["dir"]["error"], Value::Null);
+    assert_eq!(answers["media"]["error"], Value::Null, "a file in the session's folder");
 }
 
 #[tokio::test(start_paused = true)]
@@ -472,11 +481,19 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
     for (name, bytes) in &files {
         std::fs::write(work.join(name), bytes).unwrap();
     }
-    std::fs::write(work.join("secret.txt"), b"x").unwrap();
+    // Claude sends files from anywhere: its scratchpad is out of the session's folder.
+    let scratchpad = dir.join("scratchpad");
+    std::fs::create_dir_all(&scratchpad).unwrap();
+    std::fs::write(scratchpad.join("sent.zip"), b"PK").unwrap();
+    std::fs::write(scratchpad.join("secret.txt"), b"x").unwrap();
+    std::os::unix::fs::symlink(scratchpad.join("sent.zip"), work.join("latest.zip")).unwrap();
+    let scratchpad_s = scratchpad.to_string_lossy().into_owned();
     let work_s = work.to_string_lossy().into_owned();
     let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
         "type": "tool_use", "id": "f1", "name": "SendUserFile",
-        "input": { "files": ["a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png"] }
+        "input": { "files": [
+            "a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png", format!("{scratchpad_s}/sent.zip"), "latest.zip"
+        ] }
     }] } });
     std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
 
@@ -499,15 +516,200 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
         assert_eq!(mime, want, "{name}");
         assert!(got == *bytes, "{name}: the bytes differ");
     }
-    // A file the conversation did not send is not read, though it is next to them.
-    let m = media_of(&d, &mut sent, &format!("{work_s}/secret.txt"), 0).await;
+    // Out of the session's folder, and by a link there that points out of it.
+    for path in [format!("{scratchpad_s}/sent.zip"), format!("{work_s}/latest.zip")] {
+        let (_, got) = whole_of(&d, &mut sent, &path).await;
+        assert_eq!(got, b"PK", "{path}");
+    }
+    // A file the conversation did not send is not read, though it is next to one it sent.
+    let m = media_of(&d, &mut sent, &format!("{scratchpad_s}/secret.txt"), 0).await;
     assert_eq!(
         (m["media"].clone(), m["error"].clone()),
-        (
-            Value::Null,
-            json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。")
-        )
+        (Value::Null, json!(NOT_SHOWN))
     );
+}
+
+/// Why media.get reads no file that is neither sent, attached nor in the session's folder.
+const NOT_SHOWN: &str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。";
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("out")).unwrap();
+    // More than one part.
+    let zip: Vec<u8> = (0..(crate::media::MAX_MEDIA_PART as usize + 123))
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    std::fs::write(work.join("out/資料 1.zip"), &zip).unwrap();
+    std::os::unix::fs::symlink("out", work.join("latest")).unwrap();
+    // An image kept by another name, as some tools keep the files of a folder.
+    std::fs::write(work.join("out/3f2a"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::os::unix::fs::symlink("3f2a", work.join("out/logo.png")).unwrap();
+    // A session started in a folder by a link to it, as one in /tmp is on macOS.
+    std::os::unix::fs::symlink(&work, dir.join("linked")).unwrap();
+    // A name written on another OS, which is no UTF-8 (macOS takes none).
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"\x8e\x91\x97\xbf.zip");
+        std::fs::write(work.join(name), b"PK").unwrap();
+        std::os::unix::fs::symlink(name, work.join("old.zip")).unwrap();
+    }
+    for (cwd, other) in [("work", "linked"), ("linked", "work")] {
+        let [cwd, other] = [cwd, other].map(|folder| dir.join(folder).to_string_lossy().into_owned());
+        let (d, mut sent) = daemon(dir);
+        follow_s1(&d, &cwd).await;
+        // By its own path, by a link that stays in the folder, and by the folder's other path.
+        for path in [
+            format!("{cwd}/out/資料 1.zip"),
+            format!("{cwd}/latest/資料 1.zip"),
+            format!("{other}/out/資料 1.zip"),
+        ] {
+            let (mime, got) = whole_of(&d, &mut sent, &path).await;
+            assert_eq!(mime, "application/octet-stream", "{path}");
+            assert!(got == zip, "{path}: the bytes differ");
+            let m = media_of(&d, &mut sent, &path, crate::media::MAX_MEDIA_PART).await;
+            assert_eq!(m["media"]["size"], json!(zip.len()), "{path}");
+            assert_eq!(m["media"]["offset"], json!(crate::media::MAX_MEDIA_PART), "{path}");
+            assert!(m["media"]["mtime"].as_i64().unwrap() > 0, "{path}");
+        }
+        let (mime, _) = whole_of(&d, &mut sent, &format!("{cwd}/out/logo.png")).await;
+        assert_eq!(mime, "image/png", "by the name asked for");
+        #[cfg(target_os = "linux")]
+        assert_eq!(whole_of(&d, &mut sent, &format!("{cwd}/old.zip")).await.1, b"PK");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test(start_paused = true)]
+async fn a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (work, attachments) = (dir.join("work"), dir.join("attachments").join("s1"));
+    for folder in [&work, &attachments] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("a.zip"), b"PK").unwrap();
+    }
+    let work_s = work.to_string_lossy().into_owned();
+    // No refresh runs.
+    let (d, mut sent) = daemon(dir);
+    // It had the id s0 before /clear, by which the Gasho server goes on asking for the rest of a file.
+    let mut s1 = crate::managed::ManagedSession::new("s1", "t1", 0, &work_s, "s1");
+    s1.previous_ids = Some(vec!["s0".into()]);
+    d.managed().add(s1);
+    d.codex.wait_for_tests("thread-1", &work_s, "一つ目");
+    let ask = |session: &str, path: &Path| {
+        d.on_hub_message(HubToDaemon::MediaGet {
+            request_id: "r".into(),
+            session_id: session.into(),
+            path: path.to_string_lossy().into_owned(),
+            offset: Int(0),
+            length: Int(2),
+        });
+        tokio::time::Instant::now()
+    };
+    // What the user attached, and a file in the folder of a session started from Gasho or of one of Codex, which are
+    // known without a refresh.
+    for (session, folder) in [("s1", &attachments), ("s1", &work), ("s0", &work), ("thread-1", &work)] {
+        let at = ask(session, &folder.join("a.zip"));
+        let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
+        assert_eq!(m["media"]["size"], json!(2), "{session}: {m}");
+        assert!(at.elapsed() < FIRST_REFRESH_WAIT, "{session}");
+    }
+    // The Gasho server waits 15 s for an answer.
+    const GIVEN_UP: Duration = Duration::from_secs(15);
+    let at = ask("s2", &work.join("a.zip"));
+    let m = first_of(&mut sent, &["media"]).await.remove("media").unwrap();
+    assert_eq!(m["notFound"], json!(true), "{m}");
+    assert!((FIRST_REFRESH_WAIT..GIVEN_UP).contains(&at.elapsed()));
+
+    // One the refresh comes to meanwhile, whose long transcript it reads for longer: its folder is known.
+    ask("s3", &work.join("a.zip"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s3".into(), new_session_for_tests("s3", &work_s));
+    d.conversation("s3");
+    let (_reading, ended) = tokio::sync::watch::channel(());
+    d.reading.first_reads.lock().unwrap().insert("s3".into(), ended);
+    let answer = tokio::time::timeout(GIVEN_UP - Duration::from_secs(1), first_of(&mut sent, &["media"])).await;
+    let m = answer
+        .expect("not waited for till its transcript is read")
+        .remove("media")
+        .unwrap();
+    assert_eq!(m["media"]["size"], json!(2), "{m}");
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn nothing_out_of_the_sessions_folder_is_read() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    // The name of the second begins with the name of the session's folder.
+    for folder in ["outside", "work-old"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join("a.zip"), b"PK").unwrap();
+    }
+    symlink(dir.join("outside/a.zip"), work.join("file-link.zip")).unwrap();
+    symlink(dir.join("outside"), work.join("folder-link")).unwrap();
+    let (at, work_s) = (dir.to_string_lossy().into_owned(), work.to_string_lossy().into_owned());
+    let (d, mut sent) = daemon(dir);
+    follow_s1(&d, &work_s).await;
+    for path in [
+        format!("{at}/outside/a.zip"),
+        format!("{at}/work-old/a.zip"),
+        format!("{work_s}/../outside/a.zip"),
+        format!("{work_s}/sub/../../outside/a.zip"),
+        format!("{work_s}/file-link.zip"),
+        format!("{work_s}/folder-link/a.zip"),
+        // Whether a file is there is not told of one out of the folder.
+        format!("{at}/outside/gone.zip"),
+    ] {
+        let m = media_of(&d, &mut sent, &path, 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone(), m["notFound"].clone()),
+            (Value::Null, json!(NOT_SHOWN), Value::Null),
+            "{path}"
+        );
+    }
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn a_file_gone_from_the_sessions_folder_is_not_found_and_a_folder_or_a_fifo_in_it_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let fifo = std::ffi::CString::new(work.join("pipe.zip").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let work_s = work.to_string_lossy().into_owned();
+    let (d, mut sent) = daemon(dir);
+    follow_s1(&d, &work_s).await;
+    let m = media_of(&d, &mut sent, &format!("{work_s}/gone.zip"), 0).await;
+    assert_eq!(
+        (m["error"].clone(), m["notFound"].clone()),
+        (json!("ファイルがありません（消されたか、移された）。"), json!(true))
+    );
+    // media_of gives up when no answer comes.
+    for name in ["sub", "pipe.zip"] {
+        let m = media_of(&d, &mut sent, &format!("{work_s}/{name}"), 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone()),
+            (Value::Null, json!("ふつうのファイルではありません。")),
+            "{name}"
+        );
+    }
+    let m = media_of(&d, &mut sent, &work_s, 0).await;
+    assert_eq!(m["media"], Value::Null, "the session's folder itself");
 }
 
 // The mock of Claude Code (mock_agents/claude.rs) sends its sample files as Claude Code does: the files it put in
@@ -650,8 +852,9 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
     std::fs::write(at("s1", "20261208T090000-1-shot.png"), &png).unwrap();
     std::fs::write(at("s0", "20261207T090000-1-old.png"), &png).unwrap();
     std::fs::write(at("s2", "20261208T090000-1-other.png"), &png).unwrap();
-    std::fs::write(work.join("secret.png"), &png).unwrap();
-    symlink(work.join("secret.png"), at("s1", "link.png")).unwrap();
+    let secret = dir.join("secret.png").to_string_lossy().into_owned();
+    std::fs::write(&secret, &png).unwrap();
+    symlink(&secret, at("s1", "link.png")).unwrap();
     symlink(attachments.join("s2"), at("s1", "sub")).unwrap();
     let work_s = work.to_string_lossy().into_owned();
     let message = json!({ "type": "user", "cwd": work_s, "message": {
@@ -678,10 +881,9 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
         assert_eq!((mime.as_str(), got), ("image/png", png.clone()), "{path}");
     }
     // Another session's, one out of the folders, and those a ".." or a link takes out of them.
-    let refused = json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。");
     for path in [
         at("s2", "20261208T090000-1-other.png"),
-        format!("{work_s}/secret.png"),
+        secret,
         format!("{}/../s2/20261208T090000-1-other.png", at("s1", "")),
         at("s1", "link.png"),
         format!("{}/20261208T090000-1-other.png", at("s1", "sub")),
@@ -689,7 +891,7 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
         let m = media_of(&d, &mut sent, &path, 0).await;
         assert_eq!(
             (m["media"].clone(), m["error"].clone()),
-            (Value::Null, refused.clone()),
+            (Value::Null, json!(NOT_SHOWN)),
             "{path}"
         );
     }
@@ -1403,4 +1605,141 @@ async fn a_follow_that_comes_while_the_transcript_is_first_read_does_not_read_it
     assert_eq!(title().as_deref(), Some("t999"));
     following.await.unwrap();
     assert_eq!(d.transcript_opened_for_tests("s1").await, 1);
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+/// The records Claude Code writes of a call of g2_check with `source`, its answer, and a reply that places it.
+fn card_records(n: usize, source: &str) -> [String; 3] {
+    let (id, said) = (format!("toolu_{n}"), crate::g2::check::answer(source).0);
+    [
+        json!({"type": "assistant", "uuid": format!("c{n}"), "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": id, "name": "mcp__gasho__g2_check", "input": {"source": source}}]}}),
+        json!({"type": "user", "uuid": format!("d{n}"), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": said}]}]}}),
+        json!({"type": "assistant", "uuid": format!("e{n}"), "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "text", "text": crate::g2::tests::reply(source)}]}}),
+    ]
+    .map(|r| r.to_string())
+}
+
+/// The cards of the entry `uuid` among `entries`, as they are sent: (their texts, whether each has its words).
+fn cards_sent(entries: &Value, uuid: &str) -> Vec<(String, bool)> {
+    let e = entries.as_array().unwrap().iter().find(|e| e["uuid"] == uuid).unwrap();
+    let block = &e["blocks"][0];
+    block["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            assert!(
+                block["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("[g2:{}]", c["ticket"].as_str().unwrap()))
+            );
+            (
+                c["source"].as_str().unwrap().to_string(),
+                !c["words"].as_str().unwrap().is_empty(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_with_a_ticket_its_session_passed_is_sent_with_the_whole_text_also_opened_again_and_in_a_fork() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("claude/projects/p/s1.jsonl");
+    let (d, mut sent, _) = following_s1(tmp.path()).await;
+    // Appended as it is written: a text longer than what is shown of a tool's input is whole.
+    assert!(BIKE.chars().count() > 2000);
+    for line in card_records(1, BIKE) {
+        append_line(&file, &line);
+    }
+    // A ticket of another session's text, and one of none.
+    let other = json!({"type": "assistant", "uuid": "o1", "message": {"model": "claude-opus-5-5", "content": [
+        {"type": "text", "text": format!("{}\n\n[g2:zzzzzz]", crate::g2::tests::reply(CHOOSE))}]}});
+    append_line(&file, &other.to_string());
+    d.on_hook(&json!({"hook_event_name": "Stop", "session_id": "s1", "cwd": "/w"}));
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    let told: Vec<Value> = sent_of(&mut sent, &["transcript.append"])
+        .into_iter()
+        .flat_map(|m| m["entries"].as_array().unwrap().clone())
+        .collect();
+    let told = json!(told);
+    let whole = vec![(BIKE.to_string(), true)];
+    assert_eq!(cards_sent(&told, "e1"), whole);
+    assert_eq!(cards_sent(&told, "o1"), []);
+    let placed = told.as_array().unwrap().iter().find(|e| e["uuid"] == "o1").unwrap()["blocks"][0].clone();
+    assert!(placed.get("cards").is_none());
+    assert!(placed["text"].as_str().unwrap().contains("[g2:zzzzzz]"));
+
+    let page = page_of(&d, &mut sent, None).await["entries"].clone();
+    assert_eq!(cards_sent(&page, "e1"), whole);
+    assert_eq!(cards_sent(&page, "o1"), []);
+
+    // gasho-daemon started again reads them from the record; so does a fork, whose transcript has the records copied.
+    let again = tempfile::tempdir().unwrap();
+    let copied = again.path().join("claude/projects/p");
+    std::fs::create_dir_all(&copied).unwrap();
+    std::fs::copy(&file, copied.join("s1.jsonl")).unwrap();
+    let (d, mut sent) = daemon(again.path());
+    follow_s1(&d, &again.path().to_string_lossy()).await;
+    let page = page_of(&d, &mut sent, None).await["entries"].clone();
+    assert_eq!(cards_sent(&page, "e1"), whole);
+    assert_eq!(cards_sent(&page, "o1"), []);
+}
+
+// 4rtofl/Gasho.Epic#1273: gasho-daemon says it takes file.get's `encoding`, and reads the file in it.
+#[tokio::test]
+async fn a_file_of_the_sessions_folder_is_read_in_the_encoding_that_file_get_asks_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("sjis.txt"), b"\x93\xfa\x96\x7b\x8c\xea").unwrap();
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work.to_string_lossy()));
+    let mut next = async |kind: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == kind {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("a message of the kind")
+    };
+    d.emit_capabilities();
+    assert_eq!(next("capabilities").await["canReadFileEncodings"], true);
+
+    let ask = |encoding: Value| {
+        let mut m = json!({ "type": "file.get", "requestId": "r", "sessionId": "s1", "path": "sjis.txt" });
+        if !encoding.is_null() {
+            m["encoding"] = encoding;
+        }
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+    };
+    ask(json!("auto"));
+    let file = next("file").await["file"].clone();
+    assert_eq!(
+        (&file["text"], &file["encoding"]),
+        (&json!("日本語"), &json!("Shift_JIS"))
+    );
+    ask(Value::Null);
+    let file = next("file").await["file"].clone();
+    assert_eq!((&file["binary"], &file["encoding"]), (&json!(true), &Value::Null));
+    ask(json!("latin1"));
+    let refused = next("file").await;
+    assert_eq!(
+        (&refused["file"], &refused["error"]),
+        (&Value::Null, &json!("この文字コードでは読めません：latin1"))
+    );
 }

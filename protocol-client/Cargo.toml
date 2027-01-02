@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-client-protocol"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The types of the messages between a screen's app and gasho-hub, made from Gasho.Daemon's protocol/schema/protocol.ts"
+
+[lib]
+# The comments of the generated types are the prose of protocol.ts: what is indented in it is no example in Rust.
+doctest = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

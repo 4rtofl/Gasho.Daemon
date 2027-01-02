@@ -101,6 +101,31 @@ async fn what_a_part_changes_outside_a_write_method_is_told_for_the_operations_l
     assert_eq!(h.operations_told(8).await, told(None));
 }
 
+// 4rtofl/Gasho.Daemon#637: a name so long that what is told is cut within it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_name_of_a_session_is_cut_where_it_is_told_and_is_not_kept_in_the_files_of_the_log() {
+    let Some(mut h) = running("2.2", &CHANGES).await else {
+        return;
+    };
+    let name = format!("Coho の買収{}", "（極秘）".repeat(60));
+    {
+        let mut sessions = h.host.sessions.lock().unwrap();
+        sessions[0].title = Some(name.clone());
+        sessions[0].cwd = "/w/of-a-long-name".into();
+    }
+    act(&h, "e1", "change-all").await;
+    let told: Vec<String> = h.operations_told(8).await.into_iter().map(|(s, _)| s).collect();
+    let whole = format!("セッションに送信：{name}（/w/of-a-long-name）");
+    let cut: String = whole.chars().take(199).chain(['…']).collect();
+    assert_eq!(told[4], cut);
+    crate::util::assert_logged(
+        &format!("plugin probe: {cut}"),
+        "plugin probe: セッションに送信：…（/w/of-a-long-name）",
+    );
+    assert_eq!(crate::util::kept_with("Coho"), Vec::<String>::new());
+    assert_eq!(crate::util::kept_with("極秘"), Vec::<String>::new());
+}
+
 // 8: the Gasho server logs the call of a "write" method itself; an older part is as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_write_method_or_an_older_part_changes_is_not_told() {

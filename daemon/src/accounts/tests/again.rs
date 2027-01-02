@@ -398,3 +398,84 @@ async fn a_renewal_that_cannot_be_saved_leaves_the_row_its_login() {
     assert_eq!(folders(&t, Agent::Claude), rows);
     assert!(claude_login(&t, &t.accounts, &id).contains("token-old"));
 }
+
+/// The account `id` added from Gasho is offered `models` from now on (None: Claude Code does not answer).
+fn row_is_offered(t: &Setup, id: &str, models: Option<&str>) {
+    // The fake finds them by the name its folder is given by now (on macOS, another one after a renewal).
+    let dir = PathBuf::from(&t.accounts.env(Agent::Claude, id)[0].1);
+    let file = dir.join(format!("models-{}.jsonl", dir.file_name().unwrap().display()));
+    match models {
+        Some(m) => std::fs::write(file, format!("{}\n", crate::model_catalog::tests::reply(m))).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// How many times Claude Code was asked for the models of an account added from Gasho.
+fn reads_of_rows(t: &Setup) -> usize {
+    let calls = claude_calls(t);
+    calls
+        .iter()
+        .filter(|c| c.starts_with("-p --input-format|") && !c.ends_with("|none"))
+        .count()
+}
+
+// 4rtofl/Gasho.Epic#1442
+#[tokio::test]
+async fn logging_in_again_has_the_models_read_again_at_once_and_the_cvp_judged_by_them() {
+    use crate::model_catalog::tests::MODELS_2_1_353;
+    let t = Setup::new();
+    claude_in(&t, "acc-1", "org-1", "token-old").await.unwrap();
+    let id = added(&t, Agent::Claude).remove(0);
+    row_is_offered(&t, &id, Some(WITHOUT_MYTHOS));
+    read_models(&t.accounts, NOW).await;
+    assert_eq!(told_cvp(&t.accounts, &id), Some(false));
+
+    // The same email address and plan, a moment later.
+    claude_in(&t, "acc-1", "org-1", "token-new").await.unwrap();
+    row_is_offered(&t, &id, Some(MODELS_2_1_353));
+    assert!(read_models(&t.accounts, NOW + 1).await);
+    assert_eq!(told_cvp(&t.accounts, &id), Some(true));
+    assert_eq!(saved_cvp(&t), json!([id]));
+    // Once: then a day later, as before.
+    let reads = reads_of_rows(&t);
+    assert!(!read_models(&t.accounts, NOW + 2).await);
+    assert_eq!(reads_of_rows(&t), reads);
+
+    // Its login over, it is out; logged in again, it is judged again.
+    let login = t.accounts.dir(Agent::Claude, &id).join(".credentials.json");
+    std::fs::remove_file(login).unwrap();
+    assert!(read_models(&t.accounts, NOW + 3).await);
+    assert_eq!(told_cvp(&t.accounts, &id), Some(false));
+    claude_in(&t, "acc-1", "org-1", "token-newer").await.unwrap();
+    row_is_offered(&t, &id, Some(MODELS_2_1_353));
+    assert!(read_models(&t.accounts, NOW + 4).await);
+    assert_eq!(told_cvp(&t.accounts, &id), Some(true));
+}
+
+// 4rtofl/Gasho.Epic#1442
+#[tokio::test]
+async fn logging_in_again_keeps_the_cvp_of_the_same_person_while_the_models_cannot_be_read() {
+    let t = Setup::new();
+    claude_in(&t, "acc-1", "org-1", "token-old").await.unwrap();
+    let id = added(&t, Agent::Claude).remove(0);
+    // The email address the account had, which the person changed since.
+    let login = t.accounts.dir(Agent::Claude, &id).join(".credentials.json");
+    std::fs::write(login, r#"{"email":"before@example.com"}"#).unwrap();
+    row_is_offered(&t, &id, Some(crate::model_catalog::tests::MODELS_2_1_353));
+    read_models(&t.accounts, NOW).await;
+    assert_eq!(told_cvp(&t.accounts, &id), Some(true));
+
+    for (n, token) in ["token-new", "token-newer"].into_iter().enumerate() {
+        claude_in(&t, "acc-1", "org-1", token).await.unwrap();
+        row_is_offered(&t, &id, None);
+        let reads = reads_of_rows(&t);
+        read_models(&t.accounts, NOW + 1 + n as i64).await;
+        assert_eq!(reads_of_rows(&t), reads + 1);
+        let emails: Vec<_> = t.listed(Agent::Claude).accounts.into_iter().map(|a| a.email).collect();
+        assert_eq!(emails[1].as_deref(), Some("same@example.com"));
+        assert_eq!(told_cvp(&t.accounts, &id), Some(true));
+        assert_eq!(saved_cvp(&t), json!([id]));
+    }
+}

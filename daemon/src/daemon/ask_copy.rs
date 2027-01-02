@@ -11,6 +11,9 @@
 // of Gasho's (Daemon::runs_for_plugin). What it makes outside that folder is written down there first (copy.json), so
 // that the next gasho-daemon removes it when this one ends in the middle (Daemon::sweep_copies). A copy holds the lock
 // of its folder (`lock`), which goes with its gasho-daemon: a folder still locked is another gasho-daemon's, at work.
+//
+// The tests run stand-ins for claude, codex and agy, with no session at work. They do not notice when a new version of
+// a real one leaves the copy's conversation somewhere else, or stops the session that is asked about.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,13 +30,13 @@ use crate::claude_tmp::is_session_id;
 use crate::history::project_dir_name;
 use crate::log;
 use crate::managed::random_uuid;
-use crate::util::is_inside;
+use crate::util::{aside, is_inside};
 
 mod agy;
 mod claude;
 mod codex;
 mod proc;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The copies that run at once, of all the plugins together: the others wait for their turn, within their time.
@@ -242,6 +245,11 @@ pub(crate) struct AskCopies {
 }
 
 impl AskCopies {
+    /// Whether none is asked, nor waits to be.
+    pub(super) fn is_idle(&self) -> bool {
+        self.slots.available_permits() == MAX_COPIES
+    }
+
     pub(super) fn new(plugin_data_dir: &Path) -> AskCopies {
         AskCopies {
             root: plugin_data_dir.join(FOLDER),
@@ -259,13 +267,11 @@ impl AskCopies {
 
     /// Makes the folder of a copy: its real path, and its lock, held until the copy is cleaned up.
     fn make(&self) -> std::io::Result<(PathBuf, std::fs::File)> {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700).create(&self.root)?;
-        let root = self.root.canonicalize()?;
+        gasho_os::fs::create_private_dir_all(&self.root)?;
+        let root = gasho_os::fs::real_path(&self.root)?;
         let _ = self.real_root.set(root.clone());
         let dir = root.join(random_uuid());
-        builder.recursive(false).create(&dir)?;
+        gasho_os::fs::create_private_dir(&dir)?;
         let locked = std::fs::File::create(dir.join(LOCK)).and_then(|lock| {
             lock.try_lock().map_err(std::io::Error::from)?;
             Ok(lock)
@@ -303,7 +309,10 @@ async fn clean_up(dir: &Path, left: &Left, claude_dir: &Path, agy: Option<(&RunS
     if let (Some(conversation), Some((spec, homes))) = (&left.agy_conversation, agy)
         && let Err(e) = agy::clean(conversation, spec, homes, dir).await
     {
-        log!("could not remove the conversation {conversation} of a copy {e}");
+        log!(
+            "could not remove the conversation {conversation} of a copy {e}",
+            e = aside(&e)
+        );
         done = false;
     }
     if done || !keep {
@@ -462,7 +471,7 @@ impl Daemon {
     /// Removes what the copies left that a gasho-daemon ended in the middle of (when this one starts). A folder that is
     /// not of a copy's shape, or whose copy runs, is left as it is.
     pub(super) async fn sweep_copies(&self) {
-        let Ok(root) = self.ask_copies.root.canonicalize() else {
+        let Ok(root) = gasho_os::fs::real_path(&self.ask_copies.root) else {
             return;
         };
         let _ = self.ask_copies.real_root.set(root.clone());

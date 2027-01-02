@@ -23,6 +23,17 @@ export const ROOT = path.resolve(import.meta.dirname, "..");
 export const NATIVE_DIR = path.join(ROOT, "native");
 /** The programs of a release, side by side in each folder of native/ (and at the top of each tarball). */
 export const BINARIES = ["gasho-daemon", "gasho-terminal-host"];
+/** gasho-plugin-host for Windows, which gasho-hub runs beside itself there (4rtofl/Gasho.Hub#469): a file of its own in a
+ * release. For macOS and Linux, Gasho.Hub's release builds it from this source. */
+export const PLUGIN_HOST = "gasho-plugin-host";
+export const isWindows = (platform: string): boolean => platform.startsWith("windows-");
+/** The file of the program `name` on `platform`. */
+export const programFile = (name: string, platform: string): string => (isWindows(platform) ? `${name}.exe` : name);
+/** The files of the programs of gasho-daemon's tarball for `platform`: on Windows, gasho-daemon-service too, which keeps
+ * gasho-daemon running there (docs/windows.md). */
+export const programsOf = (platform: string): string[] => [...BINARIES, ...(isWindows(platform) ? ["gasho-daemon-service"] : [])].map((b) => programFile(b, platform));
+/** This machine, as a release names it. */
+export const MACHINE = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
 /** Beside the programs: the sourceHash they were built from. */
 export const SOURCE_FILE = "source";
 /** The machines a release has a tarball for (as Node.js names them), and Rust's target for each. */
@@ -30,6 +41,8 @@ export const RELEASE_TARGETS: Record<string, string> = {
   "darwin-arm64": "aarch64-apple-darwin",
   // musl, linked statically: it runs whatever glibc the machine has.
   "linux-x64": "x86_64-unknown-linux-musl",
+  // With the C runtime linked in (build below): it runs on a Windows without Visual C++'s redistributable.
+  "windows-x64": "x86_64-pc-windows-msvc",
 };
 /** What the programs are built from: the workspace's files, and those of the crates of gasho-daemon and
  * gasho-terminal-host, with the crates of this repository they depend on (release.test.ts looks for one left out), but
@@ -42,8 +55,22 @@ export const SOURCES = [
   // It embeds the mock agents' scenarios and samples.
   "daemon/build.rs",
   "daemon/src",
+  "g2rusl/Cargo.toml",
+  "g2rusl/src",
+  // Of its fixtures, the good ones: g2_guide's examples are among them (daemon/src/g2/guide.rs).
+  "g2rusl/fixtures/good",
+  "log/Cargo.toml",
+  "log/src",
+  "os/Cargo.toml",
+  "os/src",
+  "plugin-host/Cargo.toml",
+  "plugin-host/src",
+  "service/Cargo.toml",
+  "service/src",
   "terminal-host/Cargo.toml",
   "terminal-host/src",
+  "machine/Cargo.toml",
+  "machine/src",
   "protocol/Cargo.toml",
   "protocol/src",
   "wasm-host/Cargo.toml",
@@ -80,27 +107,29 @@ export function cargoProfile(env: NodeJS.ProcessEnv): { args: string[]; dir: str
 function build(platform: string, target: string | undefined): void {
   // The build (the crates' build scripts) does not see the secrets of the signature: sign.ts alone reads them.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !(APPLE_SECRETS as readonly string[]).includes(k)));
+  if (isWindows(platform)) env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static";
   if (target) execFileSync("rustup", ["target", "add", target], { stdio: "inherit", cwd: ROOT, env });
   const profile = cargoProfile(process.env);
-  const args = ["build", ...profile.args, "--locked", "-p", "gasho-daemon", "-p", "gasho-terminal-host", ...(target ? ["--target", target] : [])];
+  const args = ["build", ...profile.args, "--locked", "-p", "gasho-daemon", "-p", "gasho-terminal-host", ...(isWindows(platform) ? ["-p", "gasho-daemon-service", "-p", PLUGIN_HOST] : []), ...(target ? ["--target", target] : [])];
   execFileSync("cargo", args, { stdio: "inherit", cwd: ROOT, env });
   const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR) : path.join(ROOT, "target");
   const dir = path.join(NATIVE_DIR, platform);
   fs.mkdirSync(dir, { recursive: true });
-  for (const name of BINARIES) {
+  const files = [...programsOf(platform), ...(isWindows(platform) ? [programFile(PLUGIN_HOST, platform)] : [])];
+  for (const name of files) {
     const built = path.join(targetDir, ...(target ? [target] : []), profile.dir, name);
     fs.copyFileSync(built, path.join(dir, name));
     fs.chmodSync(path.join(dir, name), 0o755);
   }
   if (platform.startsWith("darwin-")) signRelease(dir);
   fs.writeFileSync(path.join(dir, SOURCE_FILE), `${sourceHash()}\n`);
-  console.log(`built ${BINARIES.map((b) => path.relative(process.cwd(), path.join(dir, b))).join(", ")}`);
+  console.log(`built ${files.map((b) => path.relative(process.cwd(), path.join(dir, b))).join(", ")}`);
 }
 
 if (import.meta.main) {
   const platform = process.argv[2];
   if (platform === undefined) {
-    build(`${process.platform}-${process.arch}`, undefined);
+    build(MACHINE, undefined);
   } else if (RELEASE_TARGETS[platform]) {
     build(platform, RELEASE_TARGETS[platform]);
   } else {

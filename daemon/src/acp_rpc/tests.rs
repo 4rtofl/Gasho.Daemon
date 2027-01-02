@@ -84,7 +84,7 @@ fn level_after(level: &str, model: &str) -> String {
 pub(crate) struct FakeConversation {
     pub cwd: String,
     pub title: Option<String>,
-    /// What was said: (user or agent, text).
+    /// What was said: (user or agent, text), and other updates ("update", its JSON).
     pub said: Vec<(&'static str, String)>,
     pub model: String,
     /// Empty on a model without thinking levels.
@@ -107,6 +107,18 @@ pub(crate) struct World {
     pub refuse_auto: bool,
     /// agy answers the switch to "auto" without an error, but stays in the mode it was in (not seen of the real agy).
     pub ignore_auto: bool,
+    /// The mode agy offers but refuses to switch to, other than "auto" (as `refuse_auto`: its shape is a guess).
+    pub refuse: Option<&'static str>,
+    /// The options (configId) whose switch is answered with this error.
+    pub refuse_config: HashMap<&'static str, Value>,
+    /// How many of the next session/load and session/resume fail.
+    pub refuse_open: usize,
+    /// configOptions names no model (not seen of the real agy).
+    pub without_models: bool,
+    /// The models whose turns end at once with this text, as agy ends one at a usage limit: without an error.
+    pub spent: HashMap<&'static str, &'static str>,
+    /// The models whose turns end with this error of session/prompt.
+    pub fails: HashMap<&'static str, Value>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -120,8 +132,13 @@ pub(crate) struct World {
     pub hold: HashMap<&'static str, Arc<Notify>>,
     /// How many times a process asked the client something (a permission, a question).
     pub asked: usize,
+    /// The tool that a turn whose prompt says "道具を使って" calls, and what that answers.
+    pub tool: Option<(&'static str, String)>,
     /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
     pub gate: Arc<Notify>,
+    /// The processes are the mock of agy's (mock_agents/agy.rs), which keeps its conversations in this folder, and not
+    /// the stand-in's.
+    pub mock: Option<std::path::PathBuf>,
     /// The output of each process started, the latest last (say, end).
     outs: Vec<mpsc::UnboundedSender<String>>,
     next: u64,
@@ -153,6 +170,11 @@ struct Conn {
     steered: Mutex<Option<(Value, String)>>,
     steer: Notify,
     cancel: Notify,
+}
+
+/// An error as an agent written with the ACP library answers any exception with: why is only in its data.
+pub(crate) fn internal_error(why: &str) -> Value {
+    json!({ "code": -32603, "message": "Internal error", "data": { "details": why } })
 }
 
 impl FakeAgy {
@@ -189,6 +211,12 @@ impl FakeAgy {
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
+        let mock = self.world.lock().unwrap().mock.clone();
+        if let Some(dir) = mock {
+            use crate::mock_agents::agy::{serve, store_in};
+            tokio::spawn(serve(agent_read, agent_write, store_in(dir), false));
+            return (client_read, client_write);
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (end_tx, mut end_rx) = oneshot::channel::<()>();
         {
@@ -242,9 +270,28 @@ impl FakeAgy {
 
     /// Writes a piece of the agent's answer in a conversation, from its latest process (as it does while it works).
     pub fn say(&self, session: &str, text: &str) {
-        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update":
-            { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } } });
+        self.tell(
+            session,
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }),
+        );
+    }
+
+    /// Tells an update of the session from its latest process.
+    pub fn tell(&self, session: &str, update: Value) {
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": session, "update": update } });
         if let Some(out) = self.world.lock().unwrap().outs.last() {
+            let _ = out.send(format!("{m}\n"));
+        }
+    }
+
+    /// Puts a conversation of its latest process in `mode`, as the person does in agy's own screen.
+    pub fn switch(&self, session: &str, mode: &str) {
+        let mut w = self.world.lock().unwrap();
+        w.conversations.get_mut(session).unwrap().mode = mode.into();
+        let update = json!({ "sessionUpdate": "config_option_update", "configOptions": config_of(&w, session) });
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } });
+        if let Some(out) = w.outs.last() {
             let _ = out.send(format!("{m}\n"));
         }
     }
@@ -340,26 +387,7 @@ impl Conn {
     }
 
     fn config(&self, session: &str) -> Value {
-        let w = self.world.lock().unwrap();
-        let c = &w.conversations[session];
-        let models: Vec<Value> = MODELS.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
-        let levels: Vec<Value> = levels_of(&c.model)
-            .iter()
-            .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
-            .collect();
-        let mut config = vec![
-            json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }),
-        ];
-        // A model without thinking levels has no thought_level.
-        if !levels.is_empty() {
-            config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
-        }
-        let modes: Vec<Value> = modes(&w)
-            .iter()
-            .map(|(v, n, _)| json!({ "value": v, "name": n }))
-            .collect();
-        config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c.mode, "options": modes }));
-        json!(config)
+        config_of(&self.world.lock().unwrap(), session)
     }
 
     /// What follows a conversation's start: its commands, and the size of its context.
@@ -394,6 +422,30 @@ impl Conn {
             "_meta": { "antigravity": { "tier": {} } },
         })
     }
+}
+
+/// The options of a conversation, as agy tells them.
+fn config_of(w: &World, session: &str) -> Value {
+    let c = &w.conversations[session];
+    let models: Vec<Value> = MODELS.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
+    let levels: Vec<Value> = levels_of(&c.model)
+        .iter()
+        .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
+        .collect();
+    let mut config = Vec::new();
+    if !w.without_models {
+        config.push(json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }));
+    }
+    // A model without thinking levels has no thought_level.
+    if !levels.is_empty() {
+        config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
+    }
+    let modes: Vec<Value> = modes(w)
+        .iter()
+        .map(|(v, n, _)| json!({ "value": v, "name": n }))
+        .collect();
+    config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c.mode, "options": modes }));
+    json!(config)
 }
 
 /// The modes agy 1.5.32 offers: (id, name, description).
@@ -526,6 +578,11 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/load" | "session/resume" => {
             let said = {
                 let mut w = conn.world.lock().unwrap();
+                if w.refuse_open > 0 {
+                    w.refuse_open -= 1;
+                    drop(w);
+                    return conn.error(&id, -32603, "cannot start the MCP server");
+                }
                 if !w.conversations.contains_key(&session) {
                     drop(w);
                     return conn.error(&id, -32002, &format!("Session not found: {session}"));
@@ -541,6 +598,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             };
             if method == "session/load" {
                 for (role, text) in &said {
+                    if *role == "update" {
+                        conn.update(&session, serde_json::from_str(text).unwrap());
+                        continue;
+                    }
                     let kind = if *role == "user" {
                         "user_message_chunk"
                     } else {
@@ -563,10 +624,14 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/set_config_option" => {
             let value = str_of(&p, &["value"]).unwrap_or("").to_string();
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
+            let refusal = conn.world.lock().unwrap().refuse_config.get(config.as_str()).cloned();
+            if let Some(error) = refusal {
+                return conn.send(json!({ "id": id, "error": error }));
+            }
             {
                 let mut w = conn.world.lock().unwrap();
                 let offered = modes(&w).iter().any(|(m, _, _)| *m == value);
-                let refused = value == "auto" && w.refuse_auto;
+                let refused = (value == "auto" && w.refuse_auto) || w.refuse == Some(value.as_str());
                 let ignored = value == "auto" && w.ignore_auto;
                 let Some(c) = w.conversations.get_mut(&session) else {
                     drop(w);
@@ -583,7 +648,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         return conn.error(
                             &id,
                             -32603,
-                            "auto mode needs the terminal sandbox, which is not available",
+                            &format!("{value} mode needs the terminal sandbox, which is not available"),
                         );
                     }
                     "mode" if ignored => {}
@@ -637,8 +702,9 @@ fn usage(total: i64) -> Value {
     json!({ "inputTokens": total - 20, "outputTokens": 20, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": total })
 }
 
-/// Answers a prompt. What it does depends on its text: "権限" asks to run a command, "質問" asks a question, "長く"
-/// writes until it is cancelled or another prompt comes.
+/// Answers a prompt. What it does depends on its text: "権限" asks to run a command (refused, it ends the turn with
+/// nothing said, but for "断られたら答える"), "質問" asks a question, "長く" writes until it is cancelled or another
+/// prompt comes. "工程を書いて" writes its steps with Gasho's set_steps first.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value) {
     let first = {
         let mut w = conn.world.lock().unwrap();
@@ -661,6 +727,27 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         gate.notified().await;
         conn.chunk(&session, "agent_message_chunk", "書きおわり。");
     }
+    if text.contains("工程を書いて") {
+        let mut call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_steps{}", text.len()), "name": "mcp_gasho_set_steps",
+            "title": "set_steps", "kind": "other", "status": "pending", "rawInput": { "steps": [
+                { "title": "入口を調べる", "status": "completed" }, { "title": "入口を直す", "status": "in_progress" }] } });
+        conn.update(&session, call.clone());
+        call["sessionUpdate"] = json!("tool_call_update");
+        call["status"] = json!("completed");
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": "工程を受けました（2 件中 1 件完了）。" } }]);
+        conn.update(&session, call);
+    }
+    if text.contains("道具を使って") {
+        let (name, answer) = conn.world.lock().unwrap().tool.clone().unwrap();
+        let id = format!("call_{name}");
+        let content = json!([{ "type": "content", "content": { "type": "text", "text": answer } }]);
+        for update in [
+            json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "title": name, "kind": "other", "status": "pending", "rawInput": {} }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": content }),
+        ] {
+            conn.update(&session, update);
+        }
+    }
     let finish = |reply: String, stop: &str| {
         if !reply.is_empty() {
             conn.chunk(&session, "agent_message_chunk", &reply);
@@ -673,6 +760,19 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         );
         conn.result(&id, json!({ "stopReason": stop, "usage": usage(19461) }));
     };
+    let (spent, fails) = {
+        let w = conn.world.lock().unwrap();
+        let model = w.conversations[&session].model.as_str();
+        (w.spent.get(model).copied(), w.fails.get(model).cloned())
+    };
+    if let Some(error) = fails {
+        *conn.active.lock().unwrap() = None;
+        return conn.send(json!({ "id": id, "error": error }));
+    }
+    if let Some(last) = spent {
+        *conn.active.lock().unwrap() = None;
+        return finish(last.into(), "end_turn");
+    }
     let call_id = format!(
         "call_{}",
         conn.next_ask.load(Ordering::SeqCst) * 1000 + text.len() as u64
@@ -718,7 +818,11 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            String::new()
+            if text.contains("断られたら答える") {
+                "やめておきます。".to_string()
+            } else {
+                String::new()
+            }
         }
     } else if text.contains("質問") {
         let asked = json!({ "questions": [{ "is_multi_select": false, "options": ["A", "B"], "question": "A と B のどちらで進めますか？" }] });
@@ -753,21 +857,14 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                 *conn.active.lock().unwrap() = None;
                 return finish(String::new(), "cancelled");
             }
-            _ = conn.steer.notified() => {}
+            // Not one that came to an earlier turn: it was answered there, but may still be told here.
+            _ = async {
+                while conn.steered.lock().unwrap().is_none() {
+                    conn.steer.notified().await;
+                }
+            } => {}
         }
-        // The text being written is written to its end; then the prompt sent meanwhile is answered.
-        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
-        let Some((second, more)) = conn.steered.lock().unwrap().take() else {
-            return;
-        };
-        *conn.active.lock().unwrap() = None;
-        conn.chunk(&session, "agent_message_chunk", &format!("足された発言：{more}"));
-        conn.update(
-            &session,
-            json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
-        );
-        conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
-        return;
+        "書きおわり。".to_string()
     } else {
         let kinds: Vec<&str> = params
             .get("prompt")
@@ -776,8 +873,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             .unwrap_or_default();
         format!("応答：{text}（{}）", kinds.join(","))
     };
+    let steered = conn.steered.lock().unwrap().take();
     *conn.active.lock().unwrap() = None;
-    finish(reply, "end_turn");
+    let Some((second, more)) = steered else {
+        return finish(reply, "end_turn");
+    };
+    // The text being written is written to its end; then the prompt sent meanwhile is answered.
+    conn.chunk(&session, "agent_message_chunk", &format!("{reply}足された発言：{more}"));
+    conn.update(
+        &session,
+        json!({ "sessionUpdate": "usage_update", "used": 9900, "size": 1048576 }),
+    );
+    conn.result(&second, json!({ "stopReason": "end_turn", "usage": usage(30000) }));
 }
 
 // ---- the connection itself ----
@@ -848,6 +955,38 @@ async fn a_request_is_answered_by_its_number_and_the_agents_own_requests_keep_th
     assert_eq!(done["usage"]["totalTokens"], json!(19461));
 }
 
+/// As the inputs that waited for agy to run are sent (AgySessions::send_waiting), one right after the other: the second
+/// comes before the turn of the first has begun.
+#[tokio::test]
+async fn a_prompt_sent_right_after_another_is_answered_too() {
+    let agy = FakeAgy::new();
+    let (handler, heard) = hearing();
+    let rpc = agy.connect(handler);
+    let made = rpc
+        .request("session/new", json!({ "cwd": "/w", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let prompt = |text: &str| {
+        let params = json!({ "sessionId": made["sessionId"], "prompt": [{ "type": "text", "text": text }] });
+        rpc.request("session/prompt", params, Some(Duration::from_secs(5)))
+    };
+    let (first, second) = tokio::join!(prompt("起きて"), prompt("続けて"));
+    assert_eq!(first.unwrap()["stopReason"], json!("end_turn"));
+    assert_eq!(second.unwrap()["stopReason"], json!("end_turn"));
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("応答：起きて") && said.contains("続けて"), "{said}");
+
+    // A later turn that goes on until a prompt comes still waits for one of its own.
+    let joining = async {
+        until(|| format!("{:?}", heard.lock().unwrap()).contains("書きはじめ。")).await;
+        prompt("足して").await
+    };
+    let (long, joined) = tokio::join!(prompt("長く"), joining);
+    assert!(long.is_ok() && joined.is_ok(), "{long:?} {joined:?}");
+    let said = format!("{:?}", heard.lock().unwrap());
+    assert!(said.contains("足された発言：足して"), "{said}");
+}
+
 #[tokio::test]
 async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits() {
     let agy = FakeAgy::new();
@@ -862,7 +1001,8 @@ async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits(
         e,
         RpcError::Failed {
             message: "Authentication required".into(),
-            code: Some(-32000)
+            code: Some(-32000),
+            data: None
         }
     );
     let e = rpc
@@ -882,6 +1022,7 @@ async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits(
     until(|| heard.lock().unwrap().contains(&Incoming::Closed)).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_is_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -915,4 +1056,34 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
 
     let missing = AcpRpc::spawn("Antigravity", "/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
     assert_eq!(missing.as_deref(), Some("/nonexistent/agy が見つかりません。"));
+}
+
+// gasho-daemon that ends (an update) hears what its relay had still to say, and then lets go: on Windows, a pipe has no
+// half that closes alone.
+#[tokio::test]
+async fn what_a_relay_sends_until_it_lets_go_is_heard_by_the_gasho_daemon_that_detaches() {
+    let (ours, relay) = gasho_os::ipc::LocalStream::pair().unwrap();
+    let (read, write) = ours.into_split();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let hears = heard.clone();
+    let handler: Handler = Arc::new(move |_, m| {
+        if let Incoming::Notification { method, .. } = m {
+            hears.lock().unwrap().push(method);
+        }
+    });
+    let (rpc, _, reading) = AcpRpc::over_relay("Antigravity", read, write, handler, 1, &[]);
+    reading.go();
+    tokio::spawn(async move {
+        let (read, mut write) = relay.into_split();
+        let first = BufReader::new(read).lines().next_line().await;
+        assert!(matches!(&first, Ok(Some(l)) if l.contains("detach")), "{first:?}");
+        for said in ["one", "two"] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": said, "params": {} }));
+            let _ = write.write_all(line.as_bytes()).await;
+        }
+        let _ = write.shutdown().await;
+    });
+    rpc.detach().await;
+    assert_eq!(*heard.lock().unwrap(), ["one", "two"]);
 }

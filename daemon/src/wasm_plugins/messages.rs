@@ -4,7 +4,8 @@
 
 // What the person and the agent said in a session (sessions.messages, with the permission "session.read"), whole. From
 // Claude Code's transcript here, by the rules ok read it with when it was JavaScript (turnsOf and readTail of
-// Gasho.Plugins' ok), so that its texts are the same; from the other agents' conversations in daemon/said.rs.
+// Gasho.Plugins' ok), so that its texts are the same but for the tags around pasted text; from the other agents'
+// conversations in daemon/said.rs.
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -18,6 +19,7 @@ use serde_json::Value;
 
 use super::imports::{PartCtx, PartState, SESSION_READ};
 use crate::js;
+use crate::transcript::unwrap_pasted;
 
 /// How much of the end of a transcript is read: it can be hundreds of MB.
 pub const TAIL_BYTES: u64 = 2 << 20;
@@ -46,6 +48,13 @@ pub fn read_tail(file: &Path, bytes: u64) -> std::io::Result<String> {
         _ => buf.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1),
     };
     Ok(String::from_utf8_lossy(&buf[from..]).into_owned())
+}
+
+/// The first `bytes` of a file.
+pub fn read_head(file: &Path, bytes: u64) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    std::fs::File::open(file)?.take(bytes).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// A line of JSON with U+FFFD for each half of a surrogate pair, which JavaScript reads and serde_json does not.
@@ -108,10 +117,16 @@ fn without_reminders(text: &str) -> String {
 }
 
 /// What the person typed and Claude's texts in a transcript (JSON lines), the oldest first. Left out: tool calls and
-/// their results, thinking, subagents' messages, what Claude Code added, and its "No response requested." on resuming a
-/// session (of the model "<synthetic>", as an error of the API is, which stays).
+/// their results, thinking, subagents' messages, what Claude Code added (its tags around what the person pasted too),
+/// and its "No response requested." on resuming a session (of the model "<synthetic>", as an error of the API is, which
+/// stays).
 pub fn of_transcript(jsonl: &str) -> Vec<Message> {
-    let said = jsonl
+    joined(each_of_transcript(jsonl))
+}
+
+/// The same, with each text as it was said: not joined to what the same side said before it.
+pub fn each_of_transcript(jsonl: &str) -> Vec<Message> {
+    jsonl
         .split('\n')
         .filter(|l| l.contains("\"message\""))
         .filter_map(|line| {
@@ -128,14 +143,19 @@ pub fn of_transcript(jsonl: &str) -> Vec<Message> {
             if role == "user" && NOT_TYPED.iter().any(|t| text.starts_with(t)) {
                 return None;
             }
+            let text = if role == "user" {
+                unwrap_pasted(text)
+            } else {
+                text.into()
+            };
             Some(Message {
                 id: m["uuid"].as_str().map(String::from),
                 role: role.into(),
-                text: text.into(),
+                text,
                 at: m["timestamp"].as_str().and_then(time_of),
             })
-        });
-    joined(said)
+        })
+        .collect()
 }
 
 /// ms since the epoch of a time as the agents' records write it.

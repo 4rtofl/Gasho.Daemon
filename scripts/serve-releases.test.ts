@@ -9,7 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { nextVersion, withVersion } from "./next-release.ts";
+import { ROOT } from "./native.ts";
+import { COPIED, nextVersion, withVersion } from "./next-release.ts";
 import { route, serve } from "./serve-releases.ts";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "serve-releases-"));
@@ -54,6 +55,14 @@ test("it serves over HTTP, and the redirects lead to the bytes", async () => {
   } finally {
     server.close();
   }
+});
+
+test("next-release.ts copies every crate of the workspace", () => {
+  const members = /^members = \[(.*)\]$/m.exec(fs.readFileSync(path.join(ROOT, "Cargo.toml"), "utf8"));
+  assert.ok(members, "members not found in Cargo.toml");
+  const crates = JSON.parse(`[${members[1]}]`) as string[];
+  assert.ok(crates.includes("daemon"));
+  assert.deepEqual(crates.filter((c) => !COPIED.includes(c)), []);
 });
 
 test("next-release.ts builds the version after this one unless told another", () => {

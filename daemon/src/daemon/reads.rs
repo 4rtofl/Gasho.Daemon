@@ -5,7 +5,8 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
-// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs).
+// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs), and which
+// worktrees' folders are gone (worktree.check).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,14 +23,16 @@ use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
-use crate::media::{MediaFailed, attached_file, read_media_part};
+use crate::media::{MediaFailed, file_in, mime_of, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
-use crate::util::{home_dir, now_ms};
+use crate::util::{aside, filed, home_dir, now_ms};
+use crate::worktrees::gone_folders;
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
+const NOT_SHOWN: &str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。";
 
-/// The usage limits usage.get read: Claude Code's, Codex's or Antigravity's.
-enum Limits {
+/// The usage limits of a plan: Claude Code's, Codex's or Antigravity's.
+pub(super) enum Limits {
     Claude(PlanUsage),
     Codex(CodexLimits),
     Antigravity(AntigravityUsage),
@@ -90,9 +93,12 @@ impl Daemon {
                 request_id,
                 session_id,
                 path,
+                encoding,
             } => spawn(self, move |d| async move {
                 let r = match d.folder_of(&session_id).await {
-                    Some(root) => read_file_at(&root, &path).await.map_err(|e| e.error),
+                    Some(root) => read_file_at(&root, &path, encoding.as_deref())
+                        .await
+                        .map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
                 let (file, error) = match r {
@@ -114,24 +120,12 @@ impl Daemon {
                 offset,
                 length,
             } => spawn(self, move |d| async move {
-                // Only one that the session's conversation sent, wherever it is (Claude sends screenshots from its
-                // scratchpad, outside the session's folder), or one the user attached to it, in its attachment folders.
-                let file = match d.sent_file(&session_id, &path).await {
-                    Some(true) => Ok(path),
-                    sent => match attached_file(&d.attachment_dirs(&session_id), &path).await {
-                        Some(file) => file,
-                        None if sent.is_none() => Err(MediaFailed {
-                            error: NO_SESSION.into(),
-                            not_found: true,
-                        }),
-                        None => Err(MediaFailed {
-                            error: "この会話で Claude が送ったファイルでも、添付したファイルでもありません。".into(),
-                            not_found: false,
-                        }),
-                    },
-                };
-                let read = match file {
-                    Ok(file) => read_media_part(&file, offset, length).await,
+                let read = match d.media_file(&session_id, &path).await {
+                    Ok(file) => read_media_part(&file, offset, length).await.map(|mut part| {
+                        // `file` is where a link leads, which can have any name.
+                        part.mime = mime_of(&path).into();
+                        part
+                    }),
                     Err(e) => Err(e),
                 };
                 let reply = match read {
@@ -157,7 +151,7 @@ impl Daemon {
                     Ok(Limits::Codex(l)) => codex = Some(l),
                     Ok(Limits::Antigravity(a)) => antigravity = Some(a),
                     Err(e) => {
-                        log!("could not read the plan's usage limits {e}");
+                        log!("could not read the plan's usage limits {e}", e = aside(&e));
                         error = Some(e);
                     }
                 }
@@ -181,12 +175,60 @@ impl Daemon {
                         ..ok()
                     },
                     Err(e) => {
-                        log!("could not read GitHub's issues and pull requests: {}", e.message);
+                        log!(
+                            "could not read GitHub's issues and pull requests: {}{}",
+                            aside(&e.message),
+                            filed(format!(" ({:?})", e.kind))
+                        );
                         CommandResult {
                             github_error: Some(e.kind),
                             ..failed(&e.message)
                         }
                     }
+                };
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
+            }),
+            H::GithubRefsResolve {
+                request_id,
+                session_id,
+                message_key,
+                text,
+                numbers,
+                context,
+                default_repo,
+                repos,
+            } => spawn(self, move |d| async move {
+                let env = match d.claude_account_of(&session_id) {
+                    Some(account) => d.accounts.prepare(Agent::Claude, &account),
+                    None => d.accounts.default_env(Agent::Claude),
+                };
+                let context = context.unwrap_or_default();
+                let repos = repos.unwrap_or_default();
+                let req = crate::github_ref_resolve::ResolveRequest {
+                    session_id: &session_id,
+                    message_key: &message_key,
+                    text: &text,
+                    numbers: &numbers,
+                    context: &context,
+                    default_repo: default_repo.as_ref(),
+                    repos: &repos,
+                };
+                let result = match d.github_ref_resolver.resolve(&d.cfg.claude_bin, &req, &env).await {
+                    Ok(resolved) => CommandResult {
+                        resolved_git_hub_refs: Some(resolved),
+                        ..ok()
+                    },
+                    Err(e) => {
+                        log!("could not resolve GitHub refs from context: {e}", e = aside(&e));
+                        failed(&e)
+                    }
+                };
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
+            }),
+            H::WorktreeCheck { request_id, paths } => spawn(self, move |d| async move {
+                let result = CommandResult {
+                    gone: Some(gone_folders(paths).await),
+                    ..ok()
                 };
                 d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),
@@ -224,9 +266,8 @@ impl Daemon {
     }
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
-    /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own; Antigravity's with `agy usage`.
-    async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
+    /// default account, as before.
+    pub(super) async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
@@ -235,7 +276,14 @@ impl Daemon {
             Some(UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
-        let id = account.unwrap_or(&default);
+        let read = self.read_usage(agent, account.unwrap_or(&default)).await?;
+        self.limits_read(agent, account.unwrap_or(&default), &read);
+        Ok(read)
+    }
+
+    /// Codex's are read on the app-server of the account `id` when the sessions have one running, else on one of its
+    /// own; Antigravity's with `agy usage`.
+    async fn read_usage(&self, agent: Agent, id: &str) -> Result<Limits, String> {
         if !self.accounts.has(agent, id) {
             return Err("このアカウントは保存されていません。".into());
         }
@@ -259,7 +307,10 @@ impl Daemon {
         if let Some(read) = over_acp {
             return read
                 .map_err(|e| {
-                    log!("codex-acp did not tell the usage limits of the account {id} {e}");
+                    log!(
+                        "codex-acp did not tell the usage limits of the account {id} {e}",
+                        e = aside(&e)
+                    );
                     "Codex の使用量の上限を読めませんでした。".to_string()
                 })?
                 .map(Limits::Codex)
@@ -272,7 +323,10 @@ impl Daemon {
             None => self.accounts.read_codex_limits(id).await,
         }
         .map_err(|e| {
-            log!("Codex did not tell the usage limits of the account {id} {e}");
+            log!(
+                "Codex did not tell the usage limits of the account {id} {e}",
+                e = aside(&e)
+            );
             "Codex の使用量の上限を読めませんでした。".to_string()
         })?;
         limits_of(snapshot_of_read(&answer), None, now_ms())
@@ -282,19 +336,66 @@ impl Daemon {
             })
     }
 
+    /// The file at `path` that media.get asks for, to read, or why it is not read. Only one in the session's folder, whose
+    /// files the screen reads by file.get too, one the user attached to it, in its attachment folders, or one that its
+    /// conversation sent, wherever it is (Claude sends screenshots from its scratchpad, outside the session's folder).
+    async fn media_file(&self, session_id: &str, path: &str) -> Result<PathBuf, MediaFailed> {
+        // First what is known without a wait: the Gasho server asks for a file part by part.
+        if let Some(file) = self.file_in_folders(session_id, path).await {
+            return file;
+        }
+        // As send_transcript_page: what the conversation sent is known once it is followed. The folder of a session of
+        // Claude Code not started from Gasho is known then too, and before its transcript is read, which sent_file waits
+        // for.
+        if self.reading.get(session_id).is_none() {
+            self.first_refresh().await;
+        }
+        if let Some(file) = self.file_in_folders(session_id, path).await {
+            return file;
+        }
+        let sent = self.sent_file(session_id, path).await;
+        if sent == Some(true) {
+            return Ok(path.into());
+        }
+        let known = sent.is_some() || self.media_folder(session_id).is_some();
+        Err(MediaFailed {
+            error: if known { NOT_SHOWN } else { NO_SESSION }.into(),
+            not_found: !known,
+        })
+    }
+
+    /// As media_file, of the attachment folders and the folder of the session, as far as they are known now.
+    async fn file_in_folders(&self, session_id: &str, path: &str) -> Option<Result<PathBuf, MediaFailed>> {
+        let mut dirs = self.attachment_dirs(session_id);
+        dirs.extend(self.media_folder(session_id));
+        file_in(&dirs, path).await
+    }
+
+    /// As known_folder, and of a session started from Gasho that is not followed yet, or no more by the id it had before
+    /// /clear, the folder it was started in.
+    fn media_folder(&self, session_id: &str) -> Option<PathBuf> {
+        self.known_folder(session_id)
+            .or_else(|| self.managed().find(session_id).map(|m| PathBuf::from(&m.cwd)))
+    }
+
     /// The folder of a session this daemon knows, of either agent.
     async fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
+        match self.known_folder(session_id) {
+            Some(folder) => Some(folder),
+            None => self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd)),
+        }
+    }
+
+    /// As folder_of, without a wait for the first refresh.
+    fn known_folder(&self, session_id: &str) -> Option<PathBuf> {
         // Codex's sessions are known before the Gasho server is connected to.
-        if let Some(cwd) = self
-            .codex
+        self.codex
             .cwd_of(session_id)
             .or_else(|| self.antigravity.cwd_of(session_id))
             .or_else(|| self.qwen.cwd_of(session_id))
             .or_else(|| self.codex_acp.cwd_of(session_id))
-        {
-            return Some(PathBuf::from(cwd));
-        }
-        self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd))
+            .or_else(|| self.tracked_info(session_id).map(|i| i.cwd))
+            .map(PathBuf::from)
     }
 
     async fn github_of(&self, cwd: &Path) -> Option<GitHubRepo> {
@@ -404,7 +505,7 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
 
@@ -604,5 +705,135 @@ echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://githu
             json!({ "completed": 0, "total": 0 }),
             "{on}"
         );
+    }
+
+    // 4rtofl/Gasho.Epic#2117 / 4rtofl/Gasho.Daemon#588: github.refs.resolve announces canResolveGitHubRefs,
+    // resolves bare `#number` via Haiku, caches repeat calls, and returns an error when Claude Code is absent.
+    #[tokio::test]
+    async fn github_refs_resolve_uses_haiku_and_caches_and_announces_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let line = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": r#"{"results":{"123":{"owner":"4rtofl","repo":"Gasho.GPUI"},"1":null}}"#,
+        });
+        crate::util::write_program(
+            &claude,
+            &format!(
+                "#!/bin/sh\n\
+                 count=$(cat \"{0}/count\" 2>/dev/null || echo 0)\n\
+                 printf '%s' $((count + 1)) > \"{0}/count\"\n\
+                 cat >/dev/null\n\
+                 printf '%s\\n' '{1}'\n",
+                dir.path().display(),
+                line.to_string().replace('\'', "'\\''")
+            ),
+        );
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.claude_bin = claude.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+
+        d.emit_capabilities();
+        let caps = last_of(&mut sent, "capabilities");
+        assert_eq!(caps["canResolveGitHubRefs"], json!(true));
+        assert_eq!(caps["canReadGitHubRefs"], json!(true));
+
+        let send_resolve = |request_id: &str| {
+            d.on_hub_message(HubToDaemon::GithubRefsResolve {
+                request_id: request_id.into(),
+                session_id: "0b5f7a4e-2a3b-4c5d-8e9f-0a1b2c3d4e5f".into(),
+                message_key: "m1".into(),
+                text: "#123 と #1".into(),
+                numbers: vec![gasho_protocol::Int(123), gasho_protocol::Int(1)],
+                context: Some(vec![gasho_protocol::GitHubRefContextTurn {
+                    role: gasho_protocol::GitHubRefContextTurnRole::User,
+                    text: "Gasho.GPUI の件".into(),
+                }]),
+                default_repo: Some(gasho_protocol::GitHubRefRepo {
+                    owner: "4rtofl".into(),
+                    repo: "Gasho.Epic".into(),
+                }),
+                repos: Some(vec![gasho_protocol::GitHubRefRepo {
+                    owner: "4rtofl".into(),
+                    repo: "Gasho.GPUI".into(),
+                }]),
+            });
+        };
+
+        send_resolve("r1");
+        let first = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r1" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(first["ok"], json!(true), "{first}");
+        assert_eq!(
+            first["resolvedGitHubRefs"],
+            json!([
+                { "number": 123, "repo": { "owner": "4rtofl", "repo": "Gasho.GPUI" } },
+                { "number": 1, "repo": null },
+            ]),
+            "{first}"
+        );
+
+        // Second request for the same message hits the cache and does not re-run Haiku.
+        send_resolve("r2");
+        let second = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r2" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap(), "1");
+    }
+
+    // 4rtofl/Gasho.Epic#1082: worktree.check names the folders that are not there, as they were asked, and those only: one
+    // that cannot be looked at may be there, and a path that is not absolute is no worktree's.
+    #[tokio::test]
+    async fn only_the_folders_that_are_not_there_are_said_gone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canCheckWorktrees"], json!(true));
+
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(at("locked/worktree")).unwrap();
+        std::fs::write(at("file"), "").unwrap();
+        symlink(at("gone"), at("link")).unwrap();
+        let lock = |mode| std::fs::set_permissions(at("locked"), std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o000);
+        let too_long = at(&"n".repeat(300));
+        let mut check = async |paths: &[&str]| {
+            let m = json!({ "type": "worktree.check", "requestId": "w", "paths": paths });
+            d.on_hub_message(serde_json::from_value(m).unwrap());
+            loop {
+                let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == "command.result" && m["requestId"] == "w" {
+                    break m["result"].clone();
+                }
+            }
+        };
+        let there: [&str; 8] = [
+            &at(""),
+            &at("locked/worktree"),
+            &at("file/worktree"),
+            &too_long,
+            "",
+            "gone",
+            "./gone",
+            "~/gone",
+        ];
+        let none_gone = check(&there).await;
+        let gone: [&str; 3] = [&at("gone"), &at("gone/deeper/"), &at("link")];
+        let some_gone = check(&[&there[..4], &gone[..], &there[4..]].concat()).await;
+        lock(0o700);
+        assert_eq!(none_gone, json!({ "ok": true, "gone": [] }));
+        assert_eq!(some_gone, json!({ "ok": true, "gone": gone }));
     }
 }

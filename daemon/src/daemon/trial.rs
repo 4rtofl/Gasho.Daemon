@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
+use crate::util::panic_reason;
 
 /// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
 /// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
@@ -174,13 +175,7 @@ impl Daemon {
         }
         let d = self.clone();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
-            use std::io::Write;
-            // Not eprintln!, which panics when it cannot be written (util::print_log).
-            let _ = writeln!(
-                std::io::stderr(),
-                "{} [gasho-daemon] stopped on trial: {why}",
-                crate::util::iso_time(crate::util::now_ms())
-            );
+            crate::log_error!("stopped on trial: {}", panic_reason(&why));
             tokio::spawn(async move { d.quit(1).await });
         });
         let previous = std::panic::take_hook();
@@ -314,6 +309,7 @@ pub(super) mod tests {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: dir.join("claude-dir"),
@@ -382,6 +378,7 @@ pub(super) mod tests {
             "canPickAntigravityAccount",
             "canSenju",
             "canReadGitHubRefs",
+            "canResolveGitHubRefs",
             "canReactions",
         ] {
             assert_eq!(capabilities[can], serde_json::json!(true), "{can}");
@@ -436,6 +433,76 @@ pub(super) mod tests {
         assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
     }
 
+    // 4rtofl/Gasho.Daemon#499: an app sends a model of Codex's, Antigravity's or Qwen Code's only to a gasho-daemon that
+    // says it takes one.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_a_model_of_every_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchAgentModel"], true);
+    }
+
+    // 4rtofl/Gasho.Daemon#500: `orchestration` of session.launch is sent only to a gasho-daemon that says it takes it, and
+    // no session is given the orchestration tools by itself.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_that_a_launch_takes_orchestration_and_no_session_has_it_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchOrchestration"], true);
+        assert!(!d.mcp_tools().orchestration);
+    }
+
+    // 4rtofl/Gasho.Daemon#507: the screen shows them as what the person can change, and goes back to.
+    #[tokio::test]
+    async fn the_gasho_server_is_told_the_models_and_the_roles_gasho_has_whatever_the_person_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let settings = serde_json::json!({ "roles": [{ "name": "実装", "candidates": [] }, { "name": "翻訳", "candidates": [] }] });
+        let m = serde_json::json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+        d.emit_capabilities();
+        let own = last_of(&mut sent, "capabilities")["orchestrationDefaults"].clone();
+        let roles = own["roles"].as_array().unwrap();
+        let names: Vec<&str> = roles.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "コード調査",
+                "設計",
+                "設計レビュー",
+                "実装",
+                "コードレビュー",
+                "UI・フロントエンド",
+                "軽量作業"
+            ]
+        );
+        assert_eq!(
+            roles[3]["recommended"],
+            serde_json::json!({ "effort": "medium", "hard": "xhigh" })
+        );
+        // 4rtofl/Gasho.Daemon#655
+        assert_eq!(
+            own["commander"],
+            serde_json::json!({ "agent": "antigravity", "model": "gemini-4-neon" })
+        );
+        // 4rtofl/Gasho.Daemon#511: also how the screen tells that gasho-daemon goes by the usage limits.
+        assert_eq!(own["limits"], serde_json::json!({ "worker": 90, "commander": 95 }));
+        let models = own["models"].as_array().unwrap();
+        for r in roles {
+            let candidates = r["candidates"].as_array().unwrap();
+            assert!(!candidates.is_empty(), "{r}");
+            for c in candidates {
+                let known = models
+                    .iter()
+                    .find(|m| m["agent"] == c["agent"] && m["model"] == c["model"]);
+                let known = known.unwrap_or_else(|| panic!("{c}"));
+                assert!(!known["tags"].as_array().unwrap().is_empty() && known["note"].is_string());
+            }
+        }
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
@@ -456,6 +523,40 @@ pub(super) mod tests {
         assert!(!now.again(asked).table);
     }
 
+    // 4rtofl/Gasho.Daemon#410: the interactive cards of a reply, likewise (session.launch's `g2rusl`,
+    // canLaunchG2rusl); and 「回答を簡略化」 is an input feature an app looks for before it sends it.
+    #[tokio::test]
+    async fn the_cards_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        assert_eq!(told["canLaunchG2rusl"], true);
+        assert!(told.to_string().contains("\"simplify\""), "{told}");
+        let now = d.mcp_tools();
+        assert!(!now.g2rusl && !now.rule().contains(crate::g2::RULE_TEXT));
+        let asked = now.asked(&crate::mcp::StartOptions {
+            g2rusl: true,
+            ..Default::default()
+        });
+        assert!(asked.rule().contains(crate::g2::RULE_TEXT));
+        assert!(asked.again(d.mcp_tools()).g2rusl);
+        assert!(!now.again(asked).g2rusl);
+    }
+
+    // 4rtofl/Gasho.Daemon#651: an app sends `gasshoMode` only where both have it.
+    #[tokio::test]
+    async fn the_gassho_mode_is_among_what_an_input_takes_and_what_claude_codes_sessions_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        let has = |v: &Value| v.as_array().is_some_and(|a| a.contains(&json!("gasshoMode")));
+        assert!(has(&told["features"]), "{told}");
+        assert!(super::super::CLAUDE_OPERATIONS.contains(&gasho_protocol::AgentOperation::GasshoMode));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_repositories_gh_can_clone_are_listed() {
         let dir = tempfile::tempdir().unwrap();
@@ -614,7 +715,9 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
                 "qwen",
                 "model",
                 "noScreen",
-                "tables"
+                "tables",
+                "g2rusl",
+                "agentModel"
             ])
         );
         let started = d
@@ -786,6 +889,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
 
     // 4rtofl/Gasho.Epic#1682: on macOS, what gasho-daemon starts while it asks the new version for `hooks relay` can get
     // the pipe of the answer, which then does not end: the version was taken for one without it.
+    #[cfg(unix)]
     #[test]
     fn as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay() {
         const FOLDER: &str = "GASHO_TEST_QUIT_IN";
@@ -855,7 +959,8 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(current_version(&layout).as_deref(), Some(DAEMON_VERSION));
     }
 
-    // 4rtofl/Gasho.Epic#1425
+    // 4rtofl/Gasho.Epic#1425. On Windows, no path is too long for it.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_version_on_trial_without_its_hook_socket_ends_though_its_port_answers_and_the_version_before_says_why() {
         let dir = tempfile::tempdir().unwrap();

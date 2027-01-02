@@ -57,6 +57,34 @@ fn load(file: &Path, keep: impl Fn(&ManagedSession) -> bool) -> ManagedSessions 
     b
 }
 
+/// On Windows, no program works without some of the system's own, and the names are written in any case.
+#[cfg(windows)]
+#[test]
+fn clean_env_keeps_what_windows_and_its_programs_need() {
+    let env = clean_env(
+        &[
+            ("Path", r"C:\Windows"),
+            ("SYSTEMROOT", r"C:\Windows"),
+            ("USERPROFILE", r"C:\Users\rg"),
+            ("TEMP", r"C:\Users\rg\AppData\Local\Temp"),
+            ("ANTHROPIC_API_KEY", "x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    assert_eq!(env["PATH"], r"C:\Windows");
+    assert_eq!(env["SystemRoot"], r"C:\Windows");
+    assert_eq!(env["USERPROFILE"], r"C:\Users\rg");
+    assert!(env.contains_key("TEMP") && !env.contains_key("ANTHROPIC_API_KEY"));
+    let own = own_clean_env();
+    for k in gasho_os::process::SYSTEM_VARIABLES {
+        assert_eq!(
+            own.get(k).cloned(),
+            std::env::var(k).ok().filter(|v| !v.is_empty()),
+            "{k}"
+        );
+    }
+}
+
 #[test]
 fn clean_env_keeps_only_what_claude_code_and_zellij_need() {
     let env: Vec<(String, String)> = [
@@ -218,6 +246,11 @@ fn the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none() {
         assert_eq!(read_saved(&file), None);
         assert!(saved_of(&file).is_err(), "{broken}");
     }
+    // 4rtofl/Gasho.Daemon#637: a value that does not fit is quoted in why, and not in the files of the log.
+    std::fs::write(&file, r#"[{"sessionId": "s1", "pid": "Munson の買収"}]"#).unwrap();
+    let why = saved_of(&file).unwrap_err();
+    assert!(crate::util::shown(&why).contains("Munson の買収"), "{why}");
+    assert_eq!(crate::util::kept(&why), "… (a value that does not fit)");
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read_saved(&file), None);
     assert_eq!(saved_of(&file), Ok(None));
@@ -258,22 +291,32 @@ fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
 #[test]
 fn fast_is_refused_with_or_without_on_and_off_and_pointed_to_the_tools_button() {
     for text in ["/fast", "/fast on", "/fast off", " /FAST On ", "/fast\non"] {
-        assert_eq!(refused_command(text), Some(FAST_REFUSED), "{text}");
+        assert_eq!(
+            refused_command(text).as_deref(),
+            Some("/fast は Gasho から送れません。入力欄のツールのボタンで切り替えてください。"),
+            "{text}"
+        );
     }
-    assert!(FAST_REFUSED.contains("ツールのボタン"));
 }
 
 #[test]
 fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_with_what_to_do_instead() {
     for name in PANEL_COMMANDS {
         for text in [format!("/{name}"), format!("  /{} foo", name.to_uppercase())] {
-            let reason = refused_command(&text).unwrap_or_else(|| panic!("{text}"));
-            assert!(reason.contains("gasho-daemon attach"), "{text}");
+            assert_eq!(
+                refused_command(&text),
+                Some(format!("/{name} は Gasho から送れません。ターミナルで送ってください。")),
+                "{text}"
+            );
         }
     }
     for name in BARE_PANEL_COMMANDS {
-        let reason = refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}"));
-        assert!(reason.contains("引数を付けて"), "/{name}");
+        assert_eq!(
+            refused_command(&format!("/{name}")),
+            Some(format!(
+                "引数の無い /{name} は Gasho から送れません。引数を付けるか、ターミナルで送ってください。"
+            ))
+        );
         // With arguments, they act without a panel.
         assert_eq!(refused_command(&format!("/{name} x")), None, "/{name} x");
     }
@@ -301,6 +344,27 @@ fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_wi
         "/status-report を書いて",
     ] {
         assert_eq!(refused_command(text), None, "{text}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1749: what the bubble over the prompt box says.
+#[test]
+fn every_reason_an_input_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device() {
+    let commands = PANEL_COMMANDS
+        .iter()
+        .chain(&BARE_PANEL_COMMANDS)
+        .chain(&[
+            "model", "effort", "fast", "resume", "continue", "usage", "cost", "stats",
+        ])
+        .map(|name| refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}")));
+    let shell = [("!", 0), ("!ls", 1)].map(|(body, files)| shell_input_problem(body, files).unwrap().to_string());
+    let others = [crate::launch::TOO_LONG, crate::chat::CANNOT_READ_FILES].map(String::from);
+    for reason in commands.chain(shell).chain(others) {
+        assert!(reason.ends_with('。'), "{reason}");
+        assert!(reason.matches('。').count() <= 2, "{reason}");
+        assert!(!reason.contains("端末"), "{reason}");
+        // How Claude Code works is not said.
+        assert!(!reason.contains("操作を待つ") && !reason.contains("既定"), "{reason}");
     }
 }
 
@@ -336,6 +400,16 @@ fn session_names_are_one_line_of_at_most_60_characters() {
     assert!(!is_rename("/renamed") && !is_rename("rename this") && !is_rename("/model"));
 }
 
+// 4rtofl/Gasho.Daemon#512
+#[test]
+fn the_session_that_goes_on_with_a_work_is_named_after_it_once() {
+    assert_eq!(handoff_name("調査"), "調査 の引き継ぎ");
+    assert_eq!(handoff_name(&handoff_name("調査")), "調査 の引き継ぎ");
+    let long = handoff_name(&"長".repeat(MAX_SESSION_NAME));
+    assert!(long.ends_with(" の引き継ぎ"));
+    assert_eq!(session_name(&long), Ok(long.clone()));
+}
+
 #[test]
 fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_are_kept_on_save() {
     let dir = tempfile::tempdir().unwrap();
@@ -369,7 +443,7 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     assert_eq!(
         unstamped(saved),
         serde_json::json!([{
-            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1,
+            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "promptHook": true, "forkedAt": 1,
             "inputs": [{ "text": "最初の指示" }, { "text": "/rename b", "entered": true, "enteredAt": 5 }]
         }])
     );

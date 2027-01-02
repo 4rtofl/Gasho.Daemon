@@ -57,7 +57,8 @@ async fn github_is_written_to_only_from_what_the_person_did_in_a_screen() {
     };
     h.plugins.render("probe", "v1".into(), h.view("writes")).await.unwrap();
     h.wrote(2).await;
-    let r = h.plugins.contributions("probe", "writes".into(), None, None, 2).await;
+    let app = h.view("").app;
+    let r = h.plugins.contributions("probe", "writes".into(), None, None, app).await;
     r.unwrap();
     h.wrote(3).await;
     let session = h.host.sessions()[0].clone();
@@ -178,6 +179,15 @@ async fn what_was_written_to_github_is_in_the_log_too_without_the_texts_it_wrote
     }
     for text in ["--title handle", title] {
         assert!(!logged.iter().any(|l| l.contains(text)), "{text}");
+    }
+    // The files of the log have which command each was, and not what the plugin said of it (4rtofl/Gasho.Daemon#637).
+    let kept = crate::util::KEPT.lock().unwrap().clone();
+    for command in ["gh issue edit（o/r）", "gh issue close（o/r）"] {
+        let line = format!("plugin probe: {command}");
+        assert!(kept.iter().any(|(_, _, l)| *l == line), "{line}");
+    }
+    for text in ["#17 のラベルを変える", noted, title] {
+        assert!(!kept.iter().any(|(_, _, l)| l.contains(text)), "{text}");
     }
 }
 

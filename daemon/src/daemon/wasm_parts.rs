@@ -27,7 +27,7 @@ use crate::hub_client::Hub;
 use crate::media::MediaFailed;
 use crate::wasm_plugins::{self, PartHost};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// How long a command run for a component may take.
@@ -281,8 +281,8 @@ impl Daemon {
                             let session = d.component_session(session_id.as_deref()).await;
                             let worktree =
                                 worktree.and_then(|p| d.wasm_parts().worktrees().into_iter().find(|w| w.path == p));
-                            let revision = wasm_plugins::app_of(&app).revision;
-                            w.contributions(&plugin, place, session, worktree, revision).await
+                            let app = wasm_plugins::app_of(&app);
+                            w.contributions(&plugin, place, session, worktree, app).await
                         }
                     };
                     d.hub.send(tree_message(request_id, r));

@@ -6,7 +6,7 @@
 // internal to Claude Code, so unknown records are ignored rather than rejected. Also the background work a transcript
 // says Claude started (BackgroundTasks, and mayRun of sessions.ts), and where a session's transcript is
 // (findTranscript of sessions.ts).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gasho_protocol::{
@@ -17,8 +17,10 @@ use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use crate::g2::Cards;
 use crate::js::{self, is_space, is_word, utf16_index};
 use crate::media::{SEND_FILE_TOOL, sent_files};
+use crate::orchestration::{MAX_ANSWER_SHOWN, is_on_subtasks};
 use crate::turns::Turns;
 use crate::util::{clip, input_summary, str_of};
 
@@ -363,6 +365,8 @@ pub struct OpenCall {
 /// Session facts collected from transcript records.
 #[derive(Debug, Default)]
 pub struct TranscriptMeta {
+    /// The G2RUSL texts Claude passed through g2_check (g2.rs): the cards its replies place by their tickets.
+    pub cards: Cards,
     pub title: Option<String>,
     /// The name given with /rename or --name (`custom-title`; the last one counts).
     pub custom_title: Option<String>,
@@ -407,6 +411,9 @@ pub struct TranscriptMeta {
     /// The scratchpads Claude Code told the model of (`environment`), oldest first: one for each time its process was
     /// started, again or woken. The clean-up keeps their folders (claude_tmp.rs).
     pub scratchpads: IndexSet<String>,
+    /// The calls of orchestration_delegate and orchestration_collect: a result names its call only, and theirs are shown
+    /// whole.
+    on_subtasks: HashSet<String>,
 }
 
 /// How many open calls are kept: a turn that leaves more open is not waiting on a dialog for the oldest.
@@ -423,7 +430,7 @@ fn sent_of(input: Option<&Value>, cwd: Option<&str>, meta: &mut TranscriptMeta) 
     let remembered = meta.sent_files.get_or_insert_with(IndexSet::new);
     for f in &files {
         // A path kept as the call gave it (not absolute) cannot be found, so is never read.
-        if !f.path.starts_with('/') {
+        if !std::path::Path::new(&f.path).is_absolute() {
             continue;
         }
         remembered.shift_remove(&f.path);
@@ -910,7 +917,7 @@ fn entry(
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { cards: None, text }
 }
 
 fn s<'a>(rec: &'a Value, key: &str) -> Option<&'a str> {
@@ -1267,6 +1274,13 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                                 at,
                             });
                         }
+                        if assistant
+                            && !side
+                            && name.is_some_and(crate::g2::cards::is_check)
+                            && let Some(id) = id.filter(|i| !i.is_empty())
+                        {
+                            meta.cards.called(id, input);
+                        }
                         if assistant && !side {
                             meta.background.call(id, name.unwrap_or(""), input, at);
                         }
@@ -1295,6 +1309,9 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                             if calls.len() > MAX_OPEN_CALLS {
                                 calls.remove(0);
                             }
+                        }
+                        if let Some(id) = id.filter(|_| name.is_some_and(is_on_subtasks)) {
+                            meta.on_subtasks.insert(id.into());
                         }
                         let shown = match input {
                             None | Some(Value::Null) => "{}".to_string(),
@@ -1330,13 +1347,20 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                         }
                         let text = content_to_string(b.get("content"));
                         let is_error = is_true(b, "is_error");
+                        if kind == "user"
+                            && !side
+                            && let Some(id) = done
+                        {
+                            meta.cards.answered(id, is_error);
+                        }
                         if kind == "user" && !side {
                             let kept = if results == 1 { rec.get("toolUseResult") } else { None };
                             meta.background.result(done, kept, &text, is_error, at);
                         }
+                        let whole = done.is_some_and(|id| meta.on_subtasks.contains(id));
                         blocks.push(TranscriptBlock::ToolResult {
                             tool_use_id: done.map(str::to_string),
-                            content: clip(&text, MAX_TOOL),
+                            content: clip(&text, if whole { MAX_ANSWER_SHOWN } else { MAX_TOOL }),
                             is_error,
                         });
                     }
@@ -1406,6 +1430,8 @@ pub struct TranscriptTail {
     starts: Vec<u64>,
     /// The turns of the entries read.
     turns: Turns,
+    /// As TranscriptMeta::on_subtasks, of the entries read: a page may have a result without its call.
+    on_subtasks: HashSet<String>,
     /// How often the file was opened to read what was appended (for the tests).
     #[cfg(test)]
     pub(crate) opened: usize,
@@ -1427,6 +1453,7 @@ impl TranscriptTail {
             rest: Vec::new(),
             starts: Vec::new(),
             turns: Turns::default(),
+            on_subtasks: HashSet::new(),
             #[cfg(test)]
             opened: 0,
         }
@@ -1438,8 +1465,12 @@ impl TranscriptTail {
     }
 
     /// The entries appended since the last read, a piece of the file at a time (each given to `each`); `meta` takes
-    /// what they say.
-    pub async fn read(&mut self, meta: &mut TranscriptMeta, mut each: impl FnMut(Vec<TranscriptEntry>)) {
+    /// what they say, and is given with them as it is by then.
+    pub async fn read(
+        &mut self,
+        meta: &mut TranscriptMeta,
+        mut each: impl FnMut(&mut TranscriptMeta, Vec<TranscriptEntry>),
+    ) {
         #[cfg(test)]
         {
             self.opened += 1;
@@ -1475,13 +1506,18 @@ impl TranscriptTail {
             let mut out = Vec::new();
             let starts = &mut self.starts;
             let turns = &mut self.turns;
+            let on_subtasks = &mut self.on_subtasks;
             parse_lines(&data[..complete], meta, |entry, at, command| {
                 turns.take(&entry, starts.len() as i64, command);
+                on_subtasks.extend(entry.blocks.iter().filter_map(|b| match b {
+                    TranscriptBlock::ToolUse { id, name, .. } if is_on_subtasks(name) => id.clone(),
+                    _ => None,
+                }));
                 out.push(entry);
                 starts.push(base + at as u64);
             });
             if !out.is_empty() {
-                each(out);
+                each(meta, out);
             }
             // Between pieces, the rest of the daemon goes on.
             tokio::task::yield_now().await;
@@ -1507,9 +1543,14 @@ impl TranscriptTail {
             self.offset - self.rest.len() as u64
         };
         let mut entries = Vec::new();
-        // An entry is made from its own line alone; what the lines say about the session was taken when they were read.
+        // An entry is made from its own line, and by the calls its results are of; what the lines say about the session
+        // was taken when they were read.
+        let mut meta = TranscriptMeta {
+            on_subtasks: self.on_subtasks.clone(),
+            ..TranscriptMeta::default()
+        };
         let buf = read_range(&self.file, from, to - from).await?;
-        parse_lines(&buf, &mut TranscriptMeta::default(), |e, _, _| entries.push(e));
+        parse_lines(&buf, &mut meta, |e, _, _| entries.push(e));
         Ok(Page { entries, start, total })
     }
 }
@@ -1526,7 +1567,7 @@ async fn read_range(file: &Path, start: u64, length: u64) -> std::io::Result<Vec
 pub async fn follow_transcript(file: PathBuf) -> (TranscriptTail, TranscriptMeta) {
     let mut tail = TranscriptTail::new(file);
     let mut meta = TranscriptMeta::default();
-    tail.read(&mut meta, |_| {}).await;
+    tail.read(&mut meta, |_, _| {}).await;
     (tail, meta)
 }
 
@@ -1583,6 +1624,7 @@ pub async fn find_transcript(claude_dir: &Path, session_id: &str) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::here;
     use serde_json::json;
 
     fn parse(records: &[Value]) -> (Vec<TranscriptEntry>, TranscriptMeta) {
@@ -1595,7 +1637,7 @@ mod tests {
         e.blocks
             .iter()
             .filter_map(|b| match b {
-                TranscriptBlock::Text { text } => Some(text.as_str()),
+                TranscriptBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -1835,10 +1877,12 @@ mod tests {
 
     #[test]
     fn files_claude_sent_and_questions() {
-        let (entries, meta) = parse(&[json!({"type": "assistant", "cwd": "/work", "message": {"content": [
-            {"type": "tool_use", "id": "f1", "name": "SendUserFile", "input": {"files": ["shot.png", "/tmp/a.pdf"], "caption": " look ", "display": "attach"}},
-            {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": []}}
-        ]}})]);
+        let (entries, meta) = parse(&[
+            json!({"type": "assistant", "cwd": here("/work"), "message": {"content": [
+                {"type": "tool_use", "id": "f1", "name": "SendUserFile", "input": {"files": ["shot.png", here("/tmp/a.pdf")], "caption": " look ", "display": "attach"}},
+                {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": []}}
+            ]}}),
+        ]);
         let TranscriptBlock::ToolUse { sent: Some(sent), .. } = &entries[0].blocks[0] else {
             panic!()
         };
@@ -1846,10 +1890,50 @@ mod tests {
         // Any file, not only an image or a video: the screen may download it.
         assert_eq!(
             meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(),
-            ["/work/shot.png", "/tmp/a.pdf"]
+            [here("/work/shot.png"), here("/tmp/a.pdf")]
         );
         assert_eq!(meta.question.map(|q| q.tool_use_id), Some("q1".into()));
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
+    }
+
+    // 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
+    #[tokio::test]
+    async fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_also_first_on_a_page_and_others_are_cut()
+    {
+        let answer = crate::orchestration::tests::long_answer();
+        let replies = crate::orchestration::tests::long_replies();
+        let at = "2026-12-25T00:00:00.000Z";
+        let input = json!({ "tasks": [{ "prompt": "調".repeat(5000) }] });
+        let lines: String = [
+            call("t1", "mcp__gasho__orchestration_delegate", input, at),
+            result("t1", &answer, None, at),
+            call("t2", "mcp__gasho__orchestration_collect", json!({}), at),
+            result("t2", &replies, None, at),
+            call("t3", "mcp__gasho__orchestration_roster", json!({}), at),
+            result("t3", &answer, None, at),
+        ]
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        std::fs::write(&file, lines).unwrap();
+        let mut tail = TranscriptTail::new(file);
+        let mut read = Vec::new();
+        tail.read(&mut TranscriptMeta::default(), |_, e| read.extend(e)).await;
+        let shown = |e: &TranscriptEntry| match &e.blocks[0] {
+            TranscriptBlock::ToolResult { content, .. } => content.clone(),
+            TranscriptBlock::ToolUse { input, .. } => input.clone(),
+            b => panic!("{b:?}"),
+        };
+        assert!(shown(&read[0]).ends_with(" chars)"));
+        assert_eq!(shown(&read[1]), answer);
+        assert_eq!(shown(&read[3]), replies);
+        assert_eq!(shown(&read[5]), clip(&answer, 2000));
+        for (before, i) in [(2, 1), (4, 3), (6, 5)] {
+            let page = tail.page(Some(before), 1).await.unwrap();
+            assert_eq!(page.entries, [read[i].clone()]);
+        }
     }
 
     #[tokio::test]
@@ -1883,7 +1967,7 @@ mod tests {
             .write_all(a.as_bytes())
             .unwrap();
         let mut got = Vec::new();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert!(got.is_empty());
         std::fs::OpenOptions::new()
             .append(true)
@@ -1891,7 +1975,7 @@ mod tests {
             .unwrap()
             .write_all(b.as_bytes())
             .unwrap();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert_eq!(got.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(), ["u5"]);
         assert_eq!(tail.page(None, 1).await.unwrap().total, 6);
         // Batches that fit in a message.
@@ -1907,7 +1991,7 @@ mod tests {
     /// The text of an entry's first block.
     fn first_text(e: Option<TranscriptEntry>) -> Option<String> {
         match e?.blocks.into_iter().next()? {
-            TranscriptBlock::Text { text } => Some(text),
+            TranscriptBlock::Text { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -2038,11 +2122,11 @@ mod tests {
         };
         append(&line[..cut]);
         let mut got = Vec::new();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert!(got.is_empty());
         assert_eq!(tail.page(None, 80).await.unwrap().entries.len(), 1);
         append(&line[cut..]);
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].blocks, [text_block("日本語の応答".into())]);
     }
@@ -2654,7 +2738,7 @@ mod tests {
             reply("a2", "claude-sonnet-5-5")
         )
         .unwrap();
-        tail.read(&mut meta, |_| {}).await;
+        tail.read(&mut meta, |_, _| {}).await;
         assert_eq!(meta.model.as_deref(), Some("Sonnet 5.5"));
         assert_eq!(meta.named_model, None);
     }
@@ -2739,12 +2823,13 @@ mod tests {
             Some(Some(TranscriptBlock::ToolUse { sent, .. })) => (true, sent.map(|s| serde_json::to_value(s).unwrap())),
             _ => (false, None),
         };
-        let here = Some("/home/rg/repos/Gasho");
+        let (folder, out) = (here("/home/rg/repos/Gasho"), here("/w/out.png"));
+        let here = Some(folder.as_str());
         let mut meta = TranscriptMeta::default();
         let attach = parse_record(
             &send_call(
                 "t1",
-                json!({ "files": ["/w/out.png"], "status": "normal", "display": "attach" }),
+                json!({ "files": [out], "status": "normal", "display": "attach" }),
                 here,
             ),
             &mut meta,
@@ -2753,7 +2838,7 @@ mod tests {
             sent_by(attach),
             (
                 true,
-                Some(json!({ "files": [{ "path": "/w/out.png", "kind": "image" }], "attach": true }))
+                Some(json!({ "files": [{ "path": out, "kind": "image" }], "attach": true }))
             )
         );
         for input in [
@@ -2777,7 +2862,7 @@ mod tests {
             &mut meta,
         );
         assert_eq!(sent_by(other).1, None);
-        assert_eq!(meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(), ["/w/out.png"]);
+        assert_eq!(meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(), [out]);
     }
 
     // ---- background.test.ts: work that Claude runs in the background, as the transcript tells it ----

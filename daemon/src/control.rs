@@ -15,16 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gasho_os::ipc::{LocalListener, LocalStream, MAX_PATH_BYTES};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 
 use crate::terminal::BoxFuture;
 
 pub const CONTROL_SOCKET: &str = "control.sock";
 
-/// Unix sockets take a path of about 100 bytes at most (104 on macOS).
-const MAX_SOCKET_PATH: usize = 100;
 /// At most this much of a request is read (an input is at most MAX_INPUT characters).
 const MAX_REQUEST: usize = 1024 * 1024;
 /// How long a request may take by default.
@@ -47,19 +45,18 @@ pub fn failure(error: &str) -> Value {
 /// one that still answers belongs to another gasho-daemon with the same state folder, and is left alone (then this
 /// one has no control socket).
 pub async fn start_control_server(file: &Path, handle: Handler) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if file.as_os_str().len() > MAX_SOCKET_PATH {
+    if file.as_os_str().len() > MAX_PATH_BYTES {
         return Err(format!(
             "the path of the control socket is too long: {}",
             file.display()
         ));
     }
-    if UnixStream::connect(file).await.is_ok() {
+    if LocalStream::connect(file).await.is_ok() {
         return Err(format!("another gasho-daemon answers on {}", file.display()));
     }
     let _ = std::fs::remove_file(file);
-    let listener = UnixListener::bind(file).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let listener = LocalListener::bind(file).map_err(|e| e.to_string())?;
+    gasho_os::fs::make_private(file).map_err(|e| e.to_string())?;
     tokio::spawn(async move {
         while let Ok((c, _)) = listener.accept().await {
             let handle = handle.clone();
@@ -69,7 +66,7 @@ pub async fn start_control_server(file: &Path, handle: Handler) -> Result<(), St
     Ok(())
 }
 
-async fn serve(c: UnixStream, handle: Handler) {
+async fn serve(c: LocalStream, handle: Handler) {
     let (read, mut write) = c.into_split();
     let mut reader = BufReader::new(read.take(MAX_REQUEST as u64 + 1));
     let mut line = Vec::new();
@@ -93,7 +90,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 7] = [
+pub const LAUNCH_OPTIONS: [&str; 9] = [
     "effort",
     "antigravity",
     "account",
@@ -101,6 +98,9 @@ pub const LAUNCH_OPTIONS: [&str; 7] = [
     "model",
     "noScreen",
     "tables",
+    "g2rusl",
+    // `model` for Codex, Antigravity and Qwen Code too ("model" alone: Claude Code only).
+    "agentModel",
 ];
 
 /// The agent an option names.
@@ -138,18 +138,6 @@ fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A model for `agent`: Claude Code's `--model` takes any (an alias such as sonnet, or a model's name) and checks it
-/// itself; Codex, Antigravity and Qwen Code have models of their own, which a launch does not choose.
-fn model_for(agent: Option<&str>, model: &str) -> Result<(), String> {
-    if model.is_empty() {
-        return Err("model must not be empty".into());
-    }
-    match agent {
-        None | Some("claude") => Ok(()),
-        Some(other) => Err(format!("model is for Claude Code only, not {other}")),
-    }
-}
-
 /// Checks a request's fields (it comes from another process), and keeps only those of its op.
 pub fn parse_request(v: &Value) -> Result<Value, String> {
     let r = v.as_object().cloned().unwrap_or_default();
@@ -177,8 +165,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 effort_for(agent.as_deref(), e)?;
             }
             let model = s("model", true)?;
-            if let Some(m) = &model {
-                model_for(agent.as_deref(), m)?;
+            // Claude Code checks its model itself; the launch checks one of the others against what the agent offers.
+            if model.as_deref() == Some("") {
+                return Err("model must not be empty".into());
             }
             let launched_by = s("launchedBy", true)?;
             let account = s("account", true)?;
@@ -210,6 +199,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if flag("tables") {
                 put("tables", json!(true));
+            }
+            if flag("g2rusl") {
+                put("g2rusl", json!(true));
             }
             if let Some(l) = launched_by.filter(|l| !l.is_empty()) {
                 put("launchedBy", json!(l));
@@ -307,9 +299,11 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 put("force", json!(true));
             }
         }
-        "daemon.status" => put("op", json!(op)),
+        "daemon.status" | "direct.enable" | "direct.disable" | "direct.status" => put("op", json!(op)),
         // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
-        crate::senju::tools::CALL_OP => return crate::daemon::screen::parse_call(&r),
+        op @ (crate::senju::tools::CALL_OP | crate::orchestration::CALL_OP) => {
+            return crate::daemon::screen::parse_call(op, &r);
+        }
         "daemon.update" => {
             let version = s("version", false)?;
             put("op", json!(op));
@@ -402,7 +396,7 @@ fn not_running(file: &Path) -> String {
 /// Sends one request to the daemon's control socket and returns its answer.
 pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Result<Value, String> {
     let go = async {
-        let mut c = UnixStream::connect(file).await.map_err(|e| match e.kind() {
+        let mut c = LocalStream::connect(file).await.map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => not_running(file),
             _ => e.to_string(),
         })?;
@@ -425,7 +419,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--g2rusl] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -441,10 +435,12 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    nearest thinking level its model has), Qwen Code the same or none
                                                    (thinking off). Any other level is an error, and
                                                    nothing starts (nor with a gasho-daemon too old to know --effort).
-                                                   --model starts Claude Code with that model (claude --model: an alias
-                                                   such as sonnet, or a model's name such as claude-sonnet-5-5), in
-                                                   place of the default chosen in Gasho. Claude Code only: with another
-                                                   agent, or a gasho-daemon too old to know --model, nothing starts.
+                                                   --model starts it with that model, in place of the default chosen in
+                                                   Gasho: for Claude Code an alias such as sonnet, or a model's name such
+                                                   as claude-sonnet-5-5 (claude --model); for Codex, Antigravity and Qwen
+                                                   Code the id of a model the agent offers here (with the account it
+                                                   starts with). With a model the agent does not offer, or a gasho-daemon
+                                                   too old to know it, nothing starts.
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
                                                    whose Claude extension is signed in to the same account)
@@ -458,6 +454,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    to write a table with it), as a session started from Gasho Canary
                                                    is given them; a session started from one that has them has them
                                                    too (also when it is woken, opened again or forked)
+                                                   --g2rusl gives it the interactive cards of a reply (g2_guide and
+                                                   g2_check, and the rule to place a card with them), and is kept and
+                                                   passed on as --tables is
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -466,7 +465,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    name, cwd, terminal, forkOf} as JSON
   session send <NAME|ID> (--text TEXT | --file FILE | -) [--at TIME]
                                                    type a message into a session Gasho started (while it works, a
-                                                   command such as /compact or !ls waits until it has ended).
+                                                   command such as /compact waits until it has ended). One that starts
+                                                   with ! goes to the agent as a message, not to the shell; so does
+                                                   the prompt of session launch and session fork.
                                                    --at keeps it and types it at TIME instead (2026-12-18T09:00+09:00;
                                                    without the offset, in this machine's time zone), also with no
                                                    screen open.
@@ -482,14 +483,20 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    once for each of its questions, in their order, by an option's label
                                                    or in words of one's own (for a multiSelect question, its labels
                                                    joined with \", \"). --id: only while it is still that question.
-                                                   Neither a permission nor a plan to approve is answered (an error)
+                                                   Neither a permission nor a plan to approve is answered (an error),
+                                                   nor a session of another agent (session list --json has what it
+                                                   asks)
   session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
                                                    what it waits for, and what it does then. Gasho's screen shows the
                                                    turn as still at work until the session's next turn starts. Not for a
                                                    turn that ends the work. Run from the session (its
                                                    CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)
   session list [--json]                            list the sessions Gasho started, with their agents; \"(folder
-                                                   missing)\" (cwdMissing in JSON) marks one whose folder is gone
+                                                   missing)\" (cwdMissing in JSON) marks one whose folder is gone, and
+                                                   \"(question)\", \"(permission)\" or \"(plan)\" one that waits for
+                                                   the person's answer, of any agent. In JSON, asks has what it asks:
+                                                   [{kind, summary, questions, toolName}] (questions as session answer
+                                                   prints them, when kind is question; toolName when it is not)
   session remove <NAME|ID>                         end a session Gasho started and take it away from Gasho (its
                                                    conversation is kept); also one whose folder is gone. Prints
                                                    {sessionId, name, cwd} as JSON";
@@ -703,6 +710,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let account = opt(args, "--account")?;
             let no_screen = args.iter().any(|a| a == "--no-screen");
             let tables = args.iter().any(|a| a == "--tables");
+            let g2rusl = args.iter().any(|a| a == "--g2rusl");
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -712,14 +720,18 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             )?;
             // A daemon that does not know an option leaves it out of the request and starts the session anyway: one
             // that does not know Antigravity would start Claude Code.
+            let other = agent.filter(|a| *a != "claude");
+            let agent_model = format!("--model with --agent {}", other.unwrap_or_default());
             let needed: Vec<(&str, &str)> = [
                 (effort.is_some(), "effort", "--effort"),
                 (model.is_some(), "model", "--model"),
+                (model.is_some() && other.is_some(), "agentModel", &agent_model),
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
                 (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),
                 (no_screen, "noScreen", "--no-screen"),
                 (tables, "tables", "--tables"),
+                (g2rusl, "g2rusl", "--g2rusl"),
             ]
             .into_iter()
             .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
@@ -767,6 +779,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if tables {
                 req.insert("tables".into(), json!(true));
+            }
+            if g2rusl {
+                req.insert("g2rusl".into(), json!(true));
             }
             if let Some(a) = account {
                 req.insert("account".into(), json!(a));
@@ -978,6 +993,14 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 if s.get("cwdMissing") == Some(&Value::Bool(true)) {
                     cols.push("(folder missing)");
                 }
+                let asks = s.get("asks").and_then(Value::as_array).into_iter().flatten();
+                let mut kinds: Vec<&str> = asks.filter_map(|a| text_field(a, "kind")).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                let mark = format!("({})", kinds.join(", "));
+                if !kinds.is_empty() {
+                    cols.push(&mark);
+                }
                 (io.out)(&cols.join("\t"));
             }
             return Ok(());
@@ -1147,5 +1170,5 @@ pub fn boxed<'a, T>(f: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> 
     Box::pin(f)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

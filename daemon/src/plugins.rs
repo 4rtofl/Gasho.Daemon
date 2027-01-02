@@ -23,6 +23,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::log;
+use crate::util::aside;
 use crate::wasm_plugins::{NO_SESSION, NOT_RUNNING, WasmPlugins, daemon_component, runs_component};
 
 /// The last plugin API 1, which plugin.status names: a Gasho server holds it against a plugin's `api` to tell whether
@@ -100,6 +101,8 @@ impl PluginRunner {
                 if let Some(why) = why
                     && inner.others.get(id) != Some(&Some(why.clone()))
                 {
+                    // Put aside when it has words of the plugin's (the API it names).
+                    let why = if why == OLD_PLUGIN { why.clone() } else { aside(why) };
                     log!("plugin {id}: cannot run: {why}");
                 }
             }
@@ -165,7 +168,7 @@ impl PluginRunner {
             Ok(data) => reply(data, None),
             Err(f) => {
                 if !f.user {
-                    log!("plugin {plugin}: {method} failed: {}", f.error);
+                    log!("plugin {plugin}: {method} failed: {}", aside(&f.error));
                 }
                 reply(None, Some(if f.user { f.error } else { FAILED.into() }))
             }

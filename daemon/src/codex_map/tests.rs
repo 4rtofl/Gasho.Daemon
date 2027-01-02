@@ -89,6 +89,13 @@ fn what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not
         vec![json!({ "uuid": "m1", "role": "assistant", "blocks": [{ "type": "text", "text": "はい" }] })]
     );
     assert!(entries_of_item(&json!({ "type": "agentMessage", "id": "m2", "text": "" }), false).is_empty());
+    // The plan a turn in Plan ends with (0.180.0): Codex asks nothing about it. Not while it is still written.
+    let plan = json!({ "type": "plan", "id": "p1", "text": "1. 入口を直す" });
+    assert_eq!(
+        entries_of_item(&plan, false).iter().map(as_json).collect::<Vec<_>>(),
+        [json!({ "uuid": "p1", "role": "assistant", "blocks": [{ "type": "text", "text": "1. 入口を直す" }] })]
+    );
+    assert!(entries_of_item(&json!({ "type": "plan", "id": "p1", "text": "" }), true).is_empty());
     assert!(entries_of_item(&json!({ "type": "reasoning", "id": "r1", "summary": ["…"] }), false).is_empty());
 }
 
@@ -199,6 +206,32 @@ fn blocks(item: &Value, started: bool) -> Vec<Value> {
         .iter()
         .map(|e| as_json(e)["blocks"][0].clone())
         .collect()
+}
+
+// 4rtofl/Gasho.Daemon#554, #577: the screens read in them which sessions were started, and how each goes.
+#[test]
+fn the_answers_of_orchestration_delegate_and_collect_are_shown_whole_and_what_they_are_given_and_others_are_cut() {
+    let answer = crate::orchestration::tests::long_answer();
+    let replies = crate::orchestration::tests::long_replies();
+    let shown = |tool: &str, answer: &str| {
+        let call = json!({
+            "type": "mcpToolCall", "id": "c1", "server": "gasho", "tool": tool, "status": "completed",
+            "arguments": { "tasks": [{ "prompt": "調".repeat(5000) }] },
+            "result": { "content": [{ "type": "text", "text": answer }] }, "error": null,
+        });
+        let of = |i: usize, key: &str| blocks(&call, false)[i][key].as_str().unwrap().to_string();
+        (of(0, "input"), of(1, "content"))
+    };
+    let (input, content) = shown("orchestration_delegate", &answer);
+    assert_eq!(content, answer);
+    assert!(input.ends_with(" chars)") && input.chars().count() < 2100, "{input}");
+    assert_eq!(shown("orchestration_collect", &replies).1, replies);
+    assert_eq!(shown("orchestration_roster", &answer).1, clip(&answer, 2000));
+    // Not without an end.
+    for tool in ["orchestration_delegate", "orchestration_collect"] {
+        let (_, endless) = shown(tool, &"あ".repeat(1_000_000));
+        assert!(endless.chars().count() < 50_000, "{tool}");
+    }
 }
 
 #[test]
@@ -406,17 +439,17 @@ fn slash_offers_compacting_then_the_skills_that_are_on_and_a_message_naming_one_
 #[test]
 fn any_other_item_is_a_call_named_after_its_kind() {
     let e = entries_of_item(
-        &json!({ "type": "plan", "id": "p1", "text": "1. 読む", "startedAtMs": 5 }),
+        &json!({ "type": "newKind", "id": "n1", "text": "1. 読む", "startedAtMs": 5 }),
         false,
     );
-    assert_eq!(e[0].uuid, "p1");
+    assert_eq!(e[0].uuid, "n1");
     let TranscriptBlock::ToolUse { name, input, .. } = &e[0].blocks[0] else {
         panic!("not a call")
     };
-    assert_eq!(name, "plan");
+    assert_eq!(name, "newKind");
     assert_eq!(input, "{\"text\":\"1. 読む\"}");
-    assert!(entries_of_item(&json!({ "type": "plan", "id": "p1" }), true).is_empty());
-    assert_eq!(tool_of(&json!({ "type": "plan", "id": "p1" })), None);
+    assert!(entries_of_item(&json!({ "type": "newKind", "id": "n1" }), true).is_empty());
+    assert_eq!(tool_of(&json!({ "type": "newKind", "id": "n1" })), None);
 }
 
 #[test]
@@ -842,6 +875,7 @@ fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
                 efforts: vec!["low".into(), "medium".into()],
                 default_effort: Some("medium".into()),
                 is_default: true,
+                fast: false,
             },
             CodexModel {
                 id: "gpt-b".into(),
@@ -849,6 +883,7 @@ fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
                 efforts: vec![],
                 default_effort: None,
                 is_default: false,
+                fast: false,
             },
         ]
     );

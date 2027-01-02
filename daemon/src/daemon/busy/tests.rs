@@ -25,6 +25,9 @@ use crate::dialogs::tests::{FIRST, SECOND, dialog};
 use crate::hooks::Hold;
 use crate::launch::{InputOutcome, Launched, Switches};
 use crate::managed::{ManagedSession, QueuedInput, read_saved};
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
 use crate::screen::{Screen, read_screen};
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 use crate::tool_hold::{DIALOG_DRAWN, DIALOG_MAY_OPEN};
@@ -91,7 +94,8 @@ impl<F: Fake> SessionTerminal for Term<F> {
         let failed = f.paste_fails();
         Box::pin(async move {
             if failed {
-                Err("the pane did not answer".to_string())
+                // As the error of a command that is given the text.
+                Err(format!("Command failed: paste {text}"))
             } else {
                 Ok(())
             }
@@ -180,6 +184,7 @@ impl Fixture {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
@@ -318,6 +323,11 @@ struct Typing {
     pending: Option<String>,
     /// Fast mode is on: `↯` under the box, and auto mode is left.
     fast: bool,
+    /// The permission mode under the box, and those Shift+Tab goes round, in order (2.1.358's).
+    mode: &'static str,
+    modes: Vec<&'static str>,
+    /// The terminal's host is one from before Shift+Tab: it refuses the key.
+    old_host: bool,
     /// What `/fast on` prints instead of switching it ("Fast mode unavailable: …").
     fast_refusal: Option<String>,
     /// The transcript Claude Code records /fast and its output in, when the daemon follows it.
@@ -373,6 +383,9 @@ impl Typing {
             busy_until: None,
             pending: None,
             fast: false,
+            mode: "auto",
+            modes: vec!["auto", "manual", "acceptEdits", "plan"],
+            old_host: false,
             fast_refusal: None,
             transcript: None,
             settings: None,
@@ -433,6 +446,9 @@ impl Typing {
                         .push(format!("  ⎿  Ultracode {on} (this session only)"));
                 } else if let Some(on) = text.strip_prefix("/fast ") {
                     self.fast_command(on == "on");
+                } else if text == "/plan" {
+                    self.mode = "plan";
+                    self.conversation.push("  ⎿  Enabled plan mode".into());
                 } else {
                     self.submitted.push(text);
                 }
@@ -484,6 +500,10 @@ impl Typing {
                 } else {
                     self.events.push("Esc at the prompt".into());
                 }
+            }
+            "Shift Tab" => {
+                let at = self.modes.iter().position(|m| *m == self.mode).unwrap();
+                self.mode = self.modes[(at + 1) % self.modes.len()];
             }
             "0" if self.above.iter().any(|l| l.contains("Dismiss")) => self.above.clear(),
             k if k.chars().count() == 1 => self.box_text.push_str(k),
@@ -597,6 +617,10 @@ impl Fake for Typing {
         std::mem::take(&mut self.paste_error)
     }
 
+    fn keys_fail(&mut self, keys: &[&str]) -> bool {
+        self.old_host && keys.contains(&"Shift Tab")
+    }
+
     /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
     fn ansi(&mut self) -> String {
         self.pump();
@@ -616,7 +640,14 @@ impl Fake for Typing {
             lines.push(if self.fast {
                 "  ↯ ? for shortcuts".into()
             } else {
-                "  ⏵⏵ auto mode on (shift+tab to cycle)".into()
+                match self.mode {
+                    "manual" => "  ⏸ manual mode on · ? for shortcuts",
+                    "acceptEdits" => "  ⏵⏵ accept edits on (shift+tab to cycle)",
+                    "plan" => "  ⏸ plan mode on (shift+tab to cycle)",
+                    "bypassPermissions" => "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+                    _ => "  ⏵⏵ auto mode on (shift+tab to cycle)",
+                }
+                .into()
             });
             lines.push(String::new());
             return lines.join("\n");
@@ -1472,6 +1503,16 @@ fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at
         d.poll_tails().await;
         settled(&d).await;
         assert_eq!(name_of(&d), "セッション名の自動設定");
+        // A name made from a conversation is on stdout as before, and not in the files of the log
+        // (4rtofl/Gasho.Daemon#637), which have the session's id.
+        let of_name = |l: &str| l.starts_with(SID) && l.contains(" is named ");
+        let shown = crate::util::LOGGED.lock().unwrap().clone();
+        assert!(shown.iter().any(|l| of_name(l) && l.contains("セッション名の自動設定")));
+        let kept = crate::util::KEPT.lock().unwrap().clone();
+        assert!(kept.iter().any(|(_, _, l)| of_name(l)));
+        assert!(!kept.iter().any(|(_, _, l)| l.contains("セッション名の自動設定")));
+        let label = d.session_label(SID);
+        assert_eq!(crate::util::shown(&label), format!("セッション名の自動設定 ({SID})"));
         // Busy with the first message: the /rename waits, and is no input of anyone's waiting.
         assert!(submitted(&c).is_empty());
         let sessions = d.launched_view(d.state.lock().unwrap().tracked.values().cloned().collect());
@@ -1924,6 +1965,13 @@ fn an_input_whose_typing_failed_is_looked_for_in_the_transcript_before_it_is_typ
         c.0.lock().unwrap().paste_error = true;
         let r = send(&d, "届いたかわからない指示", Switches::default()).await;
         assert!(r.warning.unwrap().contains("あとで送ります"));
+        let shown = crate::util::shown_with("Command failed: paste 届いたかわからない指示");
+        assert!(!shown.is_empty());
+        assert_eq!(
+            crate::util::kept_with("届いたかわからない指示"),
+            Vec::<String>::new(),
+            "{shown:?}"
+        );
         let back = d.managed().waiting(SID)[0].clone();
         assert!(back.recheck && back.typing_at.is_some());
         // As saved before its first key: a restart now would look for it as well.
@@ -2255,7 +2303,7 @@ fn declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_
         c.0.lock().unwrap().no_question_on_screen = true;
         assert!(
             err(answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await)
-                .contains("質問の画面が見当たらない")
+                .contains("この質問は Gasho から答えられません。ターミナルか公式アプリで")
         );
         assert!(c.0.lock().unwrap().keys.is_empty());
         c.0.lock().unwrap().no_question_on_screen = false;
@@ -2297,7 +2345,7 @@ fn a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal() {
         c.0.lock().unwrap().no_question_on_screen = true;
         c.0.lock().unwrap().v339 = false;
         let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
-        assert!(err(r).contains("端末で答えてください"));
+        assert!(err(r).contains("ターミナルで答えてください"));
         assert!(c.0.lock().unwrap().keys.is_empty());
         let r = requests(&d).unwrap().remove(0);
         assert_eq!(r.answer_as_message, None);
@@ -2558,6 +2606,88 @@ fn session_answer_answers_neither_a_permission_nor_a_plan() {
     });
 }
 
+/// What `gasho-daemon session list --json` says the session waits for.
+fn listed_asks(d: &Arc<Daemon>) -> Value {
+    d.control_sessions()[0].get("asks").cloned().unwrap_or_default()
+}
+
+// 4rtofl/Gasho.Epic#2066
+#[test]
+fn session_list_has_claudes_question_while_the_session_waits_on_it() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        let options = json!([{ "label": "PR #9 を 0.11.0 で出す (Recommended)" }, { "label": "PR #8 を先に待つ" }]);
+        let question = json!({ "question": QUESTION, "header": "版の番号", "options": options });
+        let asks = json!([{ "kind": "question", "summary": QUESTION, "questions": [question] }]);
+        assert_eq!(listed_asks(&d), asks);
+
+        // Held through the hook.
+        d.busy.asked.lock().unwrap().clear();
+        let _hold = d
+            .hold_hook(&hook(
+                "PermissionRequest",
+                json!({ "tool_name": "AskUserQuestion", "tool_input": question_input() }),
+            ))
+            .unwrap();
+        assert_eq!(listed_asks(&d), asks);
+
+        // On the screen only: its options are not known.
+        d.busy.permissions.lock().unwrap().settle_session(SID);
+        d.busy
+            .asked
+            .lock()
+            .unwrap()
+            .entry(SID.into())
+            .or_default()
+            .question_shown = Some((Some("どの案？".into()), 5));
+        assert_eq!(listed_asks(&d), json!([{ "kind": "question", "summary": "どの案？" }]));
+    });
+}
+
+#[test]
+fn session_list_has_a_permission_and_a_plan_apart_from_a_question_with_what_each_is_for() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        let mut holds = Vec::new();
+        for (tool, input) in [
+            ("Bash", json!({ "command": "rm -rf x" })),
+            ("ExitPlanMode", json!({ "plan": "# 版を上げる\n\n1. 直す" })),
+        ] {
+            let payload = hook("PermissionRequest", json!({ "tool_name": tool, "tool_input": input }));
+            holds.push(d.hold_hook(&payload).unwrap());
+        }
+        assert_eq!(
+            listed_asks(&d),
+            json!([
+                { "kind": "permission", "summary": "rm -rf x", "toolName": "Bash" },
+                { "kind": "plan", "summary": "版を上げる", "toolName": "ExitPlanMode" },
+            ])
+        );
+    });
+}
+
+#[test]
+fn session_list_has_nothing_asked_once_the_sessions_file_says_that_it_works_again() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        {
+            let mut s = d.state.lock().unwrap();
+            s.watching = true;
+            s.tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        }
+        assert!(d.listed_now(false).await[0].get("asks").is_some());
+        // No refresh has found it yet.
+        f.status("busy");
+        let listed = d.listed_now(false).await;
+        assert_eq!((&listed[0]["status"], listed[0].get("asks")), (&json!("busy"), None));
+        assert_eq!(info(&d).status, SessionStatus::Waiting);
+    });
+}
+
 // ---- a permission dialog without a hook (permission-dialog.test.ts) ----
 
 /// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.
@@ -2570,6 +2700,8 @@ struct Dialog {
     /// The command its dialog asks about once a key is pressed.
     after_key: Option<&'static str>,
     not_a_dialog: bool,
+    /// No key reaches it.
+    stuck: bool,
 }
 
 impl Fake for Dialog {
@@ -2594,6 +2726,10 @@ impl Fake for Dialog {
         if let Some(c) = self.after_key {
             self.command = c;
         }
+    }
+
+    fn keys_fail(&mut self, _keys: &[&str]) -> bool {
+        self.stuck
     }
 
     fn ansi(&mut self) -> String {
@@ -2636,6 +2772,7 @@ fn dialog_setup(f: &Fixture, cursor: usize) -> (Arc<Daemon>, Arc<Term<Dialog>>) 
         answered: None,
         after_key: None,
         not_a_dialog: false,
+        stuck: false,
     })));
     let d = f.daemon(c.clone(), "waiting");
     d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("permission prompt".into());
@@ -2681,8 +2818,13 @@ fn allowing_puts_the_cursor_on_yes_and_presses_enter() {
     rt().block_on(async {
         let f = Fixture::new();
         let (d, c) = dialog_setup(&f, 2);
+        d.managed().get_mut(SID).unwrap().name = "許可を待つセッション".into();
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
         assert!(r.ok, "{:?}", r.error);
+        crate::util::assert_logged(
+            "許可を待つセッション: answered Claude Code's permission dialog (allow) by its keys",
+            &format!("… ({SID}): answered Claude Code's permission dialog (allow) by its keys"),
+        );
         assert_eq!(r.queued, None);
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up", "Enter"]);
         assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
@@ -2705,7 +2847,7 @@ fn denying_presses_esc_and_sends_a_message_given_as_the_next_message_other_answe
         c.0.lock().unwrap().not_a_dialog = true;
         assert!(
             err(answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await)
-                .contains("確認の画面が見当たらない")
+                .contains("この確認は Gasho から答えられません。ターミナルか公式アプリで")
         );
         c.0.lock().unwrap().not_a_dialog = false;
         assert!(c.0.lock().unwrap().keys.is_empty());
@@ -2735,7 +2877,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)), None);
         for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
             let r = answer(&d, "dialog:toolu_4", decision, None, None).await;
-            assert!(r.error.unwrap().contains("確かめられない"));
+            assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         }
         assert!(c.0.lock().unwrap().keys.is_empty());
         // While the cursor moves, the first is answered in the terminal and the second's dialog opens: Enter is not
@@ -2743,7 +2885,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         d.note_dialog(SID, None, None);
         c.0.lock().unwrap().after_key = Some(SECOND);
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
-        assert!(r.error.unwrap().contains("確かめられない"));
+        assert!(r.error.unwrap().contains("この確認は Gasho から答えられません。"));
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up"]);
         assert_eq!(c.0.lock().unwrap().answered, None);
     });
@@ -2828,6 +2970,150 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         d.saw_status(SID, SessionStatus::Waiting);
         assert!(d.saw_status(SID, SessionStatus::Busy));
         assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+// ---- a permission dialog answered by its keys, whose hook comes as well (4rtofl/Gasho.Epic#2271) ----
+
+/// A hook about a command, with the input Claude Code gives it: more than its dialog shows.
+fn of_command(event: &str, command: &str) -> Value {
+    hook(
+        event,
+        json!({ "tool_name": "Bash", "tool_input": { "command": command, "description": "Create a file" } }),
+    )
+}
+
+/// The session's state as its file has it from now on, read as after a hook of its.
+async fn state_read(f: &Fixture, d: &Arc<Daemon>, state: Value) {
+    d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+    let mut file = json!({ "pid": own_pid(), "sessionId": SID });
+    file.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+    f.registry(file);
+    d.read_statuses(None).await;
+}
+
+/// The commands on the session's cards.
+fn commands_asked(d: &Arc<Daemon>) -> Vec<String> {
+    let cards = requests(d).unwrap_or_default();
+    cards.into_iter().filter_map(|r| r.summary).collect()
+}
+
+/// The card comes from the transcript; the hook of its dialog comes just before the card is answered, and the dialog
+/// closes before the session was read as waiting.
+async fn answered_just_after_its_hook_came(decision: PermissionDecision, key: &str, then: &str) {
+    let f = Fixture::new();
+    let (d, c) = dialog_setup(&f, 0);
+    let card = requests(&d).unwrap().remove(0).id;
+    assert_eq!(card, "dialog:toolu_3");
+    let mut hold = d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap();
+    let r = answer(&d, &card, decision, None, None).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(c.0.lock().unwrap().keys, [key]);
+    state_read(&f, &d, json!({ "status": then })).await;
+    assert_eq!(requests(&d), None);
+    // The keys answered: the hook decides nothing.
+    assert_eq!(hold.reply.try_recv(), Ok(None));
+}
+
+#[test]
+fn a_dialog_denied_by_its_keys_just_after_its_hook_came_leaves_no_card() {
+    rt().block_on(answered_just_after_its_hook_came(
+        PermissionDecision::Deny,
+        "Esc",
+        "idle",
+    ));
+}
+
+#[test]
+fn a_dialog_allowed_by_its_keys_just_after_its_hook_came_leaves_no_card() {
+    rt().block_on(answered_just_after_its_hook_came(
+        PermissionDecision::Allow,
+        "Enter",
+        "busy",
+    ));
+}
+
+#[test]
+fn a_hook_that_comes_just_after_its_dialog_was_answered_by_its_keys_leaves_no_card() {
+    rt().block_on(async {
+        for (decision, then) in [(PermissionDecision::Deny, "idle"), (PermissionDecision::Allow, "busy")] {
+            let f = Fixture::new();
+            let (d, _c) = dialog_setup(&f, 0);
+            let r = answer(&d, "dialog:toolu_3", decision, None, None).await;
+            assert!(r.ok, "{:?}", r.error);
+            let mut late = d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap();
+            state_read(&f, &d, json!({ "status": then })).await;
+            assert_eq!(requests(&d), None, "{decision:?}");
+            assert_eq!(late.reply.try_recv(), Ok(None), "{decision:?}");
+        }
+    });
+}
+
+#[test]
+fn the_requests_that_come_after_a_dialog_was_answered_by_its_keys_stay_also_for_the_same_command_again() {
+    rt().block_on(async {
+        // The hook of the dialog answered came before the key, or never does.
+        for came in [true, false] {
+            let f = Fixture::new();
+            let (d, _c) = dialog_setup(&f, 0);
+            let _hold = came.then(|| d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap());
+            // Claude asks for two at once: the other waits behind the dialog.
+            let mut behind = d.hold_hook(&of_command("PermissionRequest", SECOND)).unwrap();
+            let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+            assert!(r.ok, "{:?}", r.error);
+            d.hook_seen(&of_command("PostToolUse", FIRST));
+            // Claude goes on, and asks for the same command once more, and for another.
+            let third = "touch third-ccc.txt";
+            let mut after = Vec::new();
+            for command in [FIRST, third] {
+                d.hook_seen(&of_command("PreToolUse", command));
+                after.push(d.hold_hook(&of_command("PermissionRequest", command)).unwrap());
+            }
+            let waiting = json!({ "status": "waiting", "waitingFor": "permission prompt" });
+            state_read(&f, &d, waiting).await;
+            assert_eq!(commands_asked(&d), [SECOND, FIRST, third], "came: {came}");
+            // Each is answered through its hook.
+            for hold in [&mut behind].into_iter().chain(&mut after) {
+                assert!(hold.reply.try_recv().is_err(), "it still waits");
+                let card = requests(&d).unwrap().remove(0).id;
+                let r = answer(&d, &card, PermissionDecision::Allow, None, None).await;
+                assert!(r.ok, "{:?}", r.error);
+                let reply = hold.reply.try_recv().unwrap().unwrap();
+                assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+            }
+        }
+    });
+}
+
+#[test]
+fn of_the_same_request_made_twice_at_once_the_keys_of_its_dialog_answer_one() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = dialog_setup(&f, 0);
+        let [mut first, mut second] = [(); 2].map(|()| d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap());
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(first.reply.try_recv(), Ok(None));
+        assert!(second.reply.try_recv().is_err(), "it still waits");
+        assert_eq!(commands_asked(&d), [FIRST]);
+    });
+}
+
+#[test]
+fn a_dialog_whose_keys_could_not_be_pressed_keeps_its_card_whenever_its_hook_comes() {
+    rt().block_on(async {
+        for before in [true, false] {
+            let f = Fixture::new();
+            let (d, c) = dialog_setup(&f, 0);
+            c.0.lock().unwrap().stuck = true;
+            let hook = of_command("PermissionRequest", FIRST);
+            let early = before.then(|| d.hold_hook(&hook).unwrap());
+            let r = answer(&d, "dialog:toolu_3", PermissionDecision::Deny, None, None).await;
+            assert!(r.error.unwrap().contains("答えを送れませんでした"));
+            let mut hold = early.unwrap_or_else(|| d.hold_hook(&hook).unwrap());
+            assert!(hold.reply.try_recv().is_err(), "it still waits");
+            assert!(!requests(&d).unwrap()[0].id.starts_with("dialog:"));
+        }
     });
 }
 
@@ -3727,6 +4013,16 @@ fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
     });
 }
 
+// 4rtofl/Gasho.Epic#1749: the reasons are in the source as they are said, one to a line.
+#[test]
+fn every_reason_an_answer_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device() {
+    let source = include_str!("../answering.rs");
+    for line in source.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        assert!(!line.contains("端末"), "{line}");
+        assert!(line.matches('。').count() <= 2, "{line}");
+    }
+}
+
 // 4rtofl/Gasho.Daemon#445: a stop that failed is not one just made.
 #[test]
 fn a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once() {
@@ -3782,7 +4078,12 @@ fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_
         b.turn = true;
         b.lost_key = Some("Esc");
         let (d, c) = background(&f, b, "busy");
+        d.managed().get_mut(SID).unwrap().name = "止める前のセッション".into();
         assert!(!d.interrupt(SID).await.ok);
+        crate::util::assert_logged(
+            "止める前のセッション: could not press Esc the pane did not answer",
+            &format!("… ({SID}): could not press Esc …"),
+        );
         assert!(c.0.lock().unwrap().harm.is_empty());
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
@@ -3883,5 +4184,178 @@ fn a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_f
             d.flush_input(SID).await.unwrap();
             assert_eq!(c.0.lock().unwrap().submitted, ["次へ進んで"], "{status}");
         }
+    });
+}
+
+// ---- Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+fn plan(on: bool) -> Switches {
+    Switches {
+        plan: Some(on),
+        ..Switches::default()
+    }
+}
+
+fn plan_of(d: &Arc<Daemon>) -> Option<bool> {
+    d.state.lock().unwrap().tracked.get(SID).unwrap().plan
+}
+
+fn before_plan(d: &Arc<Daemon>) -> Option<String> {
+    d.managed().get(SID).unwrap().before_plan.clone()
+}
+
+#[test]
+fn an_input_puts_claude_code_in_plan_mode_before_its_text_and_back_in_the_mode_it_was_in() {
+    rt().block_on(async {
+        for mode in ["acceptEdits", "manual", "auto"] {
+            let f = Fixture::new();
+            let mut t = Typing::new();
+            t.mode = mode;
+            let c = fake(t);
+            let d = typing(&f, c.clone(), "idle");
+            went(&send(&d, "計画して", plan(true)).await);
+            assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+            {
+                let s = c.0.lock().unwrap();
+                let at = |l: &str| s.conversation.iter().position(|x| x == l).unwrap();
+                assert!(at("❯ /plan") < at("❯ 計画して"));
+            }
+            // Kept for a restart of gasho-daemon meanwhile.
+            let saved = read_saved(&f.dir.join("managed.json")).unwrap();
+            assert_eq!(saved[0].before_plan.as_deref(), Some(mode));
+            // It stays until it is switched back.
+            went(&send(&d, "続けて", Switches::default()).await);
+            assert_eq!(c.0.lock().unwrap().mode, "plan");
+            went(&send(&d, "進めて", plan(false)).await);
+            assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), (mode, None));
+            assert_eq!(submitted(&c), ["計画して", "続けて", "進めて"]);
+            assert_eq!(before_plan(&d), None);
+        }
+    });
+}
+
+#[test]
+fn plan_mode_that_cannot_be_left_for_the_mode_before_it_stays_and_the_text_goes() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        // Shift+Tab does not come by the mode before it, but by ones that ask the person about less.
+        t.modes = vec!["plan", "bypassPermissions", "acceptEdits"];
+        t.mode = "plan";
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        d.managed().get_mut(SID).unwrap().before_plan = Some("manual".into());
+        let r = send(&d, "進めて", plan(false)).await;
+        went_without(&r, SwitchField::Plan, "前のモード");
+        assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+
+        // A terminal started before gasho-daemon had Shift+Tab to press.
+        c.0.lock().unwrap().old_host = true;
+        let r = send(&d, "もう一度", plan(false)).await;
+        went_without(&r, SwitchField::Plan, "端末");
+        assert_eq!((c.0.lock().unwrap().mode, plan_of(&d)), ("plan", Some(true)));
+        assert_eq!(submitted(&c), ["進めて", "もう一度"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn plan_mode_that_claude_code_leaves_or_takes_by_itself_shows_by_its_hooks_and_its_screen() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let in_mode = |mode: &str| {
+            d.on_hook(&hook(
+                "PreToolUse",
+                json!({ "tool_name": "Read", "permission_mode": mode }),
+            ))
+        };
+        in_mode("acceptEdits");
+        assert_eq!((plan_of(&d), before_plan(&d)), (None, None));
+        in_mode("plan");
+        assert_eq!(
+            (plan_of(&d), before_plan(&d).as_deref()),
+            (Some(true), Some("acceptEdits"))
+        );
+        // A subagent's mode is not the session's.
+        d.on_hook(&hook(
+            "PreToolUse",
+            json!({ "tool_name": "Read", "permission_mode": "default", "agent_id": "a1" }),
+        ));
+        assert_eq!(plan_of(&d), Some(true));
+        in_mode("default");
+        assert_eq!((plan_of(&d), before_plan(&d)), (None, None));
+
+        for (mode, shown) in [("plan", Some(true)), ("auto", None)] {
+            c.0.lock().unwrap().mode = mode;
+            d.read_managed_screens().await;
+            assert_eq!(plan_of(&d), shown);
+        }
+    });
+}
+
+#[test]
+fn a_text_sent_as_a_goal_is_typed_as_claude_codes_goal_command_and_a_command_is_no_goal() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let goal = || Switches {
+            goal: true,
+            ..Switches::default()
+        };
+        went(&send(&d, "試験が通るまで直す", goal()).await);
+        went(&send(&d, "ありがとう", Switches::default()).await);
+        let r = send(&d, "/review", goal()).await;
+        went_without(&r, SwitchField::Goal, "コマンド");
+        assert_eq!(submitted(&c), ["/goal 試験が通るまで直す", "ありがとう", "/review"]);
+    });
+}
+
+#[test]
+fn a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes() {
+    let subtask = |commander: bool| Subtask {
+        access: Access::Edit,
+        isolation: Isolation::Read,
+        foreign: false,
+        elsewhere: false,
+        base: None,
+        commander,
+    };
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let m = d.managed().get(SID).unwrap().clone();
+        let chat = ManagedSession {
+            profile: Some("chat".into()),
+            ..m.clone()
+        };
+        let given = ManagedSession {
+            subtask: Some(subtask(false)),
+            ..m.clone()
+        };
+        let reaction = ManagedSession {
+            cwd: f.dir.join("reactions").join("abc123").to_string_lossy().into_owned(),
+            ..m.clone()
+        };
+        for (session, why) in [(chat, "チャット"), (given, "任された"), (reaction, "Reaction")] {
+            *d.managed().get_mut(SID).unwrap() = session;
+            let on = Switches {
+                orchestration: Some(true),
+                ..Switches::default()
+            };
+            let r = send(&d, why, on).await;
+            went_without(&r, SwitchField::Orchestration, why);
+            assert!(!d.managed().get(SID).unwrap().orchestration);
+        }
+        assert_eq!(submitted(&c), ["チャット", "任された", "Reaction"]);
+        // One that went on with the work of another gives subtasks itself.
+        *d.managed().get_mut(SID).unwrap() = ManagedSession {
+            subtask: Some(subtask(true)),
+            ..m
+        };
+        assert_eq!(d.orchestration_refused(SID), None);
     });
 }

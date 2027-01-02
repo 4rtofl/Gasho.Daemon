@@ -5,7 +5,9 @@
 // The rules of the side that reads the protocol (4rtofl/Gasho.Hub#1): a `type` or a value it does not know does not
 // fail the whole message, an optional field that is absent stays apart from one that is empty, and an integer may come
 // as a finite number, which is rounded.
-use gasho_protocol::{DaemonToHub, EffortLevel, HubToDaemon, InputFeature, Int, PluginAnyTree, SessionStatus};
+use gasho_protocol::{
+    DaemonToHub, EffortLevel, HubToDaemon, InputFeature, Int, OrchestrationDefaults, PluginAnyTree, SessionStatus,
+};
 use serde_json::{Value, json};
 
 fn h2d(s: &str) -> Result<HubToDaemon, String> {
@@ -30,6 +32,33 @@ fn a_type_not_known_is_unrecognized() {
     assert_eq!(d2h(r#"{"type":"future.message"}"#).unwrap(), DaemonToHub::Unrecognized);
     // Fields not known are left out.
     assert_eq!(h2d(r#"{"type":"welcome","extra":1}"#).unwrap(), HubToDaemon::Welcome);
+}
+
+#[test]
+fn a_field_not_known_is_left_out_of_the_settings_of_the_orchestration_and_the_rest_is_read() {
+    let known = r#"{"type":"orchestration.settings","settings":{
+        "commander":{"agent":"claude"},
+        "models":[{"agent":"claude","model":"opus","tags":[],"note":""}],
+        "roles":[{"name":"r","candidates":[{"agent":"claude","model":"opus"}]}]}}"#;
+    let added = r#"{"type":"orchestration.settings","settings":{"x":{"y":1},
+        "commander":{"agent":"claude","x":1},
+        "models":[{"agent":"claude","model":"opus","tags":[],"note":"","x":1}],
+        "roles":[{"name":"r","x":1,"candidates":[{"agent":"claude","model":"opus","x":1}]}]}}"#;
+    assert_eq!(h2d(added).unwrap(), h2d(known).unwrap());
+}
+
+// 4rtofl/Gasho.Daemon#655: an older gasho-daemon tells of neither.
+#[test]
+fn the_defaults_of_the_orchestration_are_read_with_a_commander_and_effort_levels_of_candidates_and_without() {
+    let candidate = json!({ "agent": "codex", "model": "gpt-6-luna" });
+    let without = json!({ "models": [], "roles": [{ "name": "r", "candidates": [candidate] }] });
+    let mut with = without.clone();
+    with["commander"] = json!({ "agent": "antigravity", "model": "gemini-4-neon" });
+    with["roles"][0]["candidates"][0]["effort"] = json!("xhigh");
+    for told in [without, with] {
+        let read: OrchestrationDefaults = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), told);
+    }
 }
 
 #[test]

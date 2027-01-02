@@ -11,6 +11,9 @@
 // SESSION_ENV, which its hooks inherit; in any other agy the hook answers `allow` (agy's own rules decide), so agy
 // outside Gasho goes on as before.
 //
+// The same hook refuses every write of a subtask that is to change no file and goes on without asking
+// (4rtofl/Gasho.Daemon#610): agy has no mode for that. Its agy, which runs no other session, has READ_SESSION there.
+//
 // agy lets the call through when its hook fails (exits with an error, answers no JSON, takes too long, or is not
 // there; agy 1.5.26): the hook neither reaches the daemon nor fails on what it reads, and in a session of Gasho always
 // answers. Once gasho-daemon is removed, its command is not there and agy goes back to what it did before.
@@ -34,6 +37,8 @@ pub const MATCHER: &str = "write_file|edit_file";
 pub const HOOK_WORDS: [&str; 1] = ["antigravity-hook"];
 /// Set on the agy Gasho starts (and so on its hooks): the hook asks about writes outside the workspace only there.
 pub const SESSION_ENV: &str = "GASHO_AGY_SESSION";
+/// What SESSION_ENV is where every write is refused (Subtask::writes_refused); "1" in the other sessions.
+pub const READ_SESSION: &str = "read";
 /// The hooks file to use in place of agy's global one (tests, and a person who keeps it elsewhere).
 pub const FILE_ENV: &str = "GASHO_AGY_HOOKS_FILE";
 /// Left in the daemon's state folder by `antigravity-hooks uninstall`: the daemon does not put the entry back.
@@ -45,6 +50,8 @@ const OUTSIDE: &str = "Gasho: このファイルは、セッションのフォ�
 /// Why a chat's tool call is refused (said to the agent).
 const CHAT_ONLY: &str = "Gasho: このチャットでは、Web の検索と取得（search_web）のほかの道具は使えません。";
 const NO_PATH: &str = "Gasho: 書き込むファイルのパスが分かりません。";
+/// Why a write of a session that is to change no file is refused (said to the agent, which goes on).
+const READ_ONLY: &str = "Gasho: この作業は、ファイルを変えない作業として任されているため、ファイルを書く道具は使えません。書こうとした内容は、最後の返答に入れてください。";
 
 /// agy's global hooks file under `home`.
 pub fn hooks_file(home: &Path) -> PathBuf {
@@ -81,8 +88,8 @@ pub fn hook_main() {
     let answer = if chat {
         decide_chat(input.as_ref())
     } else {
-        let gasho = std::env::var_os(SESSION_ENV).is_some_and(|v| !v.is_empty());
-        decide(input.as_ref(), gasho)
+        let session = std::env::var_os(SESSION_ENV).unwrap_or_default();
+        answer(input.as_ref(), &session.to_string_lossy())
     };
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{answer}");
@@ -107,6 +114,15 @@ pub fn hook_entry(program: &Path) -> Value {
 }
 
 // ---- the decision ----
+
+/// What the hook answers agy for a tool call (`input`), by what SESSION_ENV is (`session`; empty outside Gasho).
+pub fn answer(input: Option<&Value>, session: &str) -> Value {
+    if session == READ_SESSION {
+        // It is called for the tools that write only (MATCHER).
+        return json!({ "decision": "deny", "reason": READ_ONLY });
+    }
+    decide(input, !session.is_empty())
+}
 
 /// What the hook answers agy for a tool call (`input`, the JSON on its standard input). `gasho`: the agy that calls it
 /// was started by Gasho. Outside Gasho, and for a file inside the workspace, `allow` leaves the decision to agy's own
@@ -145,7 +161,8 @@ pub fn decide_chat(input: Option<&Value>) -> Value {
 fn write_target(input: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
     let cwd = input.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty());
     let path = input.pointer("/toolCall/args/Path").and_then(Value::as_str)?;
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let scheme = if cfg!(windows) { "file:///" } else { "file://" };
+    let path = path.strip_prefix(scheme).unwrap_or(path);
     if path.is_empty() {
         return None;
     }
@@ -189,7 +206,7 @@ pub fn real_path(path: &Path) -> PathBuf {
             Component::Normal(part) => {
                 out.push(part);
                 if there {
-                    match std::fs::canonicalize(&out) {
+                    match gasho_os::fs::real_path(&out) {
                         Ok(real) => out = real,
                         Err(_) => there = false,
                     }
@@ -244,6 +261,11 @@ pub fn entry_of(text: Option<&str>, program: &Path) -> Entry {
         Some(e) if turned_off(e) => Entry::TurnedOff,
         Some(_) => Entry::Other,
     }
+}
+
+/// Whether agy runs the hook: Gasho's entry is in `file`, as `program` would write it.
+pub fn installed(file: &Path, program: &Path) -> bool {
+    entry_of(std::fs::read_to_string(file).ok().as_deref(), program) == Entry::Installed
 }
 
 fn turned_off(entry: &Value) -> bool {
@@ -400,5 +422,5 @@ fn change(file: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Re
     Ok(Changed::Written { backup })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

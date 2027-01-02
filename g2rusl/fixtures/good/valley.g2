@@ -1,0 +1,25 @@
+state rate = 1
+state at = 6
+let height = (x, z) => 0.06 * x * x + 0.3 * z * z
+let show = (x, z) => height(x, z) * 0.45 - 0.8
+let side = range(-4, 4.1, 0.4)
+let land = side.map(z => side.map(x => show(x, z)))
+let path = range(0, 14).scan({ x: -3.7, z: 2.6 }, (p, i) => ({ x: clamp(p.x - rate * 0.12 * p.x, -4, 4), z: clamp(p.z - rate * 0.6 * p.z, -4, 4) }))
+let now = path[at]
+let loss = height(now.x, now.z)
+
+<Card title="谷を下る" theme="ink">
+  <Scene width={400} height={260} size={12} yaw={-52} pitch={30} label="細長い谷の形をした損失の面と、そこを下る点の道すじ">
+    <Surface heights={land} w={8} d={8} color="#1f6fb5" color2="#f5a524" />
+    <Each of={path.filter((p, i) => i <= at)} as="p">
+      <Sphere x={p.x} y={show(p.x, p.z) + 0.1} z={p.z} r={p_index == at ? 0.24 : 0.12} color={p_index == at ? "#ffffff" : "#ff6b81"} />
+      <If test={p_index > 0}>
+        <Tube x1={path[p_index - 1].x} y1={show(path[p_index - 1].x, path[p_index - 1].z) + 0.1} z1={path[p_index - 1].z} x2={p.x} y2={show(p.x, p.z) + 0.1} z2={p.z} r={0.05} color="#ff6b81" />
+      </If>
+    </Each>
+    <Mark x={0} y={-0.7} z={0}>底</Mark>
+  </Scene>
+  <Step bind={at} label="歩" min={0} max={14} />
+  <Slider bind={rate} label="学習率" min={0.2} max={3.6} step={0.2} />
+  <Value label="いまの損失" value={loss} format={{ digits: 3 }} tone={loss < 0.05 ? "success" : loss > 2 ? "danger" : "neutral"} />
+</Card>

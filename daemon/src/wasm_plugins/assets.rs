@@ -8,9 +8,8 @@
 // 100 MB, those not used for the longest going first; all of them go with the plugin. Only what is a PNG, a JPEG, a GIF
 // or a WebP by its own bytes is kept, and given.
 use std::collections::HashSet;
-use std::fs::{DirBuilder, File, FileTimes};
+use std::fs::{File, FileTimes};
 use std::io::Read;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -91,20 +90,20 @@ impl Assets {
         }
         let dir = self.dir.join(plugin);
         let path = dir.join(name);
-        if let Ok(f) = File::open(&path)
+        if let Ok(f) = gasho_os::fs::open_to_date(&path)
             && f.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
         {
             return used(&f);
         }
         // The images of private repositories: for this user alone.
-        let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        let made = gasho_os::fs::create_private_dir_all(&dir);
         if let Err(e) = made
             .map_err(Into::into)
             .and_then(|()| cache::write_atomic(&path, bytes))
         {
             return log!("plugin {plugin}: an image it shows could not be kept: {e:#}");
         }
-        if let Ok(f) = File::open(&path) {
+        if let Ok(f) = gasho_os::fs::open_to_date(&path) {
             used(&f);
         }
         self.prune(&dir, name);
@@ -146,14 +145,14 @@ impl Assets {
         let path = self.dir.join(plugin).join(name);
         let of = path.clone();
         let mime = tokio::task::spawn_blocking(move || {
-            let mut f = File::open(&of).ok()?;
+            let mut f = gasho_os::fs::open_to_date(&of).ok()?;
             let mut start = Vec::new();
             f.by_ref().take(16).read_to_end(&mut start).ok()?;
             used(&f);
             image_type(&start)
         });
         let mime = mime.await.ok().flatten().ok_or_else(not_there)?;
-        read_part_as(&path.to_string_lossy(), mime, offset, length).await
+        read_part_as(&path, mime, offset, length).await
     }
 }
 

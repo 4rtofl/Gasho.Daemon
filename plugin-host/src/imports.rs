@@ -300,7 +300,7 @@ impl<T: Send + 'static> daemons::HostWithStore<T> for PartData {
         params: String,
         options: Resource<CallOptions>,
     ) -> Result<Result<String, PluginError>> {
-        let options = accessor.with(|mut a| a.get().core.table.get(&options).cloned())?;
+        let options = accessor.with(|mut a| a.get().core.table.delete(options))?;
         call(ctx_of(accessor), machine, method, params, options).await
     }
 
@@ -441,3 +441,6 @@ impl ui_host::Host for PartState {
         Ok(Some(self.core.table.push(screen)?))
     }
 }
+
+#[cfg(test)]
+mod tests;

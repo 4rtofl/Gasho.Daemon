@@ -6,6 +6,8 @@
 // (HubToPluginHost, PluginHostToHub), with the tests' hub part (plugin-host/probe, built for wasm32-wasip3 by CI and
 // named by GASHO_HUB_PROBE). Without it the tests pass, saying so; in CI it is there (CI is set), and they fail without
 // it.
+#![cfg(unix)]
+
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -140,7 +142,7 @@ async fn start_logging(log: Stdio) -> Host {
         next: 0,
     };
     let hello = h.take(|m| m["type"] == "hello", Duration::from_secs(10)).await;
-    assert_eq!(hello["api"], "2.2");
+    assert_eq!(hello["api"], "2.3");
     assert!(hello["version"].as_str().is_some_and(|v| !v.is_empty()));
     h
 }
@@ -222,11 +224,16 @@ impl Host {
 
     /// plugin.start of `bytes` as plugin `id`, version `version`.
     async fn start_plugin(&mut self, id: &str, version: &str, bytes: &[u8], settings: Value) -> String {
+        self.start_plugin_for("2.0", id, version, bytes, settings).await
+    }
+
+    /// The same, of a plugin built for the plugin API `api`.
+    async fn start_plugin_for(&mut self, api: &str, id: &str, version: &str, bytes: &[u8], settings: Value) -> String {
         let sha = sha256(bytes);
         let path = self.file(&format!("{id}-{}.wasm", &sha[..12]), bytes);
         let data = self.data_dir(id);
         self.send(json!({
-            "type": "plugin.start", "plugin": id, "version": version, "api": "2.0", "sha256": sha,
+            "type": "plugin.start", "plugin": id, "version": version, "api": api, "sha256": sha,
             "path": path, "dataDir": data, "settings": settings, "shared": {"k": 1},
         }))
         .await;
@@ -479,6 +486,28 @@ async fn a_hub_part_is_started_with_init_and_run_and_said_running() {
     )
     .await;
     assert!(h.call("probe", "info", json!({})).await.is_err());
+}
+
+// 完了の条件 1 to 3 of 4rtofl/Gasho.Daemon#561, for the hub parts: those of plugin API 2.2 and 2.3 run and draw (the
+// same component: 2.3 did not change the WIT), and one of 2.4 does not, and says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_parts_for_2_2_and_2_3_run_and_one_for_2_4_does_not() {
+    let Some(bytes) = probe() else { return };
+    for api in ["2.2", "2.3"] {
+        let mut h = start().await;
+        h.daemons().await;
+        h.start_plugin_for(api, "probe", "1.0.0", &bytes, json!({})).await;
+        h.state("probe", "running").await;
+        let info = h.call("probe", "info", json!({})).await.unwrap();
+        assert_eq!(info["api"], "2.3", "{api}");
+        let t = h.draw("v", &page("ok", 2)).await;
+        assert_eq!((&t["revision"], t.get("error")), (&json!(2), None), "{api}: {t}");
+    }
+    let mut h = start().await;
+    h.start_plugin_for("2.4", "probe", "1.0.0", &bytes, json!({})).await;
+    let st = h.state("probe", "failed").await;
+    let why = "この gasho-plugin-host は plugin API 2.4 の hub part を動かせません（2.3 まで）。";
+    assert_eq!(st["error"], why);
 }
 
 // 完了の条件 2: a call of a method over the socket goes to methods.call, is answered, and past timeoutMs is answered
@@ -1282,7 +1311,12 @@ impl Host {
 
 /// A view of the page `id`, in an app that draws the parts up to `revision`.
 fn page(id: &str, revision: u32) -> Value {
-    json!({"slot": "page", "id": id, "app": {"kind": "web", "revision": revision, "narrow": false, "settings": {}}})
+    page_in("web", id, revision)
+}
+
+/// The same, in an app of `kind`.
+fn page_in(kind: &str, id: &str, revision: u32) -> Value {
+    json!({"slot": "page", "id": id, "app": {"kind": kind, "revision": revision, "narrow": false, "settings": {}}})
 }
 
 // 4rtofl/Gasho.Daemon#474, 1 to 3: a hub part of plugin API 2.2 draws with the parts of revision 2, as one of 2.1 with
@@ -1294,7 +1328,7 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
         let (mut h, _) = running_probe(&bytes).await;
         let t = h.draw("v", &page("ok", 2)).await;
         assert_eq!((&t["revision"], t.get("error")), (&json!(revision), None), "{t}");
-        let old = h.draw("old", &page("ok", 1)).await;
+        let old = h.draw("old", &page_in("gpui", "ok", 1)).await;
         if revision == 1 {
             assert!(old["tree"].is_object(), "{old}");
             continue;
@@ -1305,7 +1339,7 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
             let id = h.request_id();
             h.send(json!({
                 "type": "plugin.view.contributions", "requestId": id, "plugin": "probe", "place": "sidebar-badges",
-                "app": page("", revision)["app"],
+                "app": page_in("gpui", "", revision)["app"],
             }))
             .await;
             let t = h.view_answer(&id).await;
@@ -1315,6 +1349,37 @@ async fn hub_parts_draw_with_the_parts_they_were_built_with() {
         assert!(bad["error"].is_string() && bad.get("tree").is_none(), "{bad}");
         let none = h.draw("none", &page("none", 2)).await;
         assert_eq!(none["tree"], json!({"nodes": [], "fill": false}), "{none}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#522, 2 and 4: Gasho.Web, which stays with revision 1, is told to open Gasho Canary for a hub part
+// of 2.2; one of 2.1 is drawn there as in an app that draws both revisions.
+#[tokio::test(flavor = "multi_thread")]
+async fn gasho_web_is_told_to_open_gasho_canary_for_the_second_parts_only() {
+    const NOT_ON_WEB: &str = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。";
+    for (bytes, drawn) in [(probe_2_1(), true), (probe(), false)] {
+        let Some(bytes) = bytes else { return };
+        let (mut h, _) = running_probe(&bytes).await;
+        let mut answers = Vec::new();
+        for (kind, revision) in [("web", 1), ("gpui", 2)] {
+            let view = page_in(kind, "ok", revision);
+            let id = h.request_id();
+            h.send(json!({
+                "type": "plugin.view.contributions", "requestId": id, "plugin": "probe", "place": "session-categories",
+                "app": view["app"],
+            }))
+            .await;
+            let added = h.view_answer(&id).await;
+            let view = h.draw("v", &view).await;
+            answers.push([added, view].map(|t| (t["revision"].clone(), t["tree"].clone(), t["error"].clone())));
+        }
+        if drawn {
+            assert!(answers[0].iter().all(|(_, tree, _)| tree.is_object()), "{answers:?}");
+            assert_eq!(answers[0], answers[1]);
+        } else {
+            let said = (Value::Null, Value::Null, json!(NOT_ON_WEB));
+            assert_eq!(answers[0], [said.clone(), said]);
+        }
     }
 }
 

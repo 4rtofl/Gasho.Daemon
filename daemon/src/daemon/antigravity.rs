@@ -13,12 +13,12 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon,
-    InputFile, Int, PastConversation, SwitchField,
+    InputFile, Int, PastConversation, PermissionDecision, SwitchField,
 };
 use gasho_wasm_host::core::Session;
 
 use super::{Daemon, every, spawn};
-use crate::acp_relay::{AgentCommand, Relays, process_launch};
+use crate::acp_relay::{AgentCommand, Launch, Relays, process_launch};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{
     AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
@@ -27,36 +27,43 @@ use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
 use crate::hub_client::Hub;
-use crate::launch::{InputFrom, Switches, error, result};
+use crate::launch::{InputFrom, Left, MAX_INPUT, Switches, TOO_LONG, error, result, without};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
+use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{aside, js_len, now_ms, shown};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
-const MAX_INPUT: usize = 20_000;
-/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
-/// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
-/// session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
+/// "/", be told to simplify its replies, be put in the Gassho mode, be put in Plan, and be given a goal. It has no "!" (agy asks before every
+/// command), no work in the background, and is not forked: ACP's session/fork has not been tried with the real agy.
+const AGY_OPERATIONS: [AgentOperation; 7] = [
+    AgentOperation::Effort,
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Simplify,
+    AgentOperation::GasshoMode,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+];
 
 /// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
-/// has run on this working server), and be started as a chat.
+/// has run on this working server), be given the orchestration tools, and be started as a chat.
 pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
         ops.insert(0, AgentOperation::Model);
     }
-    ops.push(AgentOperation::Chat);
+    ops.extend([AgentOperation::Orchestration, AgentOperation::Chat]);
     ops
 }
 
-/// What a session of Qwen Code can do: switch its thinking level, carry files, offer its commands after "/", and switch
-/// the model once its models are known. It is not started as a chat: Qwen Code has no agent of its own with the web
-/// only, as agy has.
+/// What a session of Qwen Code can do: AGY_OPERATIONS, and switch the model once its models are known. It is not started
+/// as a chat, as Qwen Code has no agent of its own with the web only, as agy has, nor given the orchestration tools.
 pub(super) fn qwen_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
@@ -102,6 +109,25 @@ pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<TestAccountStart
 #[cfg(test)]
 pub(crate) type TestAccountStart = (String, Vec<(String, String)>);
 
+/// The relay of a stand-in for agy runs in the test's process. Another agent has no relay in a test, and runs as
+/// gasho-daemon's child: a process of its own would be the test's program.
+#[cfg(test)]
+fn test_launch(_: Launch) -> Launch {
+    use crate::acp_relay::{RelayConfig, Speaks, tests::fake_launch};
+    Arc::new(|cfg: RelayConfig| {
+        let agy = TEST_AGY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(b, _)| *b == cfg.bin)
+            .map(|(_, f)| f.clone());
+        Box::pin(async move {
+            let agy = agy.ok_or("no relay in a test")?;
+            fake_launch(agy, Arc::new(std::sync::Mutex::new(Speaks::this())))(cfg).await
+        })
+    })
+}
+
 /// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
 /// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
 pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAcpStart {
@@ -125,7 +151,7 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
             crate::codex_acp::CODEX.name,
             &bin,
             &[],
-            "/",
+            gasho_os::fs::root(),
             env,
             handler,
         ))
@@ -134,20 +160,25 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
 
 /// The environment an agent of `kind` runs with, as gasho-daemon starts it or a relay does (acp_relay.rs): gasho-daemon's
 /// own (`own`), with its account's (`account_env`, the account's HOME or CODEX_HOME). agy's hooks are told they run in a
-/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions); a process of
-/// codex-acp's chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions), and whether to
+/// refuse its writes (`read_only`); a process of codex-acp's chats runs its threads as a chat of Codex runs over the
+/// app-server (chat.rs).
 pub(crate) fn agent_env(
     kind: AgentKind,
     own: Vec<(String, String)>,
     account_env: &[(String, String)],
     chat: bool,
+    read_only: bool,
 ) -> Vec<(String, String)> {
     let mut env = own;
     env.extend(account_env.iter().cloned());
     match kind {
         AgentKind::Codex if chat => env.push(crate::chat::codex_acp_chat_env()),
         AgentKind::Codex | AgentKind::Qwen => {}
-        _ => env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into())),
+        _ => {
+            let session = if read_only { crate::agy_hooks::READ_SESSION } else { "1" };
+            env.push((crate::agy_hooks::SESSION_ENV.into(), session.into()));
+        }
     }
     env
 }
@@ -176,20 +207,25 @@ pub(super) fn acp_parts(
     };
     let account_env = {
         let daemon = daemon.clone();
-        move |account: Option<&str>| {
-            daemon()
-                .map(|d| {
-                    if codex {
-                        // The account's CODEX_HOME, as Codex's app-server is started with (codex.rs).
-                        let id = account
-                            .map(String::from)
-                            .unwrap_or_else(|| d.accounts.default_id(crate::accounts::Agent::Codex));
-                        d.accounts.prepare(crate::accounts::Agent::Codex, &id)
-                    } else {
-                        d.agy_env(account)
+        move |account: Option<&str>| -> Result<Vec<(String, String)>, String> {
+            let Some(d) = daemon() else {
+                return Ok(Vec::new());
+            };
+            if codex {
+                // The account's CODEX_HOME, as Codex's app-server is started with (codex.rs).
+                let id = account
+                    .map(String::from)
+                    .unwrap_or_else(|| d.accounts.default_id(crate::accounts::Agent::Codex));
+                Ok(d.accounts.prepare(crate::accounts::Agent::Codex, &id))
+            } else {
+                match account {
+                    Some(id) if d.accounts.has(crate::accounts::Agent::Antigravity, id) => {
+                        Ok(d.accounts.prepare(crate::accounts::Agent::Antigravity, id))
                     }
-                })
-                .unwrap_or_default()
+                    Some(_) => Err("このアカウントは保存されていません。".into()),
+                    None => Ok(d.agy_env(None)),
+                }
+            }
         }
     };
     // The agent a session runs, and the environment of its account (also in the command's).
@@ -197,7 +233,8 @@ pub(super) fn acp_parts(
         move |cwd: &str,
               chat: bool,
               account: Option<&str>,
-              instructions: &str|
+              instructions: &str,
+              read_only: bool|
               -> Result<(AgentCommand, Vec<(String, String)>), String> {
             let args = if codex {
                 Vec::new()
@@ -214,8 +251,14 @@ pub(super) fn acp_parts(
             } else {
                 vec!["acp".to_string()]
             };
-            let account_env = if qwen { Vec::new() } else { account_env(account) };
-            let env = agent_env(flavor.kind, own_clean_env().into_iter().collect(), &account_env, chat);
+            let account_env = if qwen { Vec::new() } else { account_env(account)? };
+            let env = agent_env(
+                flavor.kind,
+                own_clean_env().into_iter().collect(),
+                &account_env,
+                chat,
+                read_only,
+            );
             Ok((
                 AgentCommand {
                     bin: bin.clone(),
@@ -227,6 +270,17 @@ pub(super) fn acp_parts(
             ))
         },
     );
+    // A relay is started from this release's gasho-daemon, in a systemd scope of its own as the terminals are.
+    let launch: Launch = process_launch(
+        crate::install::this_release_program(),
+        own_clean_env(),
+        Arc::new(move |name: String, command: Vec<String>| {
+            let terminals = terminals.clone();
+            Box::pin(async move { terminals.in_own_scope(&name, command).await })
+        }),
+    );
+    #[cfg(test)]
+    let launch = test_launch(launch);
     AgySessions::new(AgyOptions {
         flavor,
         file: cfg.state_dir.join(match flavor.kind {
@@ -273,9 +327,10 @@ pub(super) fn acp_parts(
                       chat: bool,
                       account: Option<&str>,
                       instructions: &str,
+                      read_only: bool,
                       handler: crate::acp_rpc::Handler|
                       -> Result<Arc<AcpRpc>, String> {
-                    let (c, account_env) = commands(cwd, chat, account, instructions)?;
+                    let (c, account_env) = commands(cwd, chat, account, instructions, read_only)?;
                     #[cfg(test)]
                     if codex
                         && let Some((_, fake, starts)) =
@@ -292,14 +347,12 @@ pub(super) fn acp_parts(
                         .find(|(b, _)| *b == c.bin)
                         .map(|(_, f)| f.clone())
                     {
-                        // The tests see the HOME of an account added from Gasho as one more word.
+                        // The tests see the HOME of an account added from Gasho, and what agy's hooks are told of a
+                        // session whose writes they refuse, as one more word each.
                         let mut args = c.args.clone();
-                        args.extend(
-                            account_env
-                                .iter()
-                                .filter(|(k, _)| k == "HOME")
-                                .map(|(k, v)| format!("{k}={v}")),
-                        );
+                        let home = account_env.iter().filter(|(k, _)| k == "HOME");
+                        let refused = c.env.iter().filter(|(_, v)| v == crate::agy_hooks::READ_SESSION);
+                        args.extend(home.chain(refused).map(|(k, v)| format!("{k}={v}")));
                         return Ok(fake.connect_in(cwd, &args, handler));
                     }
                     let _ = account_env;
@@ -308,8 +361,11 @@ pub(super) fn acp_parts(
                 },
             )
         },
-        // With the setting acp-relay, in a relay of its own (acp_relay.rs): started from this release's gasho-daemon,
-        // in a systemd scope of its own as the terminals are.
+        hook_on: {
+            let file = cfg.agy_hooks_file.clone();
+            Arc::new(move || crate::agy_hooks::installed(&file, &agy_hook_program()))
+        },
+        // With the setting acp-relay (on unless it is turned off), in a relay of its own (acp_relay.rs).
         relay: Some(AgyRelay {
             relays: Arc::new(Relays::new(
                 cfg.state_dir.join("acp-relays").join(match flavor.kind {
@@ -317,22 +373,20 @@ pub(super) fn acp_parts(
                     AgentKind::Codex => "codex",
                     _ => "antigravity",
                 }),
-                process_launch(
-                    crate::install::this_release_program(),
-                    own_clean_env(),
-                    Arc::new(move |name: String, command: Vec<String>| {
-                        let terminals = terminals.clone();
-                        Box::pin(async move { terminals.in_own_scope(&name, command).await })
-                    }),
-                ),
+                launch,
             )),
             on: {
                 let state_dir = cfg.state_dir.clone();
                 Arc::new(move || crate::settings::read(&state_dir).acp_relay)
             },
-            command: Arc::new(move |cwd, chat, account, instructions| {
-                commands(cwd, chat, account, instructions).map(|(c, _)| c)
+            command: Arc::new(move |cwd, chat, account, instructions, read_only| {
+                commands(cwd, chat, account, instructions, read_only).map(|(c, _)| c)
             }),
+        }),
+        resolve_account: (flavor.kind == AgentKind::Antigravity).then(|| {
+            let daemon = daemon.clone();
+            Arc::new(move |account: Option<&str>| daemon().map(|d| d.agy_account(account)).unwrap_or_default())
+                as crate::antigravity::ResolveAccount
         }),
         describe: {
             let daemon = daemon.clone();
@@ -361,10 +415,16 @@ pub(super) fn acp_parts(
         event: {
             let (hub, daemon) = (hub.clone(), daemon.clone());
             Arc::new(move |event| {
-                if event.event == "UserPromptSubmit"
-                    && let Some(d) = daemon()
-                {
-                    d.turn_started(&event.session_id);
+                if let Some(d) = daemon() {
+                    match event.event.as_str() {
+                        "UserPromptSubmit" => d.turn_started(&event.session_id),
+                        // agy ends a turn that stops at a usage limit as one that is done.
+                        "Stop" | "StopFailure" => {
+                            d.subtask_stopped(&event.session_id);
+                            d.commander_ended(&event.session_id, true);
+                        }
+                        _ => {}
+                    }
                 }
                 hub.send(DaemonToHub::Hook { event })
             })
@@ -379,7 +439,7 @@ pub(super) fn acp_parts(
         },
         append: {
             let hub = hub.clone();
-            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+            Arc::new(move |session_id, entries| hub.send_gained(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
         turn: {
             let daemon = daemon.clone();
@@ -446,7 +506,7 @@ fn image_type(file: &Path) -> Option<&'static str> {
 
 impl Daemon {
     /// The sessions of Antigravity, of Qwen Code, and of Codex over codex-acp.
-    fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
+    pub(super) fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
         [&self.antigravity, &self.qwen, &self.codex_acp]
     }
 
@@ -669,9 +729,14 @@ impl Daemon {
                 answers,
                 ..
             } if self.acp_has(&session_id) => {
+                // Not once it is told: what it says to that may come first.
+                let at = now_ms();
                 let failed =
                     self.acp_of(&session_id)?
                         .answer(&session_id, &permission_id, decision, answers.as_deref());
+                if failed.is_none() && decision == PermissionDecision::Deny {
+                    self.reroutes.refused(&session_id, at);
+                }
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
             m => return Some(m),
@@ -690,11 +755,11 @@ impl Daemon {
             .flatten()
     }
 
-    /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
-    /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
-    /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
-    /// (Daemon::account_to_start), kept with the session. `flavor`: Qwen Code's, for a session of it (never as a chat,
-    /// and with no account). `tables`: with the tables of a reply (Tools::table).
+    /// Starts a session of Antigravity in `cwd`, on `model` if given (refused when agy does not offer it), else on the
+    /// default one (agent.defaults) that agy offers, at the thinking level nearest to `effort` if given, else to the
+    /// default one (else agy's own). Says why it cannot when agy is not installed or not logged in, and how to mend it.
+    /// `account`: the account of Antigravity to start with (Daemon::account_to_start), kept with the session. `flavor`:
+    /// Qwen Code's, for a session of it (never as a chat, and with no account). `options`: what else it is given.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
@@ -702,11 +767,11 @@ impl Daemon {
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        model: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
-        no_screen: bool,
-        tables: bool,
+        options: &StartOptions,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -761,12 +826,12 @@ impl Daemon {
                 &dir,
                 checked.as_deref(),
                 effort,
+                model,
                 defaults,
                 parent,
                 chat,
-                no_screen,
-                tables,
-                account.map(|_| picked),
+                options,
+                (!qwen).then_some(picked),
             )
             .await
         {
@@ -792,7 +857,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of {} {e}", flavor.name);
-                if e == LOGIN || e == QWEN_LOGIN || e == QWEN_NO_KEY {
+                if [LOGIN, QWEN_LOGIN, QWEN_NO_KEY].contains(&shown(&e).as_str()) {
                     return error(e);
                 }
                 error(format!("{} のセッションを起動できませんでした：{e}", flavor.name))
@@ -851,7 +916,10 @@ impl Daemon {
                 }
                 Err(e) if e == NO_RECORD => {}
                 Err(e) => {
-                    log!("could not open {name}'s conversation {session_id} again {e}");
+                    log!(
+                        "could not open {name}'s conversation {session_id} again {e}",
+                        e = aside(&e)
+                    );
                     return Some(error(e));
                 }
             }
@@ -877,7 +945,7 @@ impl Daemon {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
-            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+            return error(TOO_LONG);
         }
         let flavor = self.acp_of(session_id).map(|a| a.flavor());
         // A text after "!" runs in the shell only when typed in Gasho's screen, as for Codex's app-server (codex.rs).
@@ -899,10 +967,18 @@ impl Daemon {
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
+        // codex-acp has no /goal.
+        let goal = switches.goal && !codex;
         let mut input = AgyInput {
             id: (!request_id.is_empty()).then(|| request_id.to_string()),
-            text: body.to_string(),
+            text: if goal {
+                format!("/goal {body}")
+            } else {
+                body.to_string()
+            },
             shell,
+            simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             ..AgyInput::default()
         };
         if !files.is_empty() {
@@ -943,22 +1019,38 @@ impl Daemon {
                 .effort
                 .filter(|e| !codex && *e != gasho_protocol::EffortLevel::Unrecognized)
                 .map(|e| e.to_string()),
+            plan: switches.plan,
+            orchestration: switches.orchestration,
         };
         let Some(acp) = self.acp_of(session_id) else {
             return error(crate::antigravity::NO_SESSION);
         };
         let r = acp.input(session_id, input, &switch).await;
-        if r.ok && !unapplied.is_empty() {
-            return CommandResult {
-                unapplied: Some(unapplied),
-                ..r
-            };
+        if !r.ok {
+            return r;
         }
-        r
+        let mut left = Left::new();
+        if switches.goal && !goal {
+            left.push((
+                SwitchField::Goal,
+                "この Codex（codex-acp）はゴールを使えないため、メッセージとして送りました。".into(),
+            ));
+        }
+        if !unapplied.is_empty() {
+            unapplied.extend(r.unapplied.into_iter().flatten());
+            return without(
+                CommandResult {
+                    unapplied: Some(unapplied),
+                    ..r
+                },
+                left,
+            );
+        }
+        without(r, left)
     }
 
     /// Whether the session, of an agent over ACP, is a chat (chat.rs).
-    fn acp_chat(&self, session_id: &str) -> bool {
+    pub(super) fn acp_chat(&self, session_id: &str) -> bool {
         self.acp_of(session_id).is_some_and(|acp| {
             acp.sessions()
                 .iter()
@@ -985,5 +1077,5 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

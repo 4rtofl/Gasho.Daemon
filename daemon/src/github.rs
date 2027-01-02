@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (github.read and github.write of the components; github.ts and exec.ts).
-// They ask gasho-daemon to run it rather than run it themselves, so that what several plugins and browsers ask again is
-// answered from what gh said before: GitHub's API allows only so much an hour (GraphQL 5000 points).
+// The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (github.read and github.write of the
+// components; github.ts and exec.ts). They ask gasho-daemon to run it rather than run it themselves, so that what
+// several plugins and browsers ask again is answered from what gh said before: GitHub's API allows only so much an hour
+// (GraphQL 5000 points).
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use gasho_os::{errno, process};
 use indexmap::IndexMap;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -62,15 +64,15 @@ const EXEC_KILL: Duration = Duration::from_secs(5);
 
 /// The name Node.js gives the error of a command that could not be started.
 fn errno_name(e: &std::io::Error) -> Option<String> {
-    let name = match e.raw_os_error()? {
-        libc::ENOENT => "ENOENT",
-        libc::EACCES => "EACCES",
-        libc::EPERM => "EPERM",
-        libc::ENOTDIR => "ENOTDIR",
-        libc::ENOEXEC => "ENOEXEC",
-        libc::E2BIG => "E2BIG",
-        libc::ENOMEM => "ENOMEM",
-        libc::EAGAIN => "EAGAIN",
+    let name = match errno::of(e)? {
+        errno::ENOENT => "ENOENT",
+        errno::EACCES => "EACCES",
+        errno::EPERM => "EPERM",
+        errno::ENOTDIR => "ENOTDIR",
+        errno::ENOEXEC => "ENOEXEC",
+        errno::E2BIG => "E2BIG",
+        errno::ENOMEM => "ENOMEM",
+        errno::EAGAIN => "EAGAIN",
         _ => return None,
     };
     Some(name.into())
@@ -78,8 +80,7 @@ fn errno_name(e: &std::io::Error) -> Option<String> {
 
 fn signal_group(pid: Option<u32>, sig: i32) {
     if let Some(pid) = pid {
-        // SAFETY: kill(2) of the process group of our child; it only sends a signal.
-        unsafe { libc::kill(-(pid as i32), sig) };
+        process::signal_group(pid as i32, sig);
     }
 }
 
@@ -93,9 +94,8 @@ pub async fn exec(command: &str, args: &[String], timeout: Duration, max_buffer:
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = match c.spawn() {
+        .stderr(Stdio::piped());
+    let mut child = match process::spawn_group_async(&mut c) {
         Ok(child) => child,
         Err(e) => {
             let name = errno_name(&e);
@@ -127,7 +127,7 @@ pub async fn exec(command: &str, args: &[String], timeout: Duration, max_buffer:
             return;
         }
         *killed = true;
-        signal_group(pid, libc::SIGTERM);
+        signal_group(pid, process::SIGTERM);
         *kill_at = Some(Box::pin(tokio::time::sleep(EXEC_KILL)));
     };
     // Ends as Node.js's "close": the command has ended and its output is read to the end.
@@ -161,7 +161,7 @@ pub async fn exec(command: &str, args: &[String], timeout: Duration, max_buffer:
             _ = &mut deadline, if !killed => stop(&mut killed, status.is_some(), &mut kill_at),
             _ = async { kill_at.as_mut().unwrap().await }, if kill_at.is_some() => {
                 kill_at = None;
-                signal_group(pid, libc::SIGKILL);
+                signal_group(pid, process::SIGKILL);
             }
         }
     }
@@ -446,7 +446,7 @@ impl GitHubProxy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -849,8 +849,8 @@ mod tests {
         assert!(!alive());
     }
 
-    // plugins.test.ts:554. Only what gh is run with: the commands of ctx.exec, with a folder and an environment of
-    // their own, are run by the plugin SDK in the daemon part's own process now, not by gasho-daemon.
+    // plugins.test.ts:554. Only what gh is run with: the commands of process.run, with a folder and an environment of
+    // their own, are run by wasm_plugins/imports.rs.
     #[tokio::test]
     async fn a_command_runs_where_it_is_told_never_asked_anything_by_gh_or_git_and_only_with_arguments_as_strings() {
         let said = exec(

@@ -9,12 +9,16 @@ use std::process::{Child, Command, Stdio};
 
 use super::*;
 use crate::config::DaemonConfig;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::screen::read_screen;
 use crate::screen::tests::{
     PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
 };
 
+mod in_use;
 mod plugins;
+mod trust;
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -68,6 +72,7 @@ impl Fixture {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
@@ -154,11 +159,15 @@ fn sessions_sent(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec
 /// A process standing in for Claude Code, reaped once it ends (so that it is gone, not a zombie). With `stays`, it
 /// does not end on SIGTERM.
 fn child(stays: bool) -> (i64, Arc<Mutex<Child>>) {
-    let script = if stays {
+    child_running(if stays {
         "trap '' TERM; echo ready; while :; do sleep 1; done"
     } else {
         "echo ready; exec sleep 600"
-    };
+    })
+}
+
+/// The same, running the shell's `script`, which says "ready" once it runs.
+fn child_running(script: &str) -> (i64, Arc<Mutex<Child>>) {
     let mut c = Command::new("sh")
         .args(["-c", script])
         .stdout(Stdio::piped())
@@ -233,6 +242,8 @@ struct FakeStart {
     killed: Mutex<Vec<String>>,
     /// Starts right at the prompt (the folder is trusted).
     trusted: bool,
+    /// Starts at the trust question, whatever is on the screen before.
+    asks: bool,
     /// No effort level on the line above the prompt box: Claude Code shows one only for a while after a change.
     quiet: bool,
     /// Claude Code's file (`registry`) has the session id without a state as soon as it starts.
@@ -264,6 +275,7 @@ impl FakeStart {
             started: Mutex::new(Vec::new()),
             killed: Mutex::new(Vec::new()),
             trusted: false,
+            asks: false,
             quiet: false,
             id_first: false,
             no_status: false,
@@ -317,6 +329,9 @@ impl SessionTerminal for FakeStart {
         }
         if self.trusted {
             self.to(Shown::Repl);
+        }
+        if self.asks {
+            self.to(Shown::Trust);
         }
         Box::pin(async move { Ok(pid) })
     }
@@ -450,10 +465,15 @@ fn with_trust_the_question_of_claude_code_2_1_358_is_answered_with_one_yes_and_t
         let fake = trust_question_of_2_1_358(&f, "Yes, I trust this repository");
         let (d, _) = f.daemon(fake.clone());
         let r = d
-            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .launch(&folder_of(&f), Some("信頼する所"), true, None, false, None, None, None)
             .await;
         assert!(r.ok, "{:?}", r.error);
         assert_eq!(r.session_id.as_deref(), Some(SID));
+        // On stdout as before, and by its terminal in the files of the log (4rtofl/Gasho.Daemon#637).
+        let told = format!(": trusted {} in Claude Code, as asked from Gasho", folder_of(&f));
+        assert_eq!(crate::util::shown_with(&told), [format!("\"信頼する所\"{told}")]);
+        let kept = crate::util::kept_with(&told);
+        assert!(kept.len() == 1 && kept[0].starts_with("\"…\" (gasho-…-"), "{kept:?}");
         assert_eq!(fake.keys(), ["Down", "Enter"]);
         assert!(fake.killed.lock().unwrap().is_empty());
     });
@@ -539,6 +559,10 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         let mut hooks = guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]);
         hooks.extend(crate::session_args::question_hooks(
             &[HOST.into(), "question-hook".into()],
+            &f.dir.join("hooks-0.sock"),
+        ));
+        hooks.extend(crate::session_args::prompt_hooks(
+            &[HOST.into(), "prompt-hook".into()],
             &f.dir.join("hooks-0.sock"),
         ));
         assert_eq!(
@@ -881,7 +905,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
             .launch_with_profile(
                 &folder_of(&f),
                 Some("天気"),
-                true,
+                Trust::Yes,
                 Some(AgentKind::Claude),
                 false,
                 None,
@@ -889,8 +913,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -930,7 +953,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                 .launch_with_profile(
                     &folder_of(&f),
                     Some("添付"),
-                    true,
+                    Trust::Yes,
                     Some(AgentKind::Claude),
                     false,
                     None,
@@ -938,8 +961,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                     None,
                     profile,
                     None,
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await;
@@ -1026,7 +1048,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                 d.launch_with_profile(
                     &folder,
                     None,
-                    true,
+                    Trust::Yes,
                     agent,
                     chrome,
                     None,
@@ -1034,8 +1056,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     None,
                     Some(profile),
                     None,
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -1602,6 +1623,33 @@ fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as
     });
 }
 
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_session_that_ended_by_itself_is_told_on_stdout_by_its_name_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let (claude, claude_c) = child(false);
+        const ENDED: &str = "eeeeeeee-0000-4000-8000-000000000001";
+        d.managed().add(ManagedSession::new(
+            ENDED,
+            "t-ended",
+            claude,
+            &folder_of(&f),
+            "終わるセッション",
+        ));
+        kill_child(&claude_c);
+        until("its Claude Code to end", || !is_alive(claude)).await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        assert!(!d.managed().has(ENDED));
+        crate::util::assert_logged(
+            "session 終わるセッション ended; closed its terminal t-ended",
+            &format!("session … ({ENDED}) ended; closed its terminal …"),
+        );
+    });
+}
+
 #[test]
 fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_attachments_and_pin() {
     rt().block_on(async {
@@ -1648,7 +1696,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
         assert_eq!(
             saved,
-            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "promptHook": true, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
         );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();
@@ -2735,7 +2783,10 @@ fn asked_about_resuming_a_session_that_sat_idle_gasho_chooses_resume_with_enter_
         assert!(!c.s().conversation.iter().any(|l| l.contains("新しい会話")));
         assert_eq!(c.submitted(), ["続けて"]);
         assert_eq!(d.managed().pending(SID), 0);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -2777,7 +2828,10 @@ fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_
         assert!(c.s().question_keys.is_empty());
         assert!(c.submitted().is_empty());
         assert_eq!(r.queued, Some(true));
-        assert!(r.warning.unwrap().contains("gasho-daemon attach z"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。")
+        );
         // Answered in the terminal: the input follows.
         c.s().question_key("Enter");
         d.l().settle_until.lock().unwrap().clear();
@@ -2815,7 +2869,9 @@ fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session
         };
         let shown = view();
         assert_eq!(shown.status, SessionStatus::Waiting);
-        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        let waiting_for = shown.waiting_for.unwrap();
+        assert!(waiting_for.contains("gasho-daemon attach z"));
+        assert!(!waiting_for.contains("端末"));
         assert!(c.submitted().is_empty());
         // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
         // session is no longer shown waiting on the question.
@@ -2846,7 +2902,10 @@ fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_an
         let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
         assert_eq!(c.s().question_keys, ["Enter"]);
         assert_eq!(c.submitted(), ["続けて"]);
-        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+        assert_eq!(
+            r.warning.as_deref(),
+            Some("次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。")
+        );
     });
 }
 
@@ -3016,7 +3075,11 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
         );
         assert!(input("!", vec![]).await.error.unwrap().contains("実行するコマンド"));
         let long: &'static str = Box::leak("x".repeat(MAX_INPUT + 1).into_boxed_str());
-        assert!(input(long, vec![]).await.error.unwrap().contains("入力が長すぎます"));
+        assert_eq!(MAX_INPUT, 20_000);
+        assert_eq!(
+            input(long, vec![]).await.error.as_deref(),
+            Some("入力が長すぎます。20,000 文字までにしてください。")
+        );
         assert!(
             d.input("r", "other", "x", Switches::default(), Vec::new())
                 .await
@@ -3213,24 +3276,157 @@ fn an_automations_text_is_typed_only_into_a_box_that_takes_messages() {
 }
 
 #[test]
-fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs() {
+fn a_command_for_the_shell_from_a_screen_still_runs_also_when_it_was_scheduled_there() {
     rt().block_on(async {
         let f = fixture();
         let c = FakeClaude::new();
         let d = typing(&f, c.clone());
         let r = d.input("r", SID, "!git status", Switches::default(), Vec::new()).await;
         assert!(r.ok, "{:?}", r.error);
-        // `gasho-daemon session send`, as the control socket has it.
-        let r = d
-            .on_control(json!({ "op": "session.input", "sessionId": SID, "text": "!git log" }))
-            .await;
-        assert_eq!(r["ok"], json!(true), "{r}");
         d.start_scheduled();
-        let r = d.schedule_create(SID, "!git diff", crate::util::now_ms() + 200);
-        assert!(r.ok, "{:?}", r.error);
-        until("the scheduled command to run", || c.ran().len() == 3).await;
-        assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
+        d.on_hub_message(gasho_protocol::HubToDaemon::ScheduleCreate {
+            request_id: "r".into(),
+            session_id: SID.into(),
+            text: "!git diff".into(),
+            send_at: (now_ms() + 200).into(),
+        });
+        until("the scheduled command to run", || c.ran().len() == 2).await;
+        assert_eq!(c.ran(), ["git status", "git diff"]);
         assert_eq!(c.submitted(), Vec::<String>::new());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: a model that works in one session reaches the control socket, and ran commands in the folder
+// of another one by it.
+#[test]
+fn what_gasho_daemon_session_sends_to_claude_code_is_a_message_also_one_that_starts_with_an_exclamation_mark() {
+    use crate::control::{SessionCliIo, boxed, session_command};
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        d.start_scheduled();
+        let folder = folder_of(&f);
+        // The session that starts is the one there is: what is then asked of the daemon is what the command asks.
+        let started = json!({ "ok": true, "sessionId": SID });
+        let list = json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "fake", "cwd": folder }] });
+        let io = SessionCliIo {
+            request: Box::new(|req| {
+                let (d, started, list) = (d.clone(), started.clone(), list.clone());
+                boxed(async move {
+                    Ok(match req["op"].as_str().unwrap() {
+                        "session.launch" | "session.fork" => started,
+                        "session.list" => list,
+                        _ => d.on_control(req).await,
+                    })
+                })
+            }),
+            read_file: Box::new(|_| Err("no file".into())),
+            read_stdin: Box::new(|_| Err("no input".into())),
+            out: Box::new(|_| {}),
+            note: Box::new(|_| {}),
+            sleep: Box::new(|_| boxed(async {})),
+            caller_session_id: None,
+            rename_wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        };
+        let run = async |args: &[&str]| {
+            let before = c.submitted().len() + c.ran().len();
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            session_command(&args, &io).await.unwrap();
+            until("the text to be sent", || c.submitted().len() + c.ran().len() > before).await;
+        };
+        run(&["send", SID, "--text", "!touch a"]).await;
+        run(&["launch", "--cwd", &folder, "--prompt", "!touch b"]).await;
+        run(&["fork", SID, "--prompt", "!touch c"]).await;
+        let at = crate::util::iso_time(now_ms() + 500);
+        run(&["send", SID, "--text", "!touch d", "--at", &at]).await;
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !touch a", " !touch b", " !touch c", " !touch d"]);
+        // A command of Claude Code's goes as it is.
+        run(&["send", SID, "--text", "/epic-review 12"]).await;
+        assert_eq!(c.submitted().last().unwrap(), "/epic-review 12");
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: the reply of the turn before, or what was said on the way, was told as the answer.
+#[test]
+fn a_subtask_on_claude_code_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    rt().block_on(async {
+        // Claude Code's file tells of the new turn as it takes the Enter, or only later.
+        for at_once in [true, false] {
+            let f = fixture();
+            let opens = [("指摘を直して", Opens::Work)];
+            let (c, d) = with_panels(&f, if at_once { &opens } else { &[] });
+            {
+                let mut mg = d.managed();
+                let mut giver = ManagedSession::new("giver", "g", 1, &folder_of(&f), "作業");
+                giver.orchestration = true;
+                mg.add(giver);
+                let m = mg.get_mut(SID).unwrap();
+                m.launched_by = Some(SessionParent {
+                    session_id: "giver".into(),
+                    cwd: folder_of(&f),
+                });
+                m.subtask = Some(Subtask {
+                    access: Access::Ask,
+                    isolation: Isolation::Read,
+                    foreign: false,
+                    elsewhere: false,
+                    base: None,
+                    commander: false,
+                });
+            }
+            d.bind_screen_key("k", "giver");
+            // As it was read last, when the first turn had ended: it is not read again here.
+            let mut info = crate::daemon::new_session_for_tests(SID, &folder_of(&f));
+            info.status = SessionStatus::Idle;
+            d.state.lock().unwrap().tracked.insert(SID.into(), info);
+            let project = f
+                .claude_dir
+                .join("projects")
+                .join(crate::history::project_dir_name(&folder_of(&f)));
+            std::fs::create_dir_all(&project).unwrap();
+            let transcript = Mutex::new(String::new());
+            let says = |role: &str, text: &str, at: i64| {
+                let content = json!([{ "type": "text", "text": text }]);
+                let line = json!({ "type": role, "timestamp": crate::util::iso_time(at), "message": { "role": role, "content": content } });
+                let mut all = transcript.lock().unwrap();
+                *all += &format!("{line}\n");
+                std::fs::write(project.join(format!("{SID}.jsonl")), &*all).unwrap();
+            };
+            let told = async || {
+                let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+                let r = d.on_control(call).await;
+                let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                let t = &answer["subtasks"][0];
+                assert_eq!(t["session"], SID, "{answer}");
+                (t["status"].clone(), t["reply"].clone())
+            };
+            let working = (json!("working"), Value::Null);
+            let wrote = |status: &str, at: i64| {
+                f.registry(own_pid(), json!({ "pid": own_pid(), "sessionId": SID, "status": status, "statusUpdatedAt": at }));
+            };
+            wrote("idle", now_ms() - 60_000);
+            says("user", "実装して", now_ms() - 120_000);
+            says("assistant", "実装しました。", now_ms() - 60_000);
+            assert_eq!(told().await, (json!("done"), json!("実装しました。")));
+
+            let send = json!({ "op": "session.input", "sessionId": SID, "text": "指摘を直して" });
+            let r = d.on_control(send).await;
+            assert_eq!(r["ok"], json!(true), "{r}");
+            assert_eq!(c.submitted(), ["指摘を直して"]);
+            assert_eq!(told().await, working, "just after it was sent ({at_once})");
+
+            wrote("busy", now_ms());
+            says("user", "指摘を直して", now_ms());
+            says("assistant", "直しはじめます。", now_ms());
+            assert_eq!(told().await, working, "on the way ({at_once})");
+
+            says("assistant", "直しました。", now_ms());
+            wrote("idle", now_ms());
+            assert_eq!(told().await, (json!("done"), json!("直しました。")));
+        }
     });
 }
 
@@ -3578,6 +3774,84 @@ fn the_daemon_ends_the_sessions_in_the_worktree_those_outside_gasho_first_then_r
     });
 }
 
+// 4rtofl/Gasho.Epic#1082: a screen asks worktree.check about the worktrees it remembers and no repository has, so it is
+// told of a removal after the repositories without the worktree.
+#[test]
+fn a_worktree_removed_from_a_screen_or_with_the_command_is_told_after_the_repositories_without_it() {
+    use crate::control::{WorktreeCliIo, boxed, control_request, worktree_command};
+    /// Of a message sent: the folders of the first repository's worktrees (repos), worktree.removed as it is, or whether
+    /// a command was done.
+    fn told(m: &str) -> Option<Value> {
+        let v: Value = serde_json::from_str(m).unwrap();
+        match v["type"].as_str()? {
+            "repos" => {
+                let worktrees = v["repos"][0]["worktrees"].as_array().unwrap();
+                Some(worktrees.iter().map(|w| w["path"].clone()).collect())
+            }
+            "worktree.removed" => Some(v),
+            "command.result" => Some(v["result"]["ok"].clone()),
+            _ => None,
+        }
+    }
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let path = |p: &Path| p.to_string_lossy().into_owned();
+        let (repo, done, wip) = (path(&t.repo), path(&t.done), path(&t.wip));
+        d.registered.lock().await.register(&t.repo).await.unwrap();
+        d.refresh_repos().await;
+        let told_since = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            let mut all = Vec::new();
+            while let Ok(m) = sent.try_recv() {
+                all.extend(told(&m));
+            }
+            all
+        };
+        assert_eq!(told_since(&mut sent), [json!([repo, done, wip])]);
+
+        // From a screen. One that is not removed is not told.
+        let mut from_a_screen = async |path: &str| {
+            let m = json!({ "type": "worktree.remove", "requestId": "r", "path": path });
+            d.on_hub_message(serde_json::from_value(m).unwrap());
+            let mut all = Vec::new();
+            while !all.last().is_some_and(Value::is_boolean) {
+                all.extend(told(&sent.recv().await.unwrap()));
+            }
+            all
+        };
+        std::fs::write(t.done.join("new.txt"), "x").unwrap();
+        assert_eq!(from_a_screen(&done).await, [json!(false)]);
+        std::fs::remove_file(t.done.join("new.txt")).unwrap();
+        let removed = json!({ "type": "worktree.removed" });
+        assert_eq!(
+            from_a_screen(&done).await,
+            [json!([repo, wip]), removed.clone(), json!(true)]
+        );
+        assert!(!t.done.exists());
+
+        // With `gasho-daemon worktree remove`, over the control socket.
+        d.start_control().await;
+        let socket = control_socket_of(&f.dir);
+        let io = WorktreeCliIo {
+            request: Box::new(move |req, wait| {
+                let socket = socket.clone();
+                boxed(async move { control_request(&socket, &req, wait).await })
+            }),
+            out: Box::new(|_| {}),
+            resolve: Box::new(|p| p.to_string()),
+        };
+        // Its commit is pushed nowhere, so it takes --force.
+        t.commit(&t.wip, "wip work");
+        let args = ["remove".to_string(), wip.clone()];
+        worktree_command(&args, &io).await.unwrap_err();
+        let forced = [&args[..], &["--force".to_string()]].concat();
+        worktree_command(&forced, &io).await.unwrap();
+        assert!(!t.wip.exists());
+        assert_eq!(told_since(&mut sent), [json!([repo]), removed]);
+    });
+}
+
 // ---- what #3 reads, for the sessions Gasho starts ----
 
 #[test]
@@ -3881,7 +4155,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
             d.launch_with_profile(
                 &folder,
                 Some("acc"),
-                true,
+                Trust::Yes,
                 agent,
                 false,
                 None,
@@ -3889,8 +4163,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 None,
                 account,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
         };
@@ -4021,7 +4294,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             .launch_with_profile(
                 &folder_of(&f),
                 Some("天気"),
-                true,
+                Trust::Yes,
                 Some(AgentKind::Claude),
                 false,
                 None,
@@ -4029,8 +4302,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 None,
                 Some(SessionProfile::Chat),
                 None,
-                false,
-                false,
+                StartOptions::default(),
                 None,
             )
             .await;
@@ -4115,6 +4387,440 @@ fn a_session_is_given_the_tables_of_a_reply_only_when_its_launch_asks_and_the_se
     });
 }
 
+// 4rtofl/Gasho.Daemon#410: the interactive cards of a reply are given likewise (session.launch's `g2rusl`), with the
+// tables or without.
+#[test]
+fn a_session_is_given_the_cards_of_a_reply_only_when_its_launch_asks_and_the_sessions_it_starts_have_them_too() {
+    rt().block_on(async {
+        let mcp_config = |words: &str| {
+            format!(
+                r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","{words}"]}}}}}}"#
+            )
+        };
+        let rule_in = |args: &[String]| {
+            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
+            args[at + 1].contains(crate::g2::RULE_TEXT)
+        };
+        for (asked, words) in [
+            (json!({ "g2rusl": true }), "visuals,steps,g2rusl"),
+            (json!({ "g2rusl": true, "tables": true }), "visuals,steps,table,g2rusl"),
+            (json!({}), "visuals,steps"),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "札", "trust": true });
+            launch.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let given = asked["g2rusl"] == true;
+            assert!(args.contains(&mcp_config(words)), "{asked}: {args:?}");
+            assert_eq!(rule_in(&args), given, "{asked}");
+            assert_eq!(d.managed().get(SID).unwrap().g2rusl, given, "{asked}");
+        }
+
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.g2rusl = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(args.contains(&mcp_config("visuals,steps,g2rusl")), "{args:?}");
+        assert!(d.managed().get(SID).unwrap().g2rusl);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#410: 「回答を簡略化」. What is told goes with the hook of each message (UserPromptSubmit), never in
+// what is typed.
+#[test]
+fn while_replies_are_to_be_simple_the_hook_of_a_message_tells_claude_so_and_what_is_typed_is_the_message() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let told = || d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }));
+        let shown = || {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder_of(&f))])
+                .remove(0)
+                .simplify
+        };
+        let simply = |on: bool| Switches {
+            simplify: Some(on),
+            ..Switches::default()
+        };
+        assert_eq!((told(), shown()), (None, None));
+        let r = d.input("r1", SID, "一つめ", simply(true), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+        assert_eq!(
+            told().unwrap()["hookSpecificOutput"],
+            json!({ "hookEventName": "UserPromptSubmit", "additionalContext": crate::g2::simplify::TOLD })
+        );
+        assert_eq!(shown(), Some(true));
+        assert_eq!(d.told_with_prompt(&json!({ "session_id": "another" })), None);
+        // On until it is turned off.
+        d.input("r2", SID, "二つめ", Switches::default(), Vec::new()).await;
+        assert!(told().is_some());
+        d.input("r3", SID, "三つめ", simply(false), Vec::new()).await;
+        assert_eq!((told(), shown()), (None, None));
+        assert_eq!(c.submitted(), ["一つめ", "二つめ", "三つめ"]);
+        // A Claude Code an older gasho-daemon started has no such hook: the screen is told.
+        d.managed().get_mut(SID).unwrap().prompt_hook = false;
+        let r = d.input("r4", SID, "四つめ", simply(true), Vec::new()).await;
+        assert!(r.ok && r.warning.unwrap().contains("回答を簡略化"));
+    });
+}
+
+// ---- the Gassho mode (4rtofl/Gasho.Daemon#651) ----
+
+#[test]
+fn in_the_gassho_mode_the_hook_of_a_message_tells_claude_its_rule_and_out_of_it_nothing() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let told = || {
+            d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }))
+                .map(|t| {
+                    t["hookSpecificOutput"]["additionalContext"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+        };
+        let mode = |on: bool| Switches {
+            gassho_mode: Some(on),
+            ..Switches::default()
+        };
+        let saved = |f: &Fixture| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap()
+        };
+        // Never asked for.
+        d.input("r0", SID, "はじめ", Switches::default(), Vec::new()).await;
+        assert_eq!(told(), None);
+        let r = d.input("r1", SID, "一つめ", mode(true), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+        assert_eq!(told().as_deref(), Some(crate::gassho_mode::ON_RULE));
+        assert_eq!(saved(&f)[0]["gasshoMode"], true);
+        // With 「回答を簡略化」, both.
+        let both = Switches {
+            simplify: Some(true),
+            ..Switches::default()
+        };
+        d.input("r2", SID, "二つめ", both, Vec::new()).await;
+        let (simple, rule) = (crate::g2::simplify::TOLD, crate::gassho_mode::ON_RULE);
+        assert_eq!(told(), Some(format!("{simple}\n\n{rule}")));
+        d.input("r3", SID, "三つめ", mode(false), Vec::new()).await;
+        assert_eq!(told().as_deref(), Some(simple));
+        assert!(saved(&f)[0].get("gasshoMode").is_none());
+        // Nothing of it is typed.
+        assert_eq!(c.submitted(), ["はじめ", "一つめ", "二つめ", "三つめ"]);
+    });
+}
+
+// One an older gasho-daemon started has no hook to tell it with: said as the mode is turned on, not with each message.
+#[test]
+fn a_session_without_the_hook_is_said_once_not_to_hear_of_the_gassho_mode() {
+    rt().block_on(async {
+        let f = fixture();
+        let d = typing(&f, FakeClaude::new());
+        d.managed().get_mut(SID).unwrap().prompt_hook = false;
+        let on = || Switches {
+            gassho_mode: Some(true),
+            ..Switches::default()
+        };
+        let r = d.input("r1", SID, "一つめ", on(), Vec::new()).await;
+        assert!(r.ok && r.warning.unwrap().contains("合掌モード"));
+        let r = d.input("r2", SID, "二つめ", on(), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+    });
+}
+
+#[test]
+fn a_session_is_in_the_gassho_mode_when_its_launch_asks_and_neither_its_child_nor_an_automations_is() {
+    rt().block_on(async {
+        for (more, on) in [
+            (json!({ "gasshoMode": true }), true),
+            (json!({ "gasshoMode": false }), false),
+            (json!({}), false),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more.clone()).await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(d.managed().get(SID).unwrap().gassho_mode, on, "{more}");
+            let told = d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }));
+            assert_eq!(told.is_some(), on, "{more}");
+        }
+        for by in [json!({ "launchedBy": "parent" }), json!({ "reactionId": "a1" })] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_mcp(fake.clone());
+            let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+            parent.gassho_mode = true;
+            d.managed().add(parent);
+            let mut launch = json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true });
+            launch.as_object_mut().unwrap().extend(by.as_object().unwrap().clone());
+            let r = d.on_control(launch).await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert!(!d.managed().get(SID).unwrap().gassho_mode, "{by}");
+        }
+    });
+}
+
+/// session.launch from the Gasho server, with the fields of `more`: its answer.
+async fn launched_from_the_screen(
+    d: &Arc<Daemon>,
+    sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    folder: &str,
+    more: Value,
+) -> Value {
+    let mut launch =
+        json!({ "type": "session.launch", "requestId": "r", "cwd": folder, "name": "司令塔", "trust": true });
+    launch
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    d.on_hub_message(serde_json::from_value(launch).unwrap());
+    loop {
+        let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        if v["type"] == "command.result" && v["requestId"] == "r" {
+            return v["result"].clone();
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and the paragraph on them are given only when session.launch asks for
+// them; without it the session is started with the same arguments as before. Its server's key names it to gasho-daemon.
+#[test]
+fn a_session_of_claude_code_has_the_orchestration_tools_only_when_its_launch_asks_and_its_key_names_it() {
+    rt().block_on(async {
+        for on in [false, true] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let more = if on { json!({ "orchestration": true }) } else { json!({}) };
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).unwrap();
+            let config: Value = serde_json::from_str(config).unwrap();
+            let server = &config["mcpServers"]["gasho"];
+            let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+            if !on {
+                assert_eq!(
+                    server,
+                    &json!({ "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "visuals,steps"] })
+                );
+                assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+                assert!(saved[0].get("orchestration").is_none());
+                continue;
+            }
+            assert_eq!(server["args"], json!(["mcp", "--tools", "visuals,steps,orchestration"]));
+            assert!(prompt.ends_with(crate::orchestration::RULE_TEXT));
+            let allowed = args.iter().find_map(|a| a.strip_prefix("--allowedTools=")).unwrap();
+            for t in crate::orchestration::NAMES {
+                assert!(allowed.split(',').any(|a| a == format!("mcp__gasho__{t}")), "{allowed}");
+            }
+            assert_eq!(saved[0]["orchestration"], true);
+            let call = |key: Value| json!({ "op": "orchestration.call", "key": key, "tool": "orchestration_roster", "arguments": {} });
+            let r = d.on_control(call(server["env"]["GASHO_SCREEN_KEY"].clone())).await;
+            assert_eq!(r["result"]["isError"], false, "{r}");
+            assert_eq!(d.on_control(call(json!("another"))).await["result"]["isError"], true);
+
+            // One it starts with `gasho-daemon session launch` has them not, also when the request says so.
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_mcp(fake.clone());
+            let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+            parent.orchestration = true;
+            d.managed().add(parent);
+            let child = json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent", "orchestration": true });
+            let r = d.on_control(child).await;
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        }
+    });
+}
+
+#[test]
+fn a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_tools() {
+    rt().block_on(async {
+        for (more, why) in [
+            (json!({ "profile": "chat" }), "チャットのセッションでは"),
+            (json!({ "agent": "qwen" }), "Qwen Code のセッションでは"),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut more = more;
+            more["orchestration"] = json!(true);
+            let r = launched_from_the_screen(&d, &mut sent, &folder_of(&f), more).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(r["error"].as_str().unwrap().contains(why), "{r}");
+            assert!(fake.started.lock().unwrap().is_empty());
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#507: without `--effort`, Claude Code would take the level the person saved for their own sessions.
+#[test]
+fn a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        let reply = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": crate::model_catalog::REQUEST_ID, "response": { "models": [
+                { "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportsEffort": true,
+                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] },
+            ] },
+        } });
+        let catalog = crate::model_catalog::catalog_of(&reply.to_string());
+        assert!(catalog.is_some());
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, catalog);
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::Available,
+            subscription_type: None,
+            version: None,
+        });
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+
+        let tasks = json!([{ "prompt": "調べる", "isolation": "read", "agent": "claude", "model": "opus" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let args = fake.started.lock().unwrap().first().map(|s| s.args.clone());
+        let args = args.unwrap_or_else(|| panic!("{r}"));
+        let at = args.iter().position(|a| a == "--effort").unwrap_or_else(|| panic!("{args:?}"));
+        assert_eq!(args[at + 1], "medium");
+        // 4rtofl/Gasho.Daemon#550: it is neither given the tools nor told to give work on.
+        assert!(!args.iter().any(|a| a.contains("orchestration")), "{args:?}");
+        // 4rtofl/Gasho.Daemon#511: stopped at a usage limit, it does not go on by itself beside the one that took over.
+        assert_eq!(settings_of(&args)["autoContinueAtUsageLimit"], false);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#551: the person trusted the folder of the session that gives the work, and not this one.
+#[test]
+fn a_subtask_of_claude_code_does_not_start_in_another_folder_that_the_person_has_not_trusted() {
+    rt().block_on(async {
+        for isolation in ["read", "worktree"] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart {
+                asks: true,
+                ..FakeStart::new(&f)
+            });
+            // The screen of the session that gives the work: at its prompt, in auto mode.
+            *fake.shown.lock().unwrap() = Shown::Repl;
+            let (d, _sent) = f.daemon_with_mcp(fake.clone());
+            let catalog = crate::model_catalog::tests::catalog_2_1_353();
+            d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+            d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+                status: gasho_protocol::AgentStatus::Available,
+                subscription_type: None,
+                version: None,
+            });
+            let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+            giver.orchestration = true;
+            d.managed().add(giver);
+            d.bind_screen_key("k", "giver");
+
+            let other = crate::worktrees::tests::setup();
+            let before = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            let tasks = json!([{ "prompt": "進める", "isolation": isolation, "folder": other.repo, "agent": "claude",
+                                 "model": "claude-haiku-4-5-20251001" }]);
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+            let r = d.on_control(call).await;
+            let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let t = &told["tasks"][0];
+            assert_eq!(t["status"], "failed", "{t}");
+            let why = t["error"].as_str().unwrap();
+            assert!(why.contains("まだ Claude Code に信頼されていません") && why.contains("利用者"), "{why}");
+
+            let started = fake.started.lock().unwrap()[0].clone();
+            assert!(started.cwd.starts_with(&*other.dir.to_string_lossy()), "{}", started.cwd);
+            // Nor would it go by the settings of that folder.
+            assert!(started.args.iter().any(|a| a == "--restricted"), "{:?}", started.args);
+            assert!(fake.keys().is_empty());
+            assert_eq!(fake.killed.lock().unwrap().len(), 1);
+            // The worktree made for it is gone, with its branch.
+            let after = (other.branches(), other.run(&other.repo, &["worktree", "list"]));
+            assert_eq!(after, before);
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#507
+#[test]
+fn a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account() {
+    rt().block_on(async {
+        const URL: &str = "https://api.example.com/anthropic";
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            trusted: true,
+            ..FakeStart::new(&f)
+        });
+        // The screen of the session that gives the work: at its prompt.
+        *fake.shown.lock().unwrap() = Shown::Repl;
+        let (d, _sent) = f.daemon_with_mcp(fake.clone());
+        // Logged out of its own account: an API connection needs none.
+        d.state.lock().unwrap().claude = Some(crate::machine::ClaudeInfo {
+            status: gasho_protocol::AgentStatus::LoginRequired,
+            subscription_type: None,
+            version: None,
+        });
+        let conn = crate::accounts::ApiConn::checked("Local", URL, "qwen", None).unwrap();
+        let account = d.accounts.add_api(conn, "sk-gasho-test-key-not-real").await.unwrap();
+        let mut giver = ManagedSession::new("giver", "t-g", own_pid(), &folder_of(&f), "作業");
+        giver.orchestration = true;
+        d.managed().add(giver);
+        d.bind_screen_key("k", "giver");
+        let settings = json!({ "roles": [{ "name": "翻訳", "candidates": [
+            { "agent": "claude", "model": "opus" },
+            { "agent": "claude", "account": account, "model": "qwen" },
+        ] }] });
+        let m = json!({ "type": "orchestration.settings", "settings": settings });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+
+        let tasks = json!([{ "prompt": "訳す", "isolation": "read", "role": "翻訳", "effort": "high" }]);
+        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_delegate", "arguments": { "tasks": tasks } });
+        let r = d.on_control(call).await;
+        let told: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let t = &told["tasks"][0];
+        assert_eq!(
+            (&t["status"], &t["session"], &t["model"], &t["account"]),
+            (&json!("started"), &json!(SID), &json!("qwen"), &json!(account)),
+            "{told}"
+        );
+        let started = fake.started.lock().unwrap()[0].clone();
+        assert_eq!(started.env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some(URL));
+        assert_eq!(d.claude_account_of(SID).as_deref(), Some(account.as_str()));
+    });
+}
+
 // 4rtofl/Gasho.Epic#715
 #[test]
 fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {
@@ -4136,7 +4842,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                 d.launch_with_profile(
                     &folder,
                     Some("api"),
-                    true,
+                    Trust::Yes,
                     None,
                     false,
                     None,
@@ -4144,8 +4850,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     None,
                     account.as_deref(),
-                    false,
-                    false,
+                    StartOptions::default(),
                     None,
                 )
                 .await
@@ -4367,8 +5072,9 @@ fn session_list_reads_the_sessions_again_after_a_launch_a_session_end_and_a_clea
         list().await;
         read_again(0);
 
-        // A refresh asked for (as on SessionEnd) is waited for.
-        d.schedule_refresh(Duration::from_millis(250));
+        // A refresh asked for (as on SessionEnd) is waited for. The list has it run at once; the one asked for still comes
+        // after its delay, which is long here, for it not to be counted below on a slow machine.
+        d.schedule_refresh(Duration::from_secs(60));
         list().await;
         read_again(1);
         assert!(!d.state.lock().unwrap().refresh_pending);
@@ -4421,7 +5127,7 @@ fn a_scheduled_message_is_typed_into_its_session_at_its_time_as_session_send_typ
         let f = fixture();
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
-        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300);
+        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300, InputFrom::Scheduled);
         assert!(r.ok, "{:?}", r.error);
         // Kept, it types nothing and starts nothing: no agent is asked anything until its time.
         sleep(Duration::from_millis(100)).await;
@@ -4442,8 +5148,14 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
         let now = crate::util::now_ms();
-        let moved = d.schedule_create(SID, "あとで", now + 200).scheduled_id.unwrap();
-        let cancelled = d.schedule_create(SID, "取り消し", now + 200).scheduled_id.unwrap();
+        let moved = d
+            .schedule_create(SID, "あとで", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
+        let cancelled = d
+            .schedule_create(SID, "取り消し", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
         assert!(d.schedule_edit(&moved, now + 600).ok);
         assert!(d.schedule_cancel(&cancelled).ok);
         sleep(Duration::from_millis(400)).await;
@@ -4453,84 +5165,451 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
     });
 }
 
-// 4rtofl/Gasho.Epic#1069
+/// What was sent since the last time: the last capabilities and the last list of sessions, if any.
+fn told(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> (Option<Value>, Option<Value>) {
+    let (mut caps, mut sessions) = (None, None);
+    while let Ok(m) = sent.try_recv() {
+        let v: Value = serde_json::from_str(&m).unwrap();
+        match v["type"].as_str() {
+            Some("capabilities") => caps = Some(v),
+            Some("sessions") => sessions = Some(v["sessions"].clone()),
+            _ => {}
+        }
+    }
+    (caps, sessions)
+}
+
+// 4rtofl/Gasho.Epic#1069, 4rtofl/Gasho.Epic#1442
 #[test]
-fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
-    use gasho_protocol::{CvpSource, SessionCvp};
+fn the_capabilities_and_the_sessions_are_sent_again_when_an_account_is_judged_in_or_out_of_the_cvp() {
+    use crate::model_catalog::tests::{MODELS_2_1_353, reply};
     rt().block_on(async {
         let f = fixture();
-        let fake = Arc::new(FakeStart::new(&f));
-        let (d, mut sent) = f.daemon(fake);
-        let reply = async |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str| loop {
-            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
-            if v["type"] == "command.result" && v["requestId"] == id {
-                break v["result"].clone();
-            }
-        };
-        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &f.dir.to_string_lossy(), "cvp");
+        // A Claude Code logged in to "home" while the file `plan` is there, on the plan it holds, that offers the models
+        // in the file `models`.
+        let (plan, models) = (f.dir.join("plan"), f.dir.join("models"));
+        std::fs::write(
+            &f.claude,
+            format!(
+                r#"#!/bin/sh
+case "$1 $2" in
+"--version ") echo '2.1.355 (Claude Code)';;
+"auth status") if [ -f '{plan}' ]; then
+  printf '{{"loggedIn":true,"email":"home@example.com","subscriptionType":"%s"}}\n' "$(cat '{plan}')"
+  else echo '{{"loggedIn":false}}'; exit 1; fi;;
+"auth logout") rm '{plan}';;
+"-p --input-format") IFS= read -r line; cat '{models}';;
+*) cat '{agents}';;
+esac
+"#,
+                plan = plan.display(),
+                models = models.display(),
+                agents = f.agents.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&plan, "max").unwrap();
+        std::fs::write(
+            &models,
+            format!(
+                "{}\n",
+                reply(r#"[{"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"}]"#)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            f.dir.join("accounts.json"),
+            r#"{"claude":{"default":"home","cvp":["home"]}}"#,
+        )
+        .unwrap();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &folder_of(&f), "cvp");
         m.account = Some("home".into());
         d.managed().add(m);
-        let view = || {
-            let info: SessionInfo = serde_json::from_value(
-                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
-            )
-            .unwrap();
-            d.launched_view(vec![info]).pop().unwrap().cvp
+        let outside = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let row = |id: &str| json!({ "pid": own_pid(), "sessionId": id, "cwd": folder_of(&f), "status": "idle" });
+        f.write_agents(json!([row(SID), row(outside)]));
+        let of = |sessions: &Value, id: &str| {
+            let list = sessions.as_array().unwrap();
+            list.iter().find(|s| s["sessionId"] == id).unwrap()["cvp"].clone()
         };
+        // Without a tier (4rtofl/Gasho.Epic#1080 brings it, with the status read from a refusal).
+        let on = json!({ "enabled": true, "source": "account" });
 
-        // Off: nothing.
-        assert_eq!(view(), None);
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "on".into(),
+        // Started, before any model is read: as it was last judged. A session started outside Gasho has no account known.
+        d.refresh_wait().await;
+        let (_, sessions) = told(&mut sent);
+        let sessions = sessions.expect("the sessions");
+        assert_eq!(of(&sessions, SID), on);
+        assert_eq!(of(&sessions, outside), Value::Null);
+
+        // Offered no Mythos: out.
+        d.refresh_claude().await;
+        let (caps, sessions) = told(&mut sent);
+        let caps = caps.expect("the capabilities");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["cvp"], false, "{caps}");
+        assert!(caps.get("canSetAccountCvp").is_none(), "{caps}");
+        assert_eq!(of(&sessions.expect("the sessions"), SID), Value::Null);
+
+        // Offered Mythos (read again at once, as the plan changed): in.
+        std::fs::write(&models, format!("{}\n", reply(MODELS_2_1_353))).unwrap();
+        std::fs::write(&plan, "team").unwrap();
+        d.refresh_claude().await;
+        let (caps, sessions) = told(&mut sent);
+        let caps = caps.expect("the capabilities");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["cvp"], true, "{caps}");
+        assert!(caps.get("canSetAccountCvp").is_none(), "{caps}");
+        assert_eq!(of(&sessions.expect("the sessions"), SID), on);
+
+        // Logged out from Gasho: out at once.
+        d.on_hub_message(HubToDaemon::AccountLogout {
+            request_id: "out".into(),
             agent: AgentKind::Claude,
             account: "home".into(),
-            enabled: true,
+            force: Some(true),
         });
-        assert_eq!(reply(&mut sent, "on").await["ok"], true);
-        assert!(d.accounts.cvp("home"));
-        let listed = d.accounts.machine(true, false, false).claude.unwrap();
-        assert_eq!(listed.accounts[0].cvp, Some(true));
+        until("the logout", || !d.accounts.cvp("home")).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        while !told(&mut sent).1.is_some_and(|s| of(&s, SID) == Value::Null) {
+            assert!(Instant::now() < end, "the sessions were not sent again");
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+}
 
-        // On: the session shows it from its start, without a tier (4rtofl/Gasho.Epic#1080 brings the tier and the
-        // status read from a refusal).
+// 4rtofl/Gasho.Daemon#430, 10: the browser tools are given to a session only when its start asks for them
+// (session.launch's `browser`, from an app that shows the browser), and kept with it. The sessions it starts have none.
+#[test]
+fn a_session_is_given_the_browser_tools_only_when_its_launch_asks() {
+    rt().block_on(async {
+        for (asked, chat, given) in [(Some(true), false, true), (None, false, false), (Some(false), false, false), (Some(true), true, false)] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "画面", "trust": true });
+            if let Some(b) = asked {
+                launch["browser"] = json!(b);
+            }
+            if chat {
+                launch["profile"] = json!("chat");
+            }
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.join("\n");
+            assert_eq!(args.contains(r#""visuals,steps,browser""#), given, "{asked:?} {chat}: {args}");
+            assert_eq!(args.contains("mcp__gasho__browser_open"), given, "{asked:?} {chat}: {args}");
+            assert_eq!(d.has_browser(SID), given, "{asked:?} {chat}");
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+            assert_eq!(saved[0].get("browser") == Some(&json!(true)), given, "{asked:?} {chat}");
+        }
+
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.browser = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!d.has_browser(SID));
+    });
+}
+
+// ---- where the sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744) ----
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository with one commit at `name` in the test's folder.
+fn repository(f: &Fixture, name: &str) -> PathBuf {
+    let repo = f.dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    repo
+}
+
+/// A repository with a submodule in libs/Sub.x: the submodule's folder.
+fn submodule(f: &Fixture) -> PathBuf {
+    let source = repository(f, "source");
+    let repo = repository(f, "Foo.Bar");
+    let from = source.to_string_lossy().into_owned();
+    git(&repo, &["submodule", "--quiet", "add", &from, "libs/Sub.x"]);
+    repo.join("libs/Sub.x")
+}
+
+/// The memory folder of "home" that Claude Code names after `of`.
+fn memory_of(f: &Fixture, of: &Path) -> String {
+    let name: String = of
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = f.claude_dir.join("projects").join(name).join("memory");
+    dir.to_string_lossy().into_owned()
+}
+
+/// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
+async fn memory_given(f: &Fixture, folder: &Path, account: &str) -> Option<String> {
+    memory_given_with(f, folder, account, StartOptions::default()).await
+}
+
+async fn memory_given_with(f: &Fixture, folder: &Path, account: &str, options: StartOptions) -> Option<String> {
+    saved_account(f);
+    let folder = folder.to_string_lossy().into_owned();
+    let mut fake = FakeStart::new(f);
+    fake.folder = folder.clone();
+    let fake = Arc::new(fake);
+    let (d, _) = f.daemon(fake.clone());
+    let r = d
+        .launch_with_profile(
+            &folder,
+            Some("memory"),
+            Trust::Yes,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some(account),
+            options,
+            None,
+        )
+        .await;
+    assert!(r.ok, "{:?}", r.error);
+    let args = fake.started.lock().unwrap()[0].args.clone();
+    let given = settings_of(&args).get("autoMemoryDirectory").cloned();
+    given.map(|v| v.as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_session_of_another_account_in_a_repository_keeps_its_memory_in_homes_folder_named_after_the_repository() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        let given = memory_given(&f, &repo, ACCOUNT).await.unwrap();
+        assert_eq!(given, memory_of(&f, &repo));
+        assert!(given.ends_with("-Foo-Bar/memory"), "{given}");
+        // Not through the account's own folder, whose projects/ is a link.
+        assert!(!given.contains(ACCOUNT), "{given}");
+
+        // A folder in it, and a link to it, are the same project.
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::fs::create_dir_all(repo.join("a/b")).unwrap();
         assert_eq!(
-            view(),
-            Some(SessionCvp {
-                enabled: true,
-                source: CvpSource::Account,
-                tier: None,
-            })
+            memory_given(&f, &repo.join("a/b"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
         );
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        std::os::unix::fs::symlink(&repo, f.dir.join("link")).unwrap();
+        assert_eq!(
+            memory_given(&f, &f.dir.join("link"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+    });
+}
 
-        // Codex's accounts have none; an account not saved is refused.
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "codex".into(),
-            agent: AgentKind::Codex,
-            account: "home".into(),
-            enabled: true,
-        });
-        assert_eq!(reply(&mut sent, "codex").await["ok"], false);
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "unknown".into(),
-            agent: AgentKind::Claude,
-            account: "6f9619ff-8b86-d011-b42d-00c04fc964ff".into(),
-            enabled: true,
-        });
-        assert_eq!(reply(&mut sent, "unknown").await["ok"], false);
+#[test]
+fn a_session_of_home_is_not_told_where_its_memory_is() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        assert_eq!(memory_given(&f, &repo, "home").await, None);
+    });
+}
 
-        // Off again: nothing.
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "off".into(),
-            agent: AgentKind::Claude,
-            account: "home".into(),
-            enabled: false,
-        });
-        assert_eq!(reply(&mut sent, "off").await["ok"], true);
-        assert_eq!(view(), None);
+// 4rtofl/Gasho.Daemon#500: told the folder, Claude Code writes there without asking, which the session that gave it could
+// not have done.
+#[test]
+fn a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there() {
+    use crate::orchestration::Isolation;
+    use crate::orchestration::access::{Access, Subtask};
+    rt().block_on(async {
+        for (access, foreign, told) in [
+            (Access::Ask, true, false),
+            (Access::Edit, true, false),
+            (Access::Auto, true, true),
+            // Claude Code's own session is told the folder too.
+            (Access::Edit, false, true),
+        ] {
+            let f = fixture();
+            let repo = repository(&f, "Foo.Bar");
+            let options = StartOptions {
+                subtask: Some(Subtask {
+                    access,
+                    isolation: Isolation::Worktree,
+                    foreign,
+                    elsewhere: false,
+                    base: None,
+                    commander: false,
+                }),
+                ..StartOptions::default()
+            };
+            let given = memory_given_with(&f, &repo, ACCOUNT, options).await;
+            assert_eq!(given, told.then(|| memory_of(&f, &repo)), "{access:?} {foreign}");
+        }
+    });
+}
 
-        // A session started outside Gasho has no account known: nothing, though the setting is on.
-        d.accounts.set_cvp("home", true).await.unwrap();
-        d.managed().remove(SID);
-        assert_eq!(view(), None);
+#[test]
+fn in_a_worktree_the_memory_is_named_after_the_repository_it_was_made_from() {
+    rt().block_on(async {
+        let f = fixture();
+        let repo = repository(&f, "Foo.Bar");
+        git(&repo, &["worktree", "add", "-q", "../trees/w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("trees/w1"), ACCOUNT).await,
+            Some(memory_of(&f, &repo))
+        );
+        // One of a bare repository: after the bare repository's folder.
+        let f = fixture();
+        repository(&f, "source");
+        git(&f.dir, &["clone", "-q", "--bare", "source", "bare.git"]);
+        git(&f.dir.join("bare.git"), &["worktree", "add", "-q", "../w1"]);
+        assert_eq!(
+            memory_given(&f, &f.dir.join("w1"), ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("bare.git")))
+        );
+    });
+}
+
+#[test]
+fn in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_worktree_of_one_after_its_git_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let sub = submodule(&f);
+        assert_eq!(memory_given(&f, &sub, ACCOUNT).await, Some(memory_of(&f, &sub)));
+
+        let f = fixture();
+        let sub = submodule(&f);
+        let tree = f.dir.join("trees/s1");
+        git(&sub, &["worktree", "add", "-q", &tree.to_string_lossy()]);
+        assert_eq!(
+            memory_given(&f, &tree, ACCOUNT).await,
+            Some(memory_of(&f, &f.dir.join("Foo.Bar/.git/modules/libs/Sub.x")))
+        );
+    });
+}
+
+#[test]
+fn in_a_folder_outside_git_the_memory_is_named_after_the_folder() {
+    rt().block_on(async {
+        let f = fixture();
+        let plain = f.dir.join("日本語 plain/é_x");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(memory_given(&f, &plain, ACCOUNT).await, Some(memory_of(&f, &plain)));
+    });
+}
+
+#[test]
+fn a_memory_folder_the_person_set_is_left_as_it_is() {
+    rt().block_on(async {
+        let set = r#"{"autoMemoryDirectory":"~/notes"}"#;
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), set).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None);
+
+        for file in ["settings.json", "settings.local.json"] {
+            let f = fixture();
+            let repo = repository(&f, "repo");
+            std::fs::create_dir(repo.join(".claude")).unwrap();
+            std::fs::write(repo.join(".claude").join(file), set).unwrap();
+            assert_eq!(memory_given(&f, &repo, ACCOUNT).await, None, "{file}");
+        }
+
+        // Settings that say nothing of it change nothing.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::write(f.claude_dir.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(memory_given(&f, &repo, ACCOUNT).await, Some(memory_of(&f, &repo)));
+    });
+}
+
+#[test]
+fn where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given() {
+    rt().block_on(async {
+        // A name of 200 characters is whole; a longer one is cut, with a hash after it.
+        for (length, whole) in [(200, true), (201, false)] {
+            let f = fixture();
+            let mut long = f.dir.clone();
+            while length - long.as_os_str().len() > 101 {
+                long.push("x".repeat(99));
+            }
+            long.push("y".repeat(length - long.as_os_str().len() - 1));
+            assert_eq!(long.as_os_str().len(), length);
+            std::fs::create_dir_all(&long).unwrap();
+            let want = whole.then(|| memory_of(&f, &long));
+            assert_eq!(memory_given(&f, &long, ACCOUNT).await, want, "{length}");
+        }
+        // A worktree moved by hand: its repository does not know it there.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        git(&repo, &["worktree", "add", "-q", "../w1"]);
+        std::fs::rename(f.dir.join("w1"), f.dir.join("moved")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("moved"), ACCOUNT).await, None);
+        // A `.git` that git did not write.
+        let f = fixture();
+        std::fs::create_dir(f.dir.join("odd")).unwrap();
+        std::fs::write(f.dir.join("odd/.git"), "odd\n").unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("odd"), ACCOUNT).await, None);
+        // A `.git` that is a link.
+        let f = fixture();
+        let repo = repository(&f, "repo");
+        std::fs::create_dir(f.dir.join("linked")).unwrap();
+        std::os::unix::fs::symlink(repo.join(".git"), f.dir.join("linked/.git")).unwrap();
+        assert_eq!(memory_given(&f, &f.dir.join("linked"), ACCOUNT).await, None);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637: what `claude agents` says as it fails may be anything; its exit code tells what to look at.
+#[test]
+fn a_list_of_sessions_that_could_not_be_read_has_its_exit_code_in_the_files_of_the_log_and_not_what_claude_said() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        crate::util::write_program(
+            Path::new(&f.claude),
+            "#!/bin/sh\necho 'no seat for Parnell' >&2\nexit 5\n",
+        );
+        let said = format!("Command failed: {} agents --json\nno seat for Parnell\n", f.claude);
+        d.sweep_claude_tmp().await;
+        d.refresh_wait().await;
+        for line in [
+            "could not clean up the temporary folders of Claude Code",
+            "refresh failed",
+        ] {
+            crate::util::assert_logged(&format!("{line} {said}"), &format!("{line} … (exit code 5)"));
+        }
+        assert_eq!(crate::util::kept_with("Parnell"), Vec::<String>::new());
+        // The person is told all of it.
+        assert_eq!(d.end(&[SID.into()]).await.error, Some(said));
     });
 }

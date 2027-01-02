@@ -7,6 +7,7 @@
 use gasho_protocol::DaemonPluginStatusState;
 use gasho_wasm_host::asked::CLOSED;
 use gasho_wasm_host::cache::{ComponentCache, sha256_hex};
+use gasho_wasm_host::views::{NOT_ON_WEB, OLD_APP};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
@@ -122,6 +123,40 @@ async fn a_close_that_comes_right_after_a_render_leaves_no_view() {
     let again = f.render("v2");
     assert!(f.answer(&again).await["tree"].is_object());
     assert!(f.shows("v2").await);
+}
+
+// 4rtofl/Gasho.Daemon#637: what a plugin says of its own failure may be of a conversation.
+#[tokio::test]
+async fn an_internal_error_of_a_plugin_is_on_stdout_and_not_in_the_files_of_the_log() {
+    const SAID: &str = "Merger with Fabrikam, of the plugin";
+    let Some(mut f) = Fixture::new().await else { return };
+    let id = f.say(json!({
+        "type": "plugin.request", "method": "fail-inside", "params": {"what": SAID}, "timeoutMs": 10_000,
+    }));
+    let m = f.answer(&id).await;
+    assert!(m["error"].is_string(), "{m}");
+    assert!(!m["error"].as_str().unwrap().contains(SAID), "{m}");
+    crate::util::assert_logged(
+        &format!("plugin probe: fail-inside failed: probe: no {SAID}"),
+        "plugin probe: fail-inside failed: …",
+    );
+    assert_eq!(crate::util::kept_with(SAID), Vec::<String>::new());
+}
+
+// 4rtofl/Gasho.Daemon#522, 1 and 3: which app asks is read from both messages.
+#[tokio::test]
+async fn an_app_that_draws_only_the_first_parts_is_told_what_to_open() {
+    let Some(mut f) = Fixture::new().await else { return };
+    for (kind, said) in [("web", NOT_ON_WEB), ("gpui", OLD_APP)] {
+        let app = json!({"kind": kind, "revision": 1, "narrow": false, "settings": {}});
+        let view = json!({"slot": "session-panel", "id": "ok", "app": app});
+        let drawn = f.say(json!({"type": "plugin.view.render", "instance": "v1", "view": view}));
+        let added = f.say(json!({"type": "plugin.view.contributions", "place": "session-header", "app": app}));
+        for id in [drawn, added] {
+            let m = f.answer(&id).await;
+            assert_eq!((&m["error"], m.get("tree")), (&json!(said), None), "{kind}: {m}");
+        }
+    }
 }
 
 // (a) gasho-daemon connects again, and is asked for one of the two views.
