@@ -583,6 +583,16 @@ fn the_rule_says_when_not_to_place_a_card_and_in_what_order_to_place_one() {
     }
 }
 
+/// 4rtofl/Gasho.Epic#2228: the guide without `about` leaves these out, so the rule names every one of them.
+#[test]
+fn the_rule_tells_to_read_the_topics_of_what_the_card_uses() {
+    let step = &RULE_TEXT[at("(2) g2_guide を呼び")..at("(3) ")];
+    assert!(step.contains("about"), "{step}");
+    for topic in &super::guide::TOPICS {
+        assert!(step.contains(topic.name), "{}: {step}", topic.name);
+    }
+}
+
 #[test]
 fn the_rule_is_short_and_leaves_the_language_to_the_guide() {
     assert!(RULE_TEXT.chars().count() < 700, "{}", RULE_TEXT.chars().count());
