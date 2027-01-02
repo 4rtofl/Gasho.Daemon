@@ -231,6 +231,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         .CodexCall(call) => .Num(gasho.daemon.codex.ask_call(mut d, move call).to_i64())
         .CodexDone(ticket) => .Result(gasho.daemon.codex.take_result(mut d, ticket))
         .AcpHas(id) => .Yes(acp_has(d, id))
+        .CodexUsable => .Yes(match d.codex.info { .Some(i) => i.status == .Available, .None => false })
         .NewCall => .Num(gasho.daemon.codex.reserve_call(mut d).to_i64())
         .Acp(request) => {
             d.antigravity.requests.push(move request)
