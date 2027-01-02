@@ -490,6 +490,7 @@ fn no_tool_changes_the_permissions_of_a_session() {
         ..Tools::ALL
     }
     .asked(&StartOptions {
+        browser: true,
         orchestration: true,
         ..StartOptions::default()
     });

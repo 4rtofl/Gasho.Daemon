@@ -6194,3 +6194,125 @@ async fn a_problem_from_before_the_connection_ended_goes_even_when_the_probe_aft
         assert_eq!(t.info().sandbox_problem, None, "{again}");
     }
 }
+
+// ---- the sandbox of a thread whose permissions are changed (4rtofl/Gasho.Epic#1841, 4rtofl/Gasho.Epic#1842) ----
+
+/// The types of the sandboxes probed, in order.
+fn probed(t: &Setup) -> Vec<String> {
+    let kind = |p: &Value| p["sandboxPolicy"]["type"].as_str().unwrap().to_string();
+    t.server.called(EXEC).iter().map(kind).collect()
+}
+
+#[tokio::test]
+async fn permissions_without_a_sandbox_end_its_problem_and_those_with_another_one_have_it_probed() {
+    let t = probing("workspaceWrite");
+    ends(&t, 1, DENIED);
+    t.launch().await;
+    until_denied(&t).await;
+    // Codex only answers here: it need not tell of the change for it.
+    for permission in ["full-access", "full-access-ask"] {
+        permit(&t.sessions, THREAD, permission).await;
+        assert_eq!(t.info().sandbox_problem, None, "{permission}");
+    }
+    permit(&t.sessions, THREAD, "read-only").await;
+    until_denied(&t).await;
+    assert_eq!(probed(&t), ["workspaceWrite", "readOnly"]);
+    // Told of it after all, with a field it was not given: it is the same sandbox.
+    let told =
+        json!({ "sandboxPolicy": { "type": "readOnly", "networkAccess": false }, "approvalPolicy": "on-request" });
+    changed_elsewhere(&t, &told);
+    pause(50).await;
+    assert_eq!(t.info().sandbox_problem, denied());
+    // A change that Codex does not take leaves it in its sandbox.
+    t.server.handle(SETTINGS, |_, _| Err("not now".into()));
+    not_permitted(&t, THREAD, "full-access").await;
+    assert_eq!(t.info().sandbox_problem, denied());
+    assert_eq!(probed(&t).len(), 2);
+    t.server.handle(SETTINGS, |_, _| Ok(json!({})));
+    permit(&t.sessions, THREAD, "ask").await;
+    until_probed(&t, 3).await;
+    until_denied(&t).await;
+    assert_eq!(probed(&t)[2], "workspaceWrite");
+    // These differ in what is asked, not in the sandbox.
+    permit(&t.sessions, THREAD, "workspace-write").await;
+    assert_eq!(t.info().sandbox_problem, denied());
+    // What is still being probed as it goes without its sandbox tells nothing any more.
+    t.server.hold(EXEC);
+    permit(&t.sessions, THREAD, "read-only").await;
+    until_probed(&t, 4).await;
+    permit(&t.sessions, THREAD, "full-access").await;
+    t.server.release(EXEC);
+    pause(100).await;
+    assert_eq!(t.info().sandbox_problem, None);
+    assert_eq!(probed(&t).len(), 4);
+}
+
+#[tokio::test]
+async fn a_thread_loaded_again_is_probed_once_in_the_sandbox_of_what_the_person_chose() {
+    for (permission, sandbox) in [("full-access", None), ("read-only", Some("readOnly"))] {
+        let t = probing("workspaceWrite");
+        ends(&t, 1, DENIED);
+        t.launch().await;
+        until_denied(&t).await;
+        // Each time it is given what was chosen: a probe of that sandbox, if it is one.
+        let all = |times: usize| -> Vec<&str> {
+            let given = sandbox.iter().copied().cycle().take(times);
+            std::iter::once("workspaceWrite").chain(given).collect()
+        };
+        permit(&t.sessions, THREAD, permission).await;
+        until("the probe", 5000, || probed(&t) == all(1)).await;
+        // Codex loads it in the sandbox of the person's config, which it tells of too.
+        t.server.handle("thread/resume", |_, fake| {
+            let own = json!({ "type": "workspaceWrite" });
+            fake.notify(
+                "thread/settings/updated",
+                json!({ "threadSettings": { "sandboxPolicy": own, "approvalPolicy": "never" } }),
+            );
+            let thread = json!({ "id": THREAD, "cwd": "/work", "status": { "type": "idle" }, "preview": "最初の発言" });
+            Ok(json!({ "thread": thread, "model": "gpt-test", "sandbox": own, "approvalPolicy": "never" }))
+        });
+        for (times, left) in [(2, "hibernated"), (3, "disconnected")] {
+            if left == "hibernated" {
+                t.sessions.hibernate_idle(0).await;
+                assert_eq!(t.info().sandbox_problem, None);
+                t.sessions.wake(THREAD);
+            } else {
+                t.server.drop_clients();
+            }
+            until("given again", 8000, || t.server.called(SETTINGS).len() == times).await;
+            until("loaded again", 5000, || t.info().hibernation.is_none()).await;
+            until("the probe", 5000, || probed(&t) == all(times)).await;
+            let problem = sandbox.and_then(|_| denied());
+            until("its problem", 5000, || t.info().sandbox_problem == problem).await;
+            pause(50).await;
+            assert_eq!(probed(&t), all(times), "{permission} {left}");
+            assert_eq!(t.info().sandbox_problem, problem, "{permission} {left}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_fork_is_probed_in_the_sandbox_of_what_was_chosen_for_the_thread_it_copies() {
+    for (permission, sandbox) in [("full-access", None), ("read-only", Some("readOnly"))] {
+        let t = probing("workspaceWrite");
+        ends(&t, 1, DENIED);
+        t.server.handle("thread/fork", |_, _| {
+            let thread = json!({ "id": "fork-1", "cwd": "/work", "status": { "type": "idle" }, "name": null });
+            let own = json!({ "type": "workspaceWrite" });
+            Ok(json!({ "thread": thread, "model": "gpt-test", "sandbox": own, "approvalPolicy": "never" }))
+        });
+        t.launch().await;
+        until_denied(&t).await;
+        permit(&t.sessions, THREAD, permission).await;
+        let before = 1 + usize::from(sandbox.is_some());
+        until_probed(&t, before).await;
+        assert_eq!(t.sessions.fork(THREAD, "写し", None).await.as_deref(), Ok("fork-1"));
+        let problem = sandbox.and_then(|_| denied());
+        let of_the_fork = || info_of_id(&t.sessions, "fork-1").sandbox_problem;
+        until("the fork's problem", 5000, || of_the_fork() == problem).await;
+        pause(50).await;
+        assert_eq!(of_the_fork(), problem, "{permission}");
+        let asked: Vec<&str> = sandbox.into_iter().collect();
+        assert_eq!(probed(&t).split_off(before), asked, "{permission}");
+    }
+}

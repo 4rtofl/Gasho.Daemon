@@ -2691,6 +2691,8 @@ async fn pause() {
 #[tokio::test]
 async fn over_codex_acp_a_sandbox_that_does_not_start_shows_with_the_session_in_each_mode_with_one() {
     let (s, sandbox) = probing();
+    // With "workspace-write" among its modes.
+    s.acp.world.lock().unwrap().modes = Modes::Grouped;
     // The launch does not wait for the probe. codex-acp opens a session in "agent".
     let id = s.launch_as(Some("work")).await;
     until(|| sandbox.modes() == ["workspace-write"]).await;
@@ -2832,4 +2834,65 @@ async fn over_codex_acp_a_session_that_goes_on_in_its_relay_is_probed_again_afte
     assert_eq!(s.info(&id).sandbox_problem, None);
     sandbox.ends(1, 1, DENIED);
     until(|| s.info(&id).sandbox_problem.is_some()).await;
+}
+
+// ---- the sandbox of a session whose permissions are changed (4rtofl/Gasho.Epic#1841, 4rtofl/Gasho.Epic#1842) ----
+
+#[tokio::test]
+async fn over_codex_acp_full_access_ends_the_problem_of_the_sandbox_and_other_permissions_have_it_probed() {
+    // It tells of the change before it answers, as 2.18.0 does, or only answers: it is probed once.
+    for tells in [true, false] {
+        let (s, sandbox) = probing();
+        s.acp.world.lock().unwrap().tells_options = tells;
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        sandbox.ends(0, 1, DENIED);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        s.permit(&id, "agent-full-access").await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        s.permit(&id, "read-only").await;
+        until(|| sandbox.modes().len() == 2).await;
+        sandbox.ends(1, 1, DENIED);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        // What is still being probed as it goes without its sandbox tells nothing any more.
+        s.permit(&id, "agent").await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        until(|| sandbox.modes().len() == 3).await;
+        s.permit(&id, "agent-full-access").await;
+        sandbox.ends(2, 1, DENIED);
+        pause().await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        assert_eq!(
+            sandbox.modes(),
+            ["workspace-write", "read-only", "workspace-write"],
+            "{tells}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_session_opened_again_is_probed_only_in_the_mode_chosen_for_it() {
+    for (chosen, probed) in [("agent-full-access", None), ("read-only", Some("read-only"))] {
+        let (s, sandbox) = probing();
+        // Opened again, it is in "agent" until it is put in the one chosen.
+        s.acp.world.lock().unwrap().forgets_modes = true;
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        s.permit(&id, chosen).await;
+        let before = 1 + usize::from(probed.is_some());
+        until(|| sandbox.modes().len() == before).await;
+        s.sessions.hibernate_idle(0).await;
+        s.sessions.wake(&id);
+        until(|| s.asked().len() == 2 && s.info(&id).hibernation.is_none()).await;
+        until(|| probed.is_none() || sandbox.modes().len() > before).await;
+        pause().await;
+        let again = sandbox.modes().split_off(before);
+        assert!(again.iter().all(|m| Some(*m) == probed), "{chosen} {again:?}");
+        assert_eq!(again.is_empty(), probed.is_none(), "{chosen}");
+        if probed.is_some() {
+            sandbox.ends(before + again.len() - 1, 1, DENIED);
+            until(|| s.info(&id).sandbox_problem.is_some()).await;
+        }
+        assert_eq!(s.info(&id).sandbox_problem.is_some(), probed.is_some(), "{chosen}");
+    }
 }
