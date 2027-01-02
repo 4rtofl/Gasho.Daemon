@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.ask_copy
+
+// ask_copy.rs reads copy.json with serde: one field of another type, and nothing of the file is taken.
+test "what a copy left is not read at all when a field of it has another type" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gasho-left-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let file = "$dir/copy.json"
+        std.sys.write_text(file, "{\"claudeProject\":\"/p\",\"agyAccount\":null}")?
+        assert read_left(dir.clone()).claude_project.is_some()
+        std.sys.write_text(file, "{\"claudeProject\":\"/p\",\"agyAccount\":5}")?
+        assert read_left(dir.clone()).claude_project.is_none()
+    }
+}

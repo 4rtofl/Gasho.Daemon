@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The server side of HTTP/1.1, as far as the hook endpoints need it (hyper in the Rust version): one request per
-// connection, answered with "connection: close".
+// The server side of HTTP/1.1, as far as the hook endpoints need it (hyper in the Rust version): a connection is kept
+// for the next request unless the client asks to close it (HTTP/1.0: unless it asks to keep it). As there, nothing
+// limits how long a connection may stay or a request may take to arrive (no timer is set).
 
 namespace gasho.hooks
 
@@ -13,6 +14,12 @@ pub struct Request {
     /// Names in lower case.
     pub headers: Map<str, str>
     pub body: Vec<u8>
+    /// HTTP/1.0.
+    pub old: bool
+    /// The connection stays after the answer.
+    pub keep: bool
+    /// How many of the bytes received are this request's: what follows is the next one.
+    pub used: u64
 }
 
 pub enum Parsed {
@@ -38,12 +45,25 @@ pub fn parse(received: [u8], max_body: u64) -> Parsed {
     if lines.len() == 0 { return .Broken }
     let first = std.text.split(lines[0].clone(), " ")
     if first.len() < 2 { return .Broken }
+    let old = first.len() > 2 && first[2] == "HTTP/1.0"
+    // hyper: "close" in any Connection line wins; HTTP/1.0 is kept only when one says "keep-alive".
+    let closes = false
+    let keeps = false
     let headers: Map<str, str> = Map.new()
     for i in 1..lines.len() {
         let line = lines[i].clone()
         let at: Option<u64> = try line.find(":")
         if at is .Some(c) {
-            let _ = headers.put(gasho.config.lower(line[0..c].clone()), gasho.js.trim(line[(c + 1)..line.len()].clone()))
+            let name = gasho.config.lower(line[0..c].clone())
+            let value: str = gasho.js.trim(line[(c + 1)..line.len()].clone())
+            if name == "connection" {
+                for word in std.text.split(value.clone(), ",") {
+                    let word = gasho.config.lower(gasho.js.trim(word).clone())
+                    if word == "close" { closes = true }
+                    if word == "keep-alive" { keeps = true }
+                }
+            }
+            let _ = headers.put(name, value)
         }
     }
     let rest = received[(end + 4)..received.len()]
@@ -52,25 +72,45 @@ pub fn parse(received: [u8], max_body: u64) -> Parsed {
         .None => false
     }
     let body: Vec<u8> = Vec.new()
+    let used: u64 = end + 4
     if chunked {
-        match try gasho.http.dechunk(rest, max_body) {
-            .Ok(b) => match b {
-                .Some(b) => body = std.slice.to_vec(b)
-                .None => { return .More }
-            },
+        let chunks = gasho.http.Chunks.new()
+        match try chunks.take(rest, max_body) {
+            .Ok(whole) => { if !whole { return .More } }
             .Err(_) => { return .Broken }
         }
+        // The last chunk, what trails it and the empty line.
+        match gasho.http.find_head_end(rest[chunks.at..rest.len()]) {
+            .Some(i) => used += chunks.at + i + 4
+            .None => { return .More }
+        }
+        body = std.slice.to_vec(chunks.out)
     } else if headers.get_cloned_str("content-length") is .Some(n) {
         let len: u64 = match gasho.hooks.digits(n) { .Some(v) => v, .None => { return .Broken } }
         if len > max_body { return .Broken }
         if rest.len() < len { return .More }
         body = std.slice.to_vec(rest[0..len])
+        used += len
     }
-    .Request(Request { method: first[0].clone(), target: first[1].clone(), headers: headers, body: body })
+    .Request(Request { method: first[0].clone(), target: first[1].clone(), headers: headers, body: body, old: old, keep: !closes && (!old || keeps), used: used })
 }
 
+/// What an answer says of the connection: 0 for HTTP/1.1 kept, as a request asks (see `framing`).
+const CLOSES: u8 = 1u8
+const OLD: u8 = 2u8
+
+/// How to answer a request, in one byte (kept with a held connection).
+pub fn framing(old: bool, keep: bool) -> u8 {
+    let how: u8 = 0u8
+    if !keep { how = CLOSES }
+    if old { how += OLD }
+    how
+}
+
+pub fn kept(how: u8) -> bool { how % 2u8 == 0u8 }
+
 /// An answer: `json` says whether it is said to be JSON.
-pub fn answer(status: u16, json: bool, body: str, now_ms: i64) -> std.bytes.Bytes {
+pub fn answer(status: u16, json: bool, body: str, now_ms: i64, how: u8) -> std.bytes.Bytes {
     let reason = match status {
         200u16 => "OK"
         401u16 => "Unauthorized"
@@ -80,9 +120,13 @@ pub fn answer(status: u16, json: bool, body: str, now_ms: i64) -> std.bytes.Byte
         _ => ""
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("HTTP/1.1 $status $reason\r\n")
+    let old = how >= OLD
+    let version = if old { "1.0" } else { "1.1" }
+    out.push_str("HTTP/$version $status $reason\r\n")
     if json { out.push_str("content-type: application/json\r\n") }
-    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\ndate: ${gasho.time.http_date(now_ms)}\r\n\r\n")
+    // hyper says only what differs from the version's own way.
+    let word = if old { if kept(how) { "connection: keep-alive\r\n" } else { "" } } else if kept(how) { "" } else { "connection: close\r\n" }
+    out.push_str("content-length: ${body.len()}\r\n${word}date: ${gasho.time.http_date(now_ms)}\r\n\r\n")
     out.push_str(body)
     out
 }

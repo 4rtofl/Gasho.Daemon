@@ -164,7 +164,13 @@ priv fn left_json(l: Left) -> str {
 pub fn read_left(dir: str) -> Left needs { std.sys.Fs } {
     let text = match gasho.fsx.read_text(gasho.util.join(dir, LEFT)) { .Some(t) => t, .None => { return Left {} } }
     match try gasho.json.parse(text) {
-        .Ok(v) => Left { claude_project: v.str_at("claudeProject"), agy_conversation: v.str_at("agyConversation"), agy_account: v.str_at("agyAccount") }
+        // serde: one of another type, and nothing of the file is taken.
+        .Ok(v) => {
+            for key in ["claudeProject".clone(), "agyConversation".clone(), "agyAccount".clone()] {
+                if v.get(key) is .Some(x) { match x { .Null => {}, .Str(_) => {}, _ => { return Left {} } } }
+            }
+            Left { claude_project: v.str_at("claudeProject"), agy_conversation: v.str_at("agyConversation"), agy_account: v.str_at("agyAccount") }
+        }
         .Err(_) => Left {}
     }
 }

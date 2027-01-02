@@ -477,8 +477,9 @@ pub fn Reader.start(mut r: Reader, account: str, request_id: str, now: i64) -> S
 /// CLAUDE_CONFIG_DIR). Blocks: called on a thread, which hands the result to the main thread and then calls `reap`.
 /// Err: why it could not be run, as `finish` takes it (and to log).
 pub fn fetch(claude: str, dir: str, env: Vec<str>, run_ms: u64, stopped: u64, cell: u64) -> (Result<Asked, str>, Reaper) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
-    // Threads cannot hold std.mem.Arena, which gasho.fsx.make_dirs takes.
-    match try { std.sys.Fs.make_dir_all(dir)? } {
+    // A thread's function cannot be given std.mem.Arena, which make_dirs takes.
+    let made: Result<(), std.sys.IoError> = provide { std.mem.Arena } { try { gasho.fsx.make_dirs(dir, 511u32)? } }
+    match made {
         .Ok(_) => {}
         .Err(e) => {
             gasho.c.C.counter_set(cell, 0)

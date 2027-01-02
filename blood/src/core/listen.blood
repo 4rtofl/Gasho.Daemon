@@ -17,6 +17,8 @@ pub linear struct Conn {
     ended: bool
     /// Answered later: what comes on it is only looked at to see it close.
     held: bool
+    /// Held for HTTP: what comes is kept for after the answer, and how to answer it.
+    http: Option<u8>
 }
 
 pub linear struct Listener {
@@ -52,7 +54,7 @@ pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.
                 gasho.c.keep_nagle(fd.borrow().raw_fd())
                 let id = gasho.rt.token(mut l)
                 let _ = gasho.rt.watch(mut l, id, fd.borrow())
-                s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), seen: 0, ended: false, held: false })
+                s.conns.push(Conn { id: id, fd: fd, rx: std.bytes.Bytes.new(), seen: 0, ended: false, held: false, http: .None })
             }
             .Err(_) => {}
         }
@@ -65,7 +67,7 @@ pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.
         .Err(_) => true
     }
     s.conns[at].rx.push_bytes(chunk.view_of())
-    if s.conns[at].held {
+    if s.conns[at].held && s.conns[at].http.is_none() {
         s.conns[at].rx.clear()
         s.conns[at].seen = 0
         if !ended { return .None }
@@ -75,7 +77,55 @@ pub fn Listener.ready<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.
         // Nothing more is read: watching it would only give the end again.
         gasho.rt.unwatch(mut l, s.conns[at].fd.borrow())
     }
+    if s.conns[at].held && !s.conns[at].ended { return .None }
     .Some(News { id: token, ended: s.conns[at].ended })
+}
+
+/// An HTTP connection whose request is answered later: what follows it stays, and `ready` tells only when it ends.
+pub fn Listener.hold_request(mut s: Listener, id: u64, used: u64, how: u8) {
+    if s.index(id) is .Some(i) {
+        s.consume_at(i, used)
+        s.conns[i].held = true
+        s.conns[i].http = .Some(how)
+    }
+}
+
+/// How the held request of a connection is to be answered; None when it holds none.
+pub fn Listener.held_request(s: Listener, id: u64) -> Option<u8> {
+    match s.index(id) {
+        .Some(i) => if s.conns[i].held { s.conns[i].http } else { .None }
+        .None => .None
+    }
+}
+
+priv fn Listener.consume_at(mut s: Listener, i: u64, used: u64) {
+    let left = std.bytes.Bytes.new()
+    let len = s.conns[i].rx.len()
+    if used < len { left.push_bytes(s.conns[i].rx.view_of()[used..len]) }
+    s.conns[i].rx = move left
+    s.conns[i].seen = 0
+}
+
+/// Answers a request of `used` bytes. With `keep`, the connection stays for the next one; whether another one has
+/// already begun to arrive on it. A long answer is sent by a thread and the connection closed after it (the answer may
+/// not say so: the client sees it close).
+pub fn Listener.reply<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho.rt.Loop<E>, id: u64, used: u64, answer: [u8], keep: bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    let i = match s.index(id) { .Some(i) => i, .None => { return false } }
+    if !keep || s.conns[i].ended || answer.len() > SENT_AT_ONCE {
+        s.answer(mut l, id, answer)
+        return false
+    }
+    match try std.sys.Net.send(s.conns[i].fd, answer) {
+        .Ok(_) => {}
+        .Err(_) => {
+            s.drop_at(mut l, i)
+            return false
+        }
+    }
+    s.consume_at(i, used)
+    s.conns[i].held = false
+    s.conns[i].http = .None
+    s.conns[i].rx.len() > 0
 }
 
 priv fn Listener.index(s: Listener, id: u64) -> Option<u64> {
@@ -149,7 +199,7 @@ pub fn Listener.answer<E: ?Discard + std.Portable>(mut s: Listener, mut l: gasho
             let c = try s.conns.swap_remove(i)
             match c {
                 .Ok(c) => {
-                    let Conn { id: _, fd, rx: _, seen: _, ended, held: _ } = move c
+                    let Conn { id: _, fd, rx: _, seen: _, ended, held: _, http: _ } = move c
                     if !ended { gasho.rt.unwatch(mut l, fd.borrow()) }
                     let _ = gasho.rt.spawn(mut l, Sending { fd: fd, answer: answer.to_vec() }, send_work, send_lost)
                 }
@@ -173,7 +223,7 @@ priv fn Listener.drop_at<E: ?Discard + std.Portable>(mut s: Listener, mut l: gas
 }
 
 priv fn close_conn<E: ?Discard + std.Portable>(mut l: gasho.rt.Loop<E>, move c: Conn) needs { std.sys.Net, std.sys.Poll } {
-    let Conn { id: _, fd, rx: _, ended, held: _ } = move c
+    let Conn { id: _, fd, rx: _, ended, held: _, http: _ } = move c
     if !ended { gasho.rt.unwatch(mut l, fd.borrow()) }
     std.sys.Net.close_quiet(move fd)
 }

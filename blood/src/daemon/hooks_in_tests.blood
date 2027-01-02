@@ -368,7 +368,7 @@ test "the port takes the questions and the status line of older sessions and ref
                 for pair in [("/hooks".clone(), question.clone()), ("/statusline".clone(), line.clone())] {
                     let headers: Map<str, str> = Map.new()
                     headers.insert("content-type".clone(), "application/json".clone())
-                    let req = gasho.hooks.Request { method: "POST", target: pair.0.clone(), headers: move headers, body: std.bytes.of_str(pair.1) }
+                    let req = gasho.hooks.Request { method: "POST", target: pair.0.clone(), headers: move headers, body: std.bytes.of_str(pair.1), old: false, keep: true, used: 0u64 }
                     match gasho.hooks.judge(.Port, .None, req) {
                         .Take { payload, .. } => assert gasho.sessions.permissions.canon(payload.map({ move p => move p }) ?? gasho.json.Value.Null) == gasho.sessions.permissions.canon(value_of(pair.1))
                         _ => assert false
@@ -505,6 +505,171 @@ test "a hook's answer is dated" {
                     let answer = answer_of(stop)
                     assert answer.contains("\r\ndate: ") && answer.contains(" GMT\r\n")
                     std.sys.Net.close_quiet(move stop)
+                } else {
+                    assert false
+                }
+                close_listeners(mut l, move h, move none)
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+/// A connection to the hook socket at `path`, read without waiting.
+priv fn connected(path: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net } {
+    let fd = match try std.sys.Unix.connect(path) {
+        .Ok(fd) => move fd
+        .Err(_) => { return .None }
+    }
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => {} }
+    .Some(move fd)
+}
+
+priv fn send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } {
+    try { std.sys.Net.send(fd, std.bytes.of_str(text))? } catch { _ => {} }
+}
+
+/// A POST /hooks of a Stop hook, with more header lines.
+priv fn hook_request(version: str, event: str, headers: str) -> str {
+    let body = hook_body(event)
+    "POST /hooks HTTP/$version\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\n$headers\r\n$body"
+}
+
+/// What has arrived, and whether the daemon closed the connection.
+priv fn arrived(fd: std.os.Fd) -> (str, bool) needs { std.sys.Net, gasho.c.C } {
+    let got = std.bytes.Bytes.new()
+    let closed = false
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut got, 4096u64) {
+            .Ok(n) => {
+                if n == 0 {
+                    closed = true
+                    break
+                }
+            }
+            .Err(_) => { break }
+        }
+    }
+    (got.to_str() catch { _ => "".clone() }, closed)
+}
+
+priv fn answers_in(text: str) -> u64 {
+    std.text.split(text, "HTTP/1.").len() - 1
+}
+
+// hooks.rs Server::take: hyper's HTTP/1.1 server, which keeps a connection unless the client asks to close it.
+test "a connection to the hook socket is kept for the next hooks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                if connected(path) is .Some(c) {
+                    // One after the other.
+                    for _ in 0..2 {
+                        send_text(c, hook_request("1.1", "Stop", ""))
+                        serve_for(mut h, mut none, mut d, mut l, 100u64)
+                        let (answer, closed) = arrived(c)
+                        assert answer.starts_with("HTTP/1.1 200 OK\r\n") && !closed
+                        assert !answer.contains("connection:")
+                    }
+                    // Two at once, and one that comes in two parts, after a wait longer than it took (there is no
+                    // time limit).
+                    send_text(c, "${hook_request("1.1", "Stop", "")}${hook_request("1.1", "Stop", "")}")
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    let (both, open) = arrived(c)
+                    assert answers_in(both) == 2 && !open
+                    let whole = hook_request("1.1", "Stop", "")
+                    send_text(c, whole[0..30].clone())
+                    serve_for(mut h, mut none, mut d, mut l, 1500u64)
+                    let (none_yet, still) = arrived(c)
+                    assert none_yet == "" && !still
+                    send_text(c, whole[30..whole.len()].clone())
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    assert answers_in(arrived(c).0) == 1
+                    // The client asks to close.
+                    send_text(c, hook_request("1.1", "Stop", "Connection: close\r\n"))
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    let (last, ended) = arrived(c)
+                    assert last.contains("\r\nconnection: close\r\n") && ended
+                    std.sys.Net.close_quiet(move c)
+                } else {
+                    assert false
+                }
+                // HTTP/1.0 is kept only when it asks for that.
+                if connected(path) is .Some(c) {
+                    send_text(c, hook_request("1.0", "Stop", "Connection: keep-alive\r\n"))
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    let (answer, closed) = arrived(c)
+                    assert answer.starts_with("HTTP/1.0 200 OK\r\n") && answer.contains("\r\nconnection: keep-alive\r\n") && !closed
+                    send_text(c, hook_request("1.0", "Stop", ""))
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    let (last, ended) = arrived(c)
+                    assert last.starts_with("HTTP/1.0 200 OK\r\n") && !last.contains("connection:") && ended
+                    std.sys.Net.close_quiet(move c)
+                } else {
+                    assert false
+                }
+                // A request cut off half way is dropped, and the others are still answered.
+                if connected(path) is .Some(c) {
+                    send_text(c, hook_request("1.1", "Stop", "")[0..40].clone())
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    std.sys.Net.close_quiet(move c)
+                } else {
+                    assert false
+                }
+                if connected(path) is .Some(c) {
+                    send_text(c, hook_request("1.1", "Stop", ""))
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    let (answer, closed) = arrived(c)
+                    assert answers_in(answer) == 1 && !closed
+                    // The daemon ends: the kept connection is closed.
+                    close_listeners(mut l, move h, move none)
+                    assert arrived(c).1
+                    std.sys.Net.close_quiet(move c)
+                } else {
+                    assert false
+                    close_listeners(mut l, move h, move none)
+                }
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+test "a held hook leaves its connection for the next one, and what came after it is answered after it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                if connected(path) is .Some(c) {
+                    send_text(c, "${hook_request("1.1", "PermissionRequest", "")}${hook_request("1.1", "Notification", "")}")
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    let (early, closed) = arrived(c)
+                    assert early == "" && !closed
+                    let requests = d.sessions.busy.permissions.of("s1") ?? Vec.new()
+                    assert requests.len() == 1
+                    assert d.sessions.busy.permissions.answer("s1", requests[0].id, .Allow, gasho.sessions.permissions.AnswerDetails {}) is .Ok(_)
+                    gasho.daemon.sessions.send_hook_answers(mut d)
+                    serve_for(mut h, mut none, mut d, mut l, 200u64)
+                    let (answers, ended) = arrived(c)
+                    assert answers_in(answers) == 2 && !ended
+                    assert answers.contains("\"behavior\":\"allow\"")
+                    send_text(c, hook_request("1.1", "Stop", ""))
+                    serve_for(mut h, mut none, mut d, mut l, 100u64)
+                    assert answers_in(arrived(c).0) == 1
+                    std.sys.Net.close_quiet(move c)
                 } else {
                     assert false
                 }

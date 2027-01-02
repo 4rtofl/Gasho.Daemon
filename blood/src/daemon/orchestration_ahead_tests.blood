@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.daemon.sessions
+
+// reroute.rs and orchestration.rs read a transcript with spawn_blocking: here the asking thread reads it and hands it to
+// the main one with its question.
+test "the main thread looks at a record as the asking thread read it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gasho-ahead-")?
+        defer tmp.close() catch { _ => {} }
+        let d = lt_daemon(lt_fix(tmp.path().clone()))
+        let file = "${tmp.path()}/session.jsonl"
+        // Nothing writes to it: opening it would wait for good.
+        let made = try { gasho.proc.run("mkfifo".clone(), [file.clone()], gasho.proc.Run {})? }
+        assert made is .Ok(_)
+        let _ = d.sessions.read_ahead.put(file.clone(), "the end".clone())
+        let _ = d.sessions.read_ahead.put("head:$file", "the start".clone())
+        match try part_of_record(d, file, false) {
+            .Ok(text) => assert text == "the end"
+            .Err(_) => assert false
+        }
+        match try part_of_record(d, file, true) {
+            .Ok(text) => assert text == "the start"
+            .Err(_) => assert false
+        }
+    }
+}

@@ -168,6 +168,14 @@ pub fn read_tail(file: str, bytes: u64) -> str needs { std.sys.Fs } fails { std.
     std.text.from_utf8_lossy(buf.view_of()[from..buf.len()])
 }
 
+/// The end of a transcript, or its start (`head`): as the thread that asks read it ahead (orchestration.rs reads with
+/// spawn_blocking), or read now.
+pub fn part_of_record(d: gasho.daemon.Daemon, file: str, head: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key: str = if head { "head:$file" } else { file.clone() }
+    if d.sessions.read_ahead.get_cloned_str(key) is .Some(text) { return text }
+    if head { read_head(file, TAIL_BYTES)? } else { read_tail(file, TAIL_BYTES)? }
+}
+
 /// The first `bytes` of a file.
 pub fn read_head(file: str, bytes: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let buf = read_at_most(file, 0u64, bytes)?
@@ -363,7 +371,7 @@ priv fn page_of(all: [gasho.proto.TranscriptEntry], before: Option<i64>) -> Read
 /// The record that the transcript of the session `id` of Claude Code ends with when it is an error of the API.
 pub fn claude_error(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock } {
     let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .None } }
-    let tail = match try read_tail(file, TAIL_BYTES) { .Ok(t) => move t, .Err(_) => { return .None } }
+    let tail = match try part_of_record(d, file, false) { .Ok(t) => move t, .Err(_) => { return .None } }
     claude_error_of(tail)
 }
 
@@ -407,7 +415,7 @@ pub fn each_said_in(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<Vec
     if tracked_index(d, id).is_none() { return .Err(NO_SESSION_SAID.clone()) }
     // Claude Code writes it on the first message.
     let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .Ok(Vec.new()) } }
-    match try read_tail(file, TAIL_BYTES) {
+    match try part_of_record(d, file, false) {
         .Ok(t) => .Ok(each_of_transcript(t))
         .Err(e) => .Err(not_read("$e"))
     }
@@ -434,7 +442,7 @@ pub fn said_first(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { st
         said = joined(move said)
     } else {
         let file = match transcript_file(mut d, id) { .Some(f) => move f, .None => { return .None } }
-        match try read_head(file, TAIL_BYTES) {
+        match try part_of_record(d, file, true) {
             .Ok(t) => said = joined(each_of_transcript(t))
             .Err(_) => { return .None }
         }

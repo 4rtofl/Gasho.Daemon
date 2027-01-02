@@ -86,6 +86,8 @@ pub struct Topic {
 pub struct Fetch {
     pub plugin: str
     pub hash: str
+    /// The code came, and a thread is writing it.
+    pub writing: bool
 }
 
 /// A `ctx.github` call that waits for a gh.
@@ -336,18 +338,18 @@ priv fn ensure(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
         .None => false
     }
     if failed { return }
-    for f in d.plugins.fetches {
-        if f.plugin == id && f.hash == hash { return }
-    }
     if !valid(id, hash) {
         fail_early(mut d, mut l, id, hash, BAD_PLUGIN.clone())
         return
+    }
+    for f in d.plugins.fetches {
+        if f.plugin == id && f.hash == hash { return }
     }
     if gasho.fsx.lexists(code_path(d, id, hash)) {
         start(mut d, mut l, id, hash)
         return
     }
-    d.plugins.fetches.push(Fetch { plugin: id.clone(), hash: hash.clone() })
+    d.plugins.fetches.push(Fetch { plugin: id.clone(), hash: hash.clone(), writing: false })
     ask_code(mut d, mut l, id, hash)
 }
 
@@ -367,31 +369,73 @@ priv fn take_fetch(mut d: gasho.daemon.Daemon, id: str, hash: str) -> bool {
 }
 
 priv fn on_code(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, plugin: str, hash: str, move code: Option<str>, move error: Option<str>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
-    if !take_fetch(mut d, plugin, hash) { return }
+    let waiting: Option<u64> = .None
+    for i in 0..d.plugins.fetches.len() {
+        if d.plugins.fetches[i].plugin == plugin && d.plugins.fetches[i].hash == hash && !d.plugins.fetches[i].writing { waiting = .Some(i) }
+    }
+    let at = match waiting { .Some(i) => i, .None => { return } }
     gasho.rt.cancel(mut l, "plugins.code", "$plugin $hash")
     let text = match code {
         .Some(c) => c.clone()
         .None => {
+            let _ = take_fetch(mut d, plugin, hash)
             fail_early(mut d, mut l, plugin, hash, error ?? NO_CODE.clone())
             return
         }
     }
+    d.plugins.fetches[at].writing = true
     let file = code_path(d, plugin, hash)
     let dir = gasho.util.join(gasho.util.join(d.cfg.plugin_cache_dir, plugin), hash)
     let tmp = "$dir/daemon.mjs.${std.sys.Process.pid()}.tmp"
-    let written = try {
-        std.sys.Fs.make_dir_all(dir)?
-        gasho.fsx.write_plain(tmp, text)?
-        std.sys.Fs.rename(tmp, file)?
-    }
-    match written {
-        .Ok(_) => {}
-        .Err(e) => {
-            fail_early(mut d, mut l, plugin, hash, gasho.fsx.rust_error(e.kind))
-            return
+    let keeping = CodeJob { post: gasho.rt.post(l), plugin: plugin.clone(), hash: hash.clone(), base: gasho.util.join(d.cfg.plugin_cache_dir, plugin), dir: dir, tmp: tmp, file: file, code: text }
+    if !gasho.rt.spawn(mut l, move keeping, code_thread, code_lost) { code_kept(mut d, mut l, plugin, hash, .Some("no thread to write it".clone())) }
+}
+
+/// The code of a daemon part, written by a thread (plugins.rs writes it with tokio::fs).
+struct CodeJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    plugin: str
+    hash: str
+    base: str
+    dir: str
+    tmp: str
+    file: str
+    code: str
+}
+
+priv fn code_thread(move job: CodeJob) needs { std.sys.Fs, gasho.c.C } {
+    let CodeJob { post, plugin, hash, base, dir, tmp, file, code } = move job
+    let event: Event = provide { std.mem.Arena } {
+        let written = try {
+            gasho.fsx.make_dirs(dir, 511u32)?
+            gasho.fsx.write_plain(tmp, code)?
+            std.sys.Fs.rename(tmp, file)?
         }
+        let error: Option<str> = match written {
+            .Ok(_) => {
+                prune(base, hash)
+                .None
+            }
+            .Err(e) => .Some(gasho.fsx.rust_error(e.kind))
+        }
+        Event.CodeKept { plugin: plugin.clone(), hash: hash.clone(), error: error }
     }
-    prune(gasho.util.join(d.cfg.plugin_cache_dir, plugin), hash)
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn code_lost(move job: CodeJob) {
+    let CodeJob { post, plugin: _, hash: _, base: _, dir: _, tmp: _, file: _, code: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// The code is written, or why not: the part starts if it is still the one wanted.
+priv fn code_kept(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, plugin: str, hash: str, move error: Option<str>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if !take_fetch(mut d, plugin, hash) { return }
+    if error is .Some(why) {
+        fail_early(mut d, mut l, plugin, hash, why.clone())
+        return
+    }
     let wanted = match slot_of(d.plugins, plugin) {
         .Some(at) => d.plugins.slots[at].entry.hash == hash
         .None => false
@@ -1003,6 +1047,8 @@ pub enum Event {
     FilesRead { req: u64, answer: Result<gasho.json.Value, str> }
     /// The messages a component asked of a session of Claude Code were read from its transcript.
     Said { req: u64, most: u64, said: Result<Vec<gasho.daemon.sessions.Said>, str> }
+    /// The code of a daemon part was written, or why not.
+    CodeKept { plugin: str, hash: str, error: Option<str> }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -1011,6 +1057,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Fetched { plugin, serial, sha256, result } => d.plugins.wasm.fetched(plugin, serial, sha256, move result)
         .FilesRead { req, answer } => d.plugins.wasm.files_read(req, move answer)
         .Said { req, most, said } => messages_read(mut d, req, most, move said)
+        .CodeKept { plugin, hash, error } => code_kept(mut d, mut l, plugin, hash, move error)
         .Attached { url, answer } => attached(mut d, url, answer)
         .Copied { req, answer } => {
             std.sys.Fs.remove(gasho.util.join(d.cfg.plugin_data_dir, "_copy-stop-$req")) catch { _ => {} }
@@ -1077,6 +1124,6 @@ pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     for i in 0..d.plugins.fetches.len() {
         let plugin = d.plugins.fetches[i].plugin.clone()
         let hash = d.plugins.fetches[i].hash.clone()
-        ask_code(mut d, mut l, plugin, hash)
+        if !d.plugins.fetches[i].writing { ask_code(mut d, mut l, plugin, hash) }
     }
 }

@@ -1660,3 +1660,27 @@ test "the person is asked once for each limit until it is reset and once more wh
         assert asked_id(mut h, "Haiku", .Reached, .None, 260i64 * OT_MIN).is_some()
     }
 }
+
+// reroute.rs and handoff.rs read their files with serde: one field of another type, and the whole file is not read.
+test "a saved file of subtasks or handoffs with a field of another type is not read at all" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gasho-orch-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let given = "\"task\":{\"prompt\":\"p\",\"isolation\":\"read\"},\"name\":\"n\",\"cwd\":\"/w\",\"on\":{\"agent\":\"claude\",\"model\":\"m\"},\"tried\":[],\"rerouted\":[],\"before\":[]"
+        std.sys.write_text("$dir/subtasks.json", "{\"s\":{$given,\"branch\":null}}")?
+        let right = Reroutes.new(dir.clone())
+        for x in right.problems { gasho.util.log(x.clone()) }
+        assert right.given.len() == 1u64 && right.problems.len() == 0u64
+        for wrong in ["\"branch\":1", "\"base\":[]", "\"refusedAt\":1.5", "\"outcome\":1"] {
+            std.sys.write_text("$dir/subtasks.json", "{\"s\":{$given,$wrong}}")?
+            let read = Reroutes.new(dir.clone())
+            assert read.given.len() == 0u64 && read.problems.len() == 1u64
+        }
+        for wrong in ["{\"goals\":{\"s\":\"g\"},\"next\":[]}", "{\"goals\":{\"s\":\"g\"},\"asked\":null}"] {
+            std.sys.write_text("$dir/handoffs.json", wrong.clone())?
+            let read = Handoffs.new(dir.clone())
+            assert read.goals.len() == 0u64 && read.problems.len() == 1u64
+        }
+    }
+}

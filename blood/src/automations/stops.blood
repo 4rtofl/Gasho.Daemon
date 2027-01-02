@@ -276,38 +276,120 @@ priv fn array_items(v: Option<gasho.json.Value>) -> Vec<gasho.json.Value> {
     }
 }
 
-priv fn read_times(v: gasho.json.Value, key: str) -> Map<str, i64> {
-    let out: Map<str, i64> = Map.new()
-    if v.get(key) is .Some(m) {
-        for k in object_keys(m) {
-            if m.i64_at(k) is .Some(at) { let _ = out.insert(k.clone(), at) }
+/// A field of `v`, which must be an object if there is one (serde: one wrong type fails the whole file).
+priv fn map_at(v: gasho.json.Value, key: str) -> Result<Vec<(str, gasho.json.Value)>, str> {
+    let out: Vec<(str, gasho.json.Value)> = []
+    if v.get(key) is .Some(x) {
+        match x {
+            .Obj(m) => {
+                for k in m.keys_view() {
+                    if m.get_cloned_str(k) is .Some(item) { out.push((k.clone(), item)) }
+                }
+            }
+            _ => { return .Err("invalid type for `$key`, expected a map") }
         }
     }
-    out
+    .Ok(move out)
 }
 
-priv fn read_events(v: gasho.json.Value) -> Events {
-    let ended: Map<str, EndedTurn> = Map.new()
-    if v.get("ended") is .Some(m) {
-        for k in object_keys(m) {
-            if m.get(k) is .Some(t) {
-                let automations: Vec<str> = []
-                for x in array_items(t.get("automations")) {
-                    if x.as_str() is .Some(s) { automations.push(s.clone()) }
+priv fn time_at(v: gasho.json.Value, key: str) -> Result<i64, str> {
+    match v.get(key) {
+        .None => .Ok(0i64)
+        .Some(x) => match x.as_i64() {
+            .Some(n) => .Ok(n)
+            .None => .Err("invalid type for `$key`, expected i64")
+        }
+    }
+}
+
+priv fn read_times(v: gasho.json.Value, key: str) -> Result<Map<str, i64>, str> {
+    let out: Map<str, i64> = Map.new()
+    let pairs = match map_at(v, key) { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, at) in pairs {
+        match at.as_i64() {
+            .Some(n) => { let _ = out.insert(k.clone(), n) }
+            .None => { return .Err("invalid type in `$key`, expected i64") }
+        }
+    }
+    .Ok(move out)
+}
+
+priv fn optional_id(v: gasho.json.Value, key: str) -> Result<Option<str>, str> {
+    match v.get(key) {
+        .None => .Ok(.None)
+        .Some(x) => match x {
+            .Null => .Ok(.None)
+            .Str(s) => .Ok(.Some(s.clone()))
+            _ => .Err("invalid type for `$key`, expected a string")
+        }
+    }
+}
+
+priv fn ended_of(t: gasho.json.Value) -> Result<EndedTurn, str> {
+    if !gasho.json.is_object(t) { return .Err("invalid type in `ended`, expected struct EndedTurn".clone()) }
+    let automations: Vec<str> = []
+    if t.get("automations") is .Some(x) {
+        match x {
+            .Arr(list) => {
+                for item in list {
+                    match item.as_str() {
+                        .Some(s) => automations.push(s.clone())
+                        .None => { return .Err("invalid type in `automations`, expected a string".clone()) }
+                    }
                 }
-                let _ = ended.insert(k.clone(), EndedTurn { at: t.i64_at("at") ?? 0i64, automations: move automations })
             }
+            _ => { return .Err("invalid type for `automations`, expected a sequence".clone()) }
+        }
+    }
+    let at = match time_at(t, "at") { .Ok(n) => n, .Err(e) => { return .Err(e.clone()) } }
+    .Ok(EndedTurn { at: at, automations: move automations })
+}
+
+priv fn question_of(q: gasho.json.Value) -> Result<OpenQuestion, str> {
+    if !gasho.json.is_object(q) { return .Err("invalid type in `asked`, expected struct OpenQuestion".clone()) }
+    let text: str = match q.get("text") {
+        .None => "".clone()
+        .Some(x) => match x.as_str() {
+            .Some(s) => s.clone()
+            .None => { return .Err("invalid type for `text`, expected a string".clone()) }
+        }
+    }
+    let at = match time_at(q, "at") { .Ok(n) => n, .Err(e) => { return .Err(e.clone()) } }
+    let request = match optional_id(q, "request") { .Ok(x) => move x, .Err(e) => { return .Err(e.clone()) } }
+    let call = match optional_id(q, "call") { .Ok(x) => move x, .Err(e) => { return .Err(e.clone()) } }
+    .Ok(OpenQuestion { at: at, text: text, request: request, call: call })
+}
+
+priv fn read_events(v: gasho.json.Value) -> Result<Events, str> {
+    if !gasho.json.is_object(v) { return .Err("invalid type, expected struct Events".clone()) }
+    let ended: Map<str, EndedTurn> = Map.new()
+    let pairs = match map_at(v, "ended") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, t) in pairs {
+        match ended_of(t) {
+            .Ok(e) => { let _ = ended.insert(k.clone(), move e) }
+            .Err(e) => { return .Err(e.clone()) }
         }
     }
     let asked: Map<str, OpenQuestion> = Map.new()
-    if v.get("asked") is .Some(m) {
-        for k in object_keys(m) {
-            if m.get(k) is .Some(q) {
-                let _ = asked.insert(k.clone(), OpenQuestion { at: q.i64_at("at") ?? 0i64, text: q.str_at("text") ?? "".clone(), request: q.str_at("request"), call: q.str_at("call") })
-            }
+    let pairs = match map_at(v, "asked") { .Ok(p) => move p, .Err(e) => { return .Err(e.clone()) } }
+    for (k, q) in pairs {
+        match question_of(q) {
+            .Ok(q) => { let _ = asked.insert(k.clone(), move q) }
+            .Err(e) => { return .Err(e.clone()) }
         }
     }
-    Events { done: read_times(v, "done"), read: read_times(v, "read"), ended: move ended, asked: move asked }
+    let done = match read_times(v, "done") { .Ok(m) => move m, .Err(e) => { return .Err(e.clone()) } }
+    let read = match read_times(v, "read") { .Ok(m) => move m, .Err(e) => { return .Err(e.clone()) } }
+    .Ok(Events { done: move done, read: move read, ended: move ended, asked: move asked })
+}
+
+/// Whether the file is an object whose `key` is a list, or has none.
+priv fn listed(v: gasho.json.Value, key: str) -> bool {
+    if !gasho.json.is_object(v) { return false }
+    match v.get(key) {
+        .Some(x) => match x { .Arr(_) => true, _ => false }
+        .None => true
+    }
 }
 
 /// The automations and their runs as written in `dir`; one this version cannot run is left out (it could not be written
@@ -318,6 +400,7 @@ pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.
     if stops_json(file) is .Some(v) {
         let read: Vec<gasho.proto.Automation> = Vec.new()
         let bad: Option<str> = .None
+        if !listed(v, "automations") { gasho.util.log("$file: cannot read it (invalid type, expected a list of automations); starting without it") }
         for x in array_items(v.get("automations")) {
             match try gasho.proto.Automation.read(x.clone()) {
                 .Ok(a) => read.push(move a)
@@ -339,6 +422,7 @@ pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.
     let file = gasho.util.join(dir, RUNS_FILE)
     if stops_json(file) is .Some(v) {
         let bad: Option<str> = .None
+        if !listed(v, "runs") { gasho.util.log("$file: cannot read it (invalid type, expected a list of runs); starting without it") }
         for x in array_items(v.get("runs")) {
             match try gasho.proto.AutomationRun.read(x.clone()) {
                 .Ok(r) => runs.push(move r)
@@ -350,8 +434,15 @@ pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.
             runs = Vec.new()
         }
     }
-    let events = match stops_json(gasho.util.join(dir, EVENTS_FILE)) {
-        .Some(v) => read_events(v)
+    let file = gasho.util.join(dir, EVENTS_FILE)
+    let events = match stops_json(file) {
+        .Some(v) => match read_events(v) {
+            .Ok(e) => move e
+            .Err(why) => {
+                gasho.util.log("$file: cannot read it ($why); starting without it")
+                no_events()
+            }
+        }
         .None => no_events()
     }
     Store { dir: dir.clone(), automations: move automations, runs: move runs, events: move events }

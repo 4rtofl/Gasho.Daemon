@@ -59,7 +59,7 @@ priv fn write_whole(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem
     let real = gasho.fsx.target(file)
     let tmp = "$real.gasho-${gasho.c.C.getpid()}"
     // ~/.claude is there once Claude Code has run.
-    std.sys.Fs.make_dir_all(gasho.util.parent(real))?
+    gasho.fsx.make_dirs(gasho.util.parent(real), 511u32)?
     std.sys.Fs.write(tmp, std.bytes.of_str(text))?
     match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(real))? } {
         .Ok(st) => {

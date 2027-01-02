@@ -105,59 +105,77 @@ priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.dae
         }
         return
     }
-    let received = s.received(news.id)
-    let req = match gasho.hooks.parse(received, gasho.hooks.MAX_BODY) {
-        .Request(r) => r
-        .More => {
-            if news.ended { s.answer(mut l, news.id, std.bytes.of_str("")) }
-            return
-        }
-        // Too large or not HTTP: closed without an answer.
-        .Broken => {
-            s.answer(mut l, news.id, std.bytes.of_str(""))
-            return
-        }
-    }
-    let answer = match gasho.hooks.judge(via, d.cfg.hook_secret, req) {
-        .NotFound => gasho.hooks.answer(404u16, false, "", gasho.time.now_ms())
-        .Refused { status, why } => {
-            let now = std.sys.Clock.now()
-            if rejected_at == 0 || now - rejected_at > 60000000000 {
-                rejected_at = now
-                gasho.util.log("rejected a hook $why")
+    take_requests(mut s, mut l, mut d, via, mut rejected_at, news.id, news.ended)
+}
+
+/// Answers the requests that have arrived whole on a connection, in their order, up to one that is held.
+priv fn take_requests(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, via: gasho.hooks.Via, mut rejected_at: u64, id: u64, ended: bool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    loop {
+        let received = s.received(id)
+        let req = match gasho.hooks.parse(received, gasho.hooks.MAX_BODY) {
+            .Request(r) => r
+            .More => {
+                if ended { s.answer(mut l, id, std.bytes.of_str("")) }
+                return
             }
-            gasho.hooks.answer(status, false, "", gasho.time.now_ms())
+            // Too large or not HTTP: closed without an answer.
+            .Broken => {
+                s.answer(mut l, id, std.bytes.of_str(""))
+                return
+            }
         }
-        .Take { kind, payload, note } => {
-            if note != "" { gasho.util.log(note) }
-            let body = ""
-            if payload is .Some(p) {
-                match kind {
-                    .Hook => {
-                        if !gasho.daemon.sessions.on_hook(mut d, mut l, news.id, p) {
-                            s.hold(news.id)
-                            return
-                        }
-                    }
-                    .StatusLine => gasho.daemon.sessions.on_status_line(mut d, mut l, p),
-                    .Prompt => body = gasho.daemon.sessions.on_prompt(mut d, mut l, p),
+        let used = req.used
+        let how = gasho.hooks.framing(req.old, req.keep)
+        let answer = match gasho.hooks.judge(via, d.cfg.hook_secret, req) {
+            .NotFound => gasho.hooks.answer(404u16, false, "", gasho.time.now_ms(), how)
+            .Refused { status, why } => {
+                let now = std.sys.Clock.now()
+                if rejected_at == 0 || now - rejected_at > 60000000000 {
+                    rejected_at = now
+                    gasho.util.log("rejected a hook $why")
                 }
+                gasho.hooks.answer(status, false, "", gasho.time.now_ms(), how)
             }
-            gasho.hooks.answer(200u16, true, body, gasho.time.now_ms())
+            .Take { kind, payload, note } => {
+                if note != "" { gasho.util.log(note) }
+                let body = ""
+                if payload is .Some(p) {
+                    match kind {
+                        .Hook => {
+                            if !gasho.daemon.sessions.on_hook(mut d, mut l, id, p) {
+                                s.hold_request(id, used, how)
+                                return
+                            }
+                        }
+                        .StatusLine => gasho.daemon.sessions.on_status_line(mut d, mut l, p),
+                        .Prompt => body = gasho.daemon.sessions.on_prompt(mut d, mut l, p),
+                    }
+                }
+                gasho.hooks.answer(200u16, true, body, gasho.time.now_ms(), how)
+            }
         }
+        if !s.reply(mut l, id, used, answer.view_of(), gasho.hooks.kept(how)) { return }
     }
-    s.answer(mut l, news.id, answer.view_of())
 }
 
 /// Sends the answers of held hooks and control requests.
-pub fn flush_replies(mut h: HookListeners, mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon) needs { std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Clock } {
-    for r in d.hook_replies {
-        let answer = gasho.hooks.answer(200u16, true, r.body, gasho.time.now_ms())
-        for i in 0..h.listeners.len() {
-            h.listeners[i].answer(mut l, r.id, answer.view_of())
+pub fn flush_replies(mut h: HookListeners, mut control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    // What came after a held request is taken once it is answered, and may be answered at once in turn.
+    loop {
+        if d.hook_replies.is_empty() { break }
+        let replies: Vec<(u64, str)> = []
+        for r in d.hook_replies { replies.push((r.id, r.body.clone())) }
+        d.hook_replies.clear()
+        for r in replies {
+            for i in 0..h.listeners.len() {
+                let how = match h.listeners[i].held_request(r.0) { .Some(how) => how, .None => { continue } }
+                let answer = gasho.hooks.answer(200u16, true, r.1, gasho.time.now_ms(), how)
+                if h.listeners[i].reply(mut l, r.0, 0u64, answer.view_of(), gasho.hooks.kept(how)) {
+                    take_requests(mut h.listeners[i], mut l, mut d, h.ways[i], mut h.rejected_at, r.0, false)
+                }
+            }
         }
     }
-    d.hook_replies.clear()
     for r in d.control_replies {
         let line = "${r.body}\n"
         for i in 0..control.len() {

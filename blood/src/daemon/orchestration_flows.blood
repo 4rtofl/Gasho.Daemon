@@ -48,6 +48,26 @@ fn ask(move a: Ask) -> Reply needs { gasho.daemon.sessions.Main } {
     }
 }
 
+/// The records that the next question looks at, read by this thread: the main one only tells which they are.
+fn read_records(move what: gasho.daemon.orchestration.Records) -> Vec<(str, str)> needs { gasho.daemon.sessions.Main, std.sys.Fs } {
+    let files: Vec<str> = match ask(Ask.RecordFiles(move what)) { .Keys(k) => k, _ => Vec.new() }
+    let read: Vec<(str, str)> = []
+    for file in files {
+        if file.starts_with("head:") {
+            match try gasho.daemon.sessions.read_head(file[5..file.len()].clone(), gasho.daemon.sessions.TAIL_BYTES) {
+                .Ok(text) => read.push((file.clone(), move text))
+                .Err(_) => {}
+            }
+        } else {
+            match try gasho.daemon.sessions.read_tail(file.clone(), gasho.daemon.sessions.TAIL_BYTES) {
+                .Ok(text) => read.push((file.clone(), move text))
+                .Err(_) => {}
+            }
+        }
+    }
+    read
+}
+
 fn asked_yes(move a: Ask) -> bool needs { gasho.daemon.sessions.Main } {
     match ask(move a) { .Yes(y) => y, _ => false }
 }
@@ -100,7 +120,7 @@ pub fn run_job(c: gasho.daemon.sessions.Ctx, move job: Job) needs { gasho.daemon
             gasho.daemon.sessions.Tty.sleep(WRITTEN_AFTER_MS)
             loop {
                 read_codex(.One(id.clone()))
-                match ask(Ask.OutcomeLook(id.clone())) {
+                match ask(Ask.OutcomeLook(id.clone(), read_records(.One(id.clone())))) {
                     .Again(again, wait) => {
                         if !again { break }
                         if wait { gasho.daemon.sessions.Tty.sleep(LOOK_EVERY_MS) }
@@ -197,7 +217,7 @@ fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.
 // ---- delegating -----------------------------------------------------------------------------------------------------
 
 /// How far the session of `record` goes without asking the person, now.
-fn access_of(id: str, record: Option<gasho.managed.ManagedSession>) -> gasho.managed.Access needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, gasho.c.C } {
+fn access_of(id: str, record: Option<gasho.managed.ManagedSession>) -> gasho.managed.Access needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, std.sys.Fs, gasho.c.C } {
     let m = match record { .Some(m) => m, .None => { return .Read } }
     if m.hibernated is .Some(h) {
         return gasho.orchestration.access_of_claude(h.permission_mode.clone())
@@ -211,7 +231,7 @@ fn access_of(id: str, record: Option<gasho.managed.ManagedSession>) -> gasho.man
     }
     // One that stopped at its usage limit may show that, or a list of what to do about it, in the place of its mode.
     let now = m.session_id.clone()
-    if ask(Ask.Noted(now.clone())) is .Access(found) {
+    if ask(Ask.Noted(now.clone(), read_records(.One(now.clone())))) is .Access(found) {
         if found is .Some(a) { return a }
     }
     gasho.daemon.sessions.say("neither the screen, the transcript nor a hook of $now tells its permission mode; it is taken for one that changes nothing")
@@ -228,7 +248,7 @@ fn read_codex(move of: gasho.daemon.orchestration.ReadFor) needs { gasho.daemon.
 }
 
 /// The session `me`, as the one that gives a subtask now.
-fn giver_of(me: str) -> Result<Giver, str> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, gasho.c.C } {
+fn giver_of(me: str) -> Result<Giver, str> needs { std.sys.Fs, gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, gasho.c.C } {
     let facts: GiverFacts = match ask(Ask.Facts(me.clone())) { .Facts(f) => f, _ => GiverFacts {} }
     let parent = match facts.parent { .Some(p) => p, .None => { return .Err("このセッションのフォルダーが分かりません。".clone()) } }
     let id = parent.session_id.clone()
@@ -683,7 +703,11 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
         let known: Vec<str> = []
         for e in before { known.push(e.0.clone()) }
         read_codex(.Collect { me: me.clone(), known: known })
-        let looked: Looked = match ask(Ask.CollectLook { me: me.clone(), sessions: sessions, wait_any: call.any, late: late, ended: before }) {
+        let again: Option<Vec<str>> = match sessions { .Some(s) => .Some(s.clone()), .None => .None }
+        let have: Vec<str> = []
+        for e in before { have.push(e.0.clone()) }
+        let ahead = read_records(.Collect { me: me.clone(), sessions: again, known: have })
+        let looked: Looked = match ask(Ask.CollectLook { me: me.clone(), sessions: sessions, wait_any: call.any, late: late, ended: before, ahead: ahead }) {
             .Looked(l) => match l {
                 .Ok(l) => l
                 .Err(e) => { return .Err(e.clone()) }
@@ -737,13 +761,13 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
 
 /// The usage limit that the last turn of the session `id` stopped at. `ended`: it ended just now, and what tells it may
 /// not be written yet.
-fn limit_hit(id: str, ended: bool) -> Option<gasho.orchestration.Hit> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty } {
+fn limit_hit(id: str, ended: bool) -> Option<gasho.orchestration.Hit> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, std.sys.Fs } {
     // A thread of Codex says it itself: there is nothing to wait for.
     // Of the other agents too, the session knows it once its turn has ended (reroute.rs limit_hit).
     let claude = !gasho.daemon.sessions.is_codex(id) && !gasho.daemon.sessions.is_acp(id)
     let looks = if ended && claude { LOOKS } else { 1u64 }
     for _ in 0..looks {
-        if ask(Ask.LimitHit(id.clone())) is .Hit(h) {
+        if ask(Ask.LimitHit(id.clone(), read_records(.One(id.clone())))) is .Hit(h) {
             if h.is_some() { return h }
         }
         if ended && claude { gasho.daemon.sessions.Tty.sleep(LOOK_STEP_MS) }
@@ -935,7 +959,7 @@ fn hand_on(c: gasho.daemon.sessions.Ctx, id: str, move asked: gasho.proto.Sessio
         }
     }
     read_codex(.Story { id: id.clone(), me: before.session_id.clone() })
-    let story: HandStory = match ask(Ask.Story { id: id.clone(), me: before.session_id.clone(), limit: asked.limit.clone() }) {
+    let story: HandStory = match ask(Ask.Story { id: id.clone(), me: before.session_id.clone(), limit: asked.limit.clone(), ahead: read_records(.Story { id: id.clone(), me: before.session_id.clone() }) }) {
         .Story(s) => s
         _ => { return .Err(NOT_STARTED.clone()) }
     }
