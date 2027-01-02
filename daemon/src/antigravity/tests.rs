@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 use super::{
     ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS,
     LOGIN, NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of,
-    gasho_tool_allowed, learn, level_for, ms_of_iso, question_of, reply_of,
+    gasho_tool_allowed, learn, level_for, ms_of_iso, question_of, reply_of, tool_use,
 };
 use crate::acp_relay::tests::fake_launch;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
@@ -455,6 +455,137 @@ async fn the_answers_on_subtasks_are_shown_whole_as_agy_and_qwen_code_name_the_t
             .collect();
         assert_eq!(shown.iter().collect::<Vec<_>>(), [&answer, &answer, &cut, &cut]);
     }
+}
+
+// ---- the calls of Gasho's tools by agy's call_mcp_tool (4rtofl/Gasho.Daemon#661) ----
+
+/// The name, the input and the summary of the call that `raw` is given to call_mcp_tool for, as the conversation shows
+/// it.
+fn shown_call(raw: &Value) -> (String, Value, Option<String>) {
+    let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool", "kind": "other",
+        "title": "MCP Tool set_steps", "status": "in_progress", "rawInput": raw });
+    let Some(TranscriptBlock::ToolUse {
+        name, input, summary, ..
+    }) = tool_use(&update)
+    else {
+        panic!("a tool use");
+    };
+    (name, serde_json::from_str(&input).unwrap(), summary)
+}
+
+#[test]
+fn a_call_of_gashos_tool_by_call_mcp_tool_is_shown_as_the_tools_own() {
+    let steps = json!({ "steps": [{ "title": "入口を調べる", "status": "in_progress" }] });
+    let summary = Some("MCP Tool set_steps".to_string());
+    for (raw, input) in [
+        (
+            json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": steps }),
+            steps.clone(),
+        ),
+        (
+            json!({ "ServerName": "gasho", "ToolName": " set_steps ", "Arguments": steps }),
+            steps.clone(),
+        ),
+        (json!({ "ServerName": "gasho", "ToolName": "set_steps" }), json!({})),
+        (
+            json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": null }),
+            json!({}),
+        ),
+    ] {
+        assert_eq!(
+            shown_call(&raw),
+            ("mcp__gasho__set_steps".into(), input, summary.clone()),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn a_call_by_call_mcp_tool_of_another_server_or_not_formed_so_is_shown_as_it_is() {
+    for raw in [
+        json!({ "ServerName": "other", "ToolName": "set_steps", "Arguments": { "steps": [] } }),
+        json!({ "ToolName": "set_steps", "Arguments": {} }),
+        json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": [1] }),
+        json!({ "ServerName": "gasho", "ToolName": "set_steps", "Arguments": "{}" }),
+        json!({ "ServerName": "gasho", "ToolName": " ", "Arguments": {} }),
+        json!({ "ServerName": "gasho", "ToolName": 1, "Arguments": {} }),
+        json!({ "ServerName": "gasho", "Arguments": {} }),
+    ] {
+        let (name, input, _) = shown_call(&raw);
+        assert_eq!((name.as_str(), &input), ("call_mcp_tool", &raw));
+    }
+}
+
+#[tokio::test]
+async fn a_set_steps_that_failed_in_agy_is_a_result_that_is_an_error() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切り"), &AgySwitch::default()).await;
+    until(|| s.agy.received("session/prompt").len() == 1).await;
+    let content = json!([{ "type": "content", "content": { "type": "text", "text": "steps が空です。" } }]);
+    let mut updates = agy_answers("gasho", "set_steps", &content);
+    updates[1]["status"] = json!("failed");
+    for update in updates {
+        s.agy.tell(&id, update);
+    }
+    s.agy.release();
+    until(|| s.events().contains(&"Stop".to_string())).await;
+    s.idle(&id).await;
+    let texts = s.texts(&id);
+    assert!(
+        texts.contains(&(Assistant, "tool_use mcp__gasho__set_steps".into())),
+        "{texts:?}"
+    );
+    assert!(
+        texts.contains(&(User, "tool_result true steps が空です。".into())),
+        "{texts:?}"
+    );
+}
+
+// A gasho-daemon before #661 kept the calls as agy told them.
+#[tokio::test]
+async fn the_calls_of_gashos_tools_kept_as_agy_told_them_are_named_as_the_tools_own_when_loaded() {
+    let mut s = Setup::new();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let steps = json!({ "steps": [{ "title": "入口を調べる", "status": "in_progress" }] });
+    let whole = |server: &str| json!({ "ServerName": server, "ToolName": "set_steps", "Arguments": steps }).to_string();
+    let other = whole("other");
+    let cut = format!("{}… (+9 chars)", &whole("gasho")[..40]);
+    let call = |id: &str, input: &str| json!({ "type": "tool_use", "id": id, "name": "call_mcp_tool", "input": input, "summary": "MCP Tool set_steps" });
+    let blocks = [call("c1", &whole("gasho")), call("c2", &cut), call("c3", &other)];
+    let kept = json!([{ "sessionId": id, "cwd": s.cwd, "launchedAt": 1,
+        "entries": [{ "uuid": "u1", "role": "assistant", "blocks": blocks }] }]);
+    std::fs::write(&s.file, kept.to_string()).unwrap();
+    s.start_again().await;
+
+    let calls: Vec<(String, String, String)> = s
+        .sessions
+        .page(id, None, 100)
+        .0
+        .into_iter()
+        .flat_map(|e| e.blocks)
+        .filter_map(|b| match b {
+            TranscriptBlock::ToolUse {
+                id,
+                name,
+                input,
+                summary,
+                ..
+            } => {
+                assert_eq!(summary.as_deref(), Some("MCP Tool set_steps"));
+                Some((id.unwrap(), name, input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("c1", "mcp__gasho__set_steps")
+    );
+    assert_eq!(serde_json::from_str::<Value>(&calls[0].2).unwrap(), steps);
+    assert_eq!(calls[1], ("c2".into(), "call_mcp_tool".into(), cut));
+    assert_eq!(calls[2], ("c3".into(), "call_mcp_tool".into(), other));
 }
 
 /// Gasho's hook answers force_ask to a file written into /tmp (agy_hooks.rs): agy asks as for a command, with the same

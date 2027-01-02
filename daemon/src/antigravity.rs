@@ -1455,6 +1455,37 @@ fn gasho_tool_in(input: &Value) -> Option<&str> {
     str_at(input, "ToolName").filter(|_| str_at(input, "ServerName") == Some(crate::mcp::SERVER_NAME))
 }
 
+/// A call of a tool of Gasho's MCP server by agy's own tool for MCP (call_mcp_tool), as the other agents' conversations
+/// have it: (mcp__gasho__<tool>, what the tool was given). None for any other call, and for one that is not formed so,
+/// which are shown as they are.
+fn gasho_call(name: &str, input: &Value) -> Option<(String, Value)> {
+    if name != "call_mcp_tool" {
+        return None;
+    }
+    let tool = gasho_tool_in(input).map(str::trim).filter(|t| !t.is_empty())?;
+    let given = match input.get("Arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(given @ Value::Object(_)) => given.clone(),
+        Some(_) => return None,
+    };
+    Some((format!("mcp__{}__{tool}", crate::mcp::SERVER_NAME), given))
+}
+
+/// Names the calls in `entries` as gasho_call does: a gasho-daemon before it kept them as agy told them. An input that
+/// was cut is no longer JSON, and its call is left as it is.
+fn name_kept_calls(entries: &mut [TranscriptEntry]) {
+    for block in entries.iter_mut().flat_map(|e| &mut e.blocks) {
+        if let TranscriptBlock::ToolUse { name, input, .. } = block
+            && name.as_str() == "call_mcp_tool"
+            && let Ok(whole) = serde_json::from_str::<Value>(input)
+            && let Some((tool, given)) = gasho_call(name, &whole)
+        {
+            *name = clip(&tool, MAX_SUMMARY);
+            *input = clip(&stringify_pretty(&given), MAX_TOOL);
+        }
+    }
+}
+
 /// What a call of Gasho's g2_check is given, as far as the update tells: agy names the tool as gasho_tool_in reads it,
 /// Qwen Code in _meta, and codex-acp as codex_acp::tool_call reads it. None for another tool, and for an update that
 /// does not say which it is of.
@@ -1472,7 +1503,7 @@ fn checked_card(codex: bool, update: &Value) -> Option<Value> {
     (gasho_tool_in(input) == Some(crate::g2::CHECK)).then(|| input.get("Arguments").cloned().unwrap_or(Value::Null))
 }
 
-/// A tool's call as the conversation shows it.
+/// A tool's call as the conversation shows it: one of Gasho's MCP server under its own name (gasho_call).
 pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
     let title = str_at(update, "title").unwrap_or("");
@@ -1485,10 +1516,11 @@ pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
         .or_else(|| update.get("args"))
         .cloned()
         .unwrap_or(json!({}));
+    let (name, input) = gasho_call(name, &input).unwrap_or_else(|| (name.into(), input));
     Some(TranscriptBlock::ToolUse {
         id: Some(id.into()),
         input: clip(&stringify_pretty(&input), MAX_TOOL),
-        name: clip(name, MAX_SUMMARY),
+        name: clip(&name, MAX_SUMMARY),
         sent: None,
         summary: (!title.is_empty()).then(|| clip(title, MAX_SUMMARY)),
     })
@@ -2064,10 +2096,13 @@ impl AgySessions {
             let mut inner = self.lock();
             saved
                 .into_iter()
-                .map(|s| {
+                .map(|mut s| {
                     inner.serial += 1;
                     let serial = inner.serial;
                     let id = s.session_id.clone();
+                    if self.o.flavor.kind == AgentKind::Antigravity {
+                        name_kept_calls(&mut s.entries);
+                    }
                     let mut session = Session::new(serial, s, self.o.flavor.kind);
                     // A model without thinking levels shows none (the level is kept for when it switches back).
                     let model = session.saved.model.as_deref();
