@@ -48,6 +48,7 @@ mod direct;
 mod env_file;
 mod fast_setting;
 mod files;
+mod folder_list;
 mod folders;
 mod g2;
 mod gassho_mode;

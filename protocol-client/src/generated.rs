@@ -5251,6 +5251,30 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///      "type": "object",
 ///      "required": [
 ///        "machine",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "path": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "folder.list"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
 ///        "parent",
 ///        "repo",
 ///        "requestId",
@@ -7737,6 +7761,14 @@ pub enum ClientToHub {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "folder.list")]
+    FolderList {
+        machine: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        path: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
     #[serde(rename = "repo.clone")]
     RepoClone {
         machine: ::std::string::String,
@@ -8889,6 +8921,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "error": {
 ///      "type": "string"
 ///    },
+///    "folders": {
+///      "description": "folder.list: the folder and the folders in it.",
+///      "$ref": "#/definitions/FolderListing"
+///    },
 ///    "githubError": {
 ///      "description": "github.refs: why GitHub could not be read (with `error`, and without `githubRefs`).",
 ///      "$ref": "#/definitions/GitHubRefsError"
@@ -9035,6 +9071,9 @@ pub struct CommandResult {
     pub ended: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///folder.list: the folder and the folders in it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub folders: ::std::option::Option<FolderListing>,
     ///github.refs: why GitHub could not be read (with `error`, and without `githubRefs`).
     #[serde(
         rename = "githubError",
@@ -10140,6 +10179,109 @@ pub struct FileStamp {
 }
 impl ::std::convert::From<&FileStamp> for FileStamp {
     fn from(value: &FileStamp) -> Self {
+        value.clone()
+    }
+}
+///A folder inside another (FolderListing), or a link that leads to one. One that does not answer in time (on a network drive that is away) is told by its name only.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A folder inside another (FolderListing), or a link that leads to one. One that does not answer in time (on a network drive that is away) is told by its name only.",
+///  "type": "object",
+///  "required": [
+///    "name"
+///  ],
+///  "properties": {
+///    "branch": {
+///      "description": "The branch checked out; absent where none is.",
+///      "type": "string"
+///    },
+///    "denied": {
+///      "description": "gasho-daemon cannot read what is inside.",
+///      "type": "boolean"
+///    },
+///    "git": {
+///      "description": "A repository or a worktree of one.",
+///      "type": "boolean"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct FolderEntry {
+    ///The branch checked out; absent where none is.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    ///gasho-daemon cannot read what is inside.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub denied: ::std::option::Option<bool>,
+    ///A repository or a worktree of one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub git: ::std::option::Option<bool>,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&FolderEntry> for FolderEntry {
+    fn from(value: &FolderEntry) -> Self {
+        value.clone()
+    }
+}
+///folder.list: the folders directly inside `path`, by name.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "folder.list: the folders directly inside `path`, by name.",
+///  "type": "object",
+///  "required": [
+///    "entries",
+///    "home",
+///    "path"
+///  ],
+///  "properties": {
+///    "entries": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/FolderEntry"
+///      }
+///    },
+///    "home": {
+///      "description": "The home folder of gasho-daemon's user.",
+///      "type": "string"
+///    },
+///    "path": {
+///      "description": "The folder listed, as an absolute path.",
+///      "type": "string"
+///    },
+///    "truncated": {
+///      "description": "There are more than are told.",
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct FolderListing {
+    pub entries: ::std::vec::Vec<FolderEntry>,
+    ///The home folder of gasho-daemon's user.
+    pub home: ::std::string::String,
+    ///The folder listed, as an absolute path.
+    pub path: ::std::string::String,
+    ///There are more than are told.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub truncated: ::std::option::Option<bool>,
+}
+impl ::std::convert::From<&FolderListing> for FolderListing {
+    fn from(value: &FolderListing) -> Self {
         value.clone()
     }
 }
@@ -14560,6 +14702,10 @@ impl ::std::default::Default for MachineHost {
 ///      "description": "Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable).",
 ///      "type": "boolean"
 ///    },
+///    "canListFolders": {
+///      "description": "Whether gasho-daemon lists the folders inside any folder (folder.list). Absent from an older one.",
+///      "type": "boolean"
+///    },
 ///    "canListSkills": {
 ///      "description": "Whether gasho-daemon lists the skills and custom commands a session's Claude Code reads (session.skills).",
 ///      "type": "boolean"
@@ -14889,6 +15035,13 @@ pub struct MachineInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_list_cloneable: ::std::option::Option<bool>,
+    ///Whether gasho-daemon lists the folders inside any folder (folder.list). Absent from an older one.
+    #[serde(
+        rename = "canListFolders",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_list_folders: ::std::option::Option<bool>,
     ///Whether gasho-daemon lists the skills and custom commands a session's Claude Code reads (session.skills).
     #[serde(
         rename = "canListSkills",

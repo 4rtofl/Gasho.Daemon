@@ -195,7 +195,7 @@ fn path_in(base: &Path, text: &[u8]) -> Option<PathBuf> {
 /// The git folder of the repository `repo` and its common folder (they differ in a linked worktree): its `.git`
 /// folder, or the folders its `.git` file leads to, or `repo` itself when it is a git folder (a bare repository, or
 /// the one of a submodule in .git/modules). None when they cannot be found.
-fn git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
+pub fn git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot = repo.join(".git");
     match std::fs::metadata(&dot) {
         Ok(m) if m.is_dir() => Some((dot.clone(), dot)),

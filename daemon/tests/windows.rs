@@ -752,6 +752,16 @@ fn the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown() {
         let d = hub.ask(json!({ "type": "dir.get", "sessionId": id, "path": outside }));
         assert!(d["error"].is_string(), "{outside}: {d}");
     }
+    // 4rtofl/Gasho.Daemon#669: the folder itself among those of the folder it is in, and what is in it.
+    let listed = |path: &Path| hub.command(json!({ "type": "folder.list", "path": path }))["folders"].clone();
+    let name = work.file_name().unwrap().to_str().unwrap();
+    let beside = listed(work.parent().unwrap());
+    let own = json!({ "name": name, "git": true, "branch": "main" });
+    assert!(beside["entries"].as_array().unwrap().contains(&own), "{beside}");
+    let inside = listed(&work);
+    assert_eq!(inside["path"], json!(work));
+    let folder = json!({ "name": "中 の フォルダー" });
+    assert!(inside["entries"].as_array().unwrap().contains(&folder), "{inside}");
     let g = hub.ask(json!({ "type": "git.graph.get", "sessionId": id }));
     assert_eq!(g["graph"]["commits"][0]["subject"], "はじめの一歩", "{g}");
     assert_eq!(g["graph"]["head"], "main", "{g}");

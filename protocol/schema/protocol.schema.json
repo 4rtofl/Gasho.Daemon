@@ -2432,6 +2432,10 @@
         "error": {
           "type": "string"
         },
+        "folders": {
+          "$ref": "#/definitions/FolderListing",
+          "description": "folder.list: the folder and the folders in it."
+        },
         "githubError": {
           "$ref": "#/definitions/GitHubRefsError",
           "description": "github.refs: why GitHub could not be read (with `error`, and without `githubRefs`)."
@@ -2940,6 +2944,10 @@
             },
             "canListCloneable": {
               "description": "Answers repo.cloneable.",
+              "type": "boolean"
+            },
+            "canListFolders": {
+              "description": "Answers folder.list.",
               "type": "boolean"
             },
             "canListSkills": {
@@ -4250,6 +4258,61 @@
         "hash",
         "size",
         "mtime"
+      ],
+      "type": "object"
+    },
+    "FolderEntry": {
+      "additionalProperties": false,
+      "description": "A folder inside another (FolderListing), or a link that leads to one. One that does not answer in time (on a network drive that is away) is told by its name only.",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out; absent where none is.",
+          "type": "string"
+        },
+        "denied": {
+          "description": "gasho-daemon cannot read what is inside.",
+          "type": "boolean"
+        },
+        "git": {
+          "description": "A repository or a worktree of one.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "FolderListing": {
+      "additionalProperties": false,
+      "description": "folder.list: the folders directly inside `path`, by name.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/definitions/FolderEntry"
+          },
+          "type": "array"
+        },
+        "home": {
+          "description": "The home folder of gasho-daemon's user.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder listed, as an absolute path.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "There are more than are told.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "home",
+        "entries"
       ],
       "type": "object"
     },
@@ -5682,6 +5745,26 @@
           "required": [
             "name",
             "parent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "folder.list",
+              "type": "string"
+            }
+          },
+          "required": [
             "requestId",
             "type"
           ],

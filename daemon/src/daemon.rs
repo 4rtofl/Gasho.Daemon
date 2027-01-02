@@ -456,6 +456,7 @@ fn failed(error: &str) -> CommandResult {
         github_error: None,
         github_refs: None,
         resolved_git_hub_refs: None,
+        folders: None,
         gone: None,
         conflict: None,
         ended: None,
@@ -1967,6 +1968,7 @@ impl Daemon {
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
             can_check_worktrees: Some(true),
+            can_list_folders: Some(true),
             can_set_up_tools: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
@@ -2127,6 +2129,7 @@ impl Daemon {
             H::TranscriptGet { .. }
             | H::GitGraphGet { .. }
             | H::DirGet { .. }
+            | H::FolderList { .. }
             | H::FileGet { .. }
             | H::MediaGet { .. }
             | H::UsageGet { .. }

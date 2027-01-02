@@ -3138,6 +3138,30 @@
             "machine": {
               "type": "string"
             },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "folder.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "machine",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -5393,6 +5417,10 @@
         "error": {
           "type": "string"
         },
+        "folders": {
+          "$ref": "#/definitions/FolderListing",
+          "description": "folder.list: the folder and the folders in it."
+        },
         "githubError": {
           "$ref": "#/definitions/GitHubRefsError",
           "description": "github.refs: why GitHub could not be read (with `error`, and without `githubRefs`)."
@@ -5852,6 +5880,61 @@
         "hash",
         "size",
         "mtime"
+      ],
+      "type": "object"
+    },
+    "FolderEntry": {
+      "additionalProperties": false,
+      "description": "A folder inside another (FolderListing), or a link that leads to one. One that does not answer in time (on a network drive that is away) is told by its name only.",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out; absent where none is.",
+          "type": "string"
+        },
+        "denied": {
+          "description": "gasho-daemon cannot read what is inside.",
+          "type": "boolean"
+        },
+        "git": {
+          "description": "A repository or a worktree of one.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "FolderListing": {
+      "additionalProperties": false,
+      "description": "folder.list: the folders directly inside `path`, by name.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/definitions/FolderEntry"
+          },
+          "type": "array"
+        },
+        "home": {
+          "description": "The home folder of gasho-daemon's user.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder listed, as an absolute path.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "There are more than are told.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "home",
+        "entries"
       ],
       "type": "object"
     },
@@ -7818,6 +7901,10 @@
         },
         "canListCloneable": {
           "description": "Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable).",
+          "type": "boolean"
+        },
+        "canListFolders": {
+          "description": "Whether gasho-daemon lists the folders inside any folder (folder.list). Absent from an older one.",
           "type": "boolean"
         },
         "canListSkills": {
