@@ -23,7 +23,7 @@ pub const AUTOMATION_USAGE: &str = "  automation list                           
                                                    {repo}, {branch}, {url}, {author} and {title} filled in; on session,
                                                    {session} (the id), {cwd} and {title}. EVENT and its CONDITIONS:
                                                      review    [--author LOGIN] [--state approved|changes_requested|commented] [--body TEXT]
-                                                     checks    [--conclusion success|failure]
+                                                     checks    [--conclusion success|failure] [--author LOGIN]
                                                      comment   [--comment-on issue|pr] [--author LOGIN] [--body TEXT]
                                                      schedule  --at HH:MM [--days sun,mon,tue,wed,thu,fri,sat]
                                                      review-request [--reviewer LOGIN|@me] [--author LOGIN]
@@ -39,7 +39,12 @@ pub const AUTOMATION_USAGE: &str = "  automation list                           
                                                    question or the last reply. Not a permission it waits for, nor the
                                                    sessions automations start. --chrome starts the
                                                    session with Claude in Chrome (as session launch --chrome).
-                                                   --emoji: one emoji, shown in place of the name. Prints it as JSON
+                                                   Without --author, an event of GitHub starts it only when it is of the
+                                                   repository's people (OWNER, MEMBER, COLLABORATOR); --author: of
+                                                   that login, whoever they are. {title}, and {branch} of a fork, are
+                                                   put at the end of the text, apart from your words.
+                                                   --emoji: one emoji, shown in place of the name. Prints it as JSON,
+                                                   with \"runsFor\": whose events start it
   automation edit <ID|NAME> [OPTIONS]              change what the options of add say (an empty value takes a condition
                                                    or the emoji away, --chrome=false takes Claude in Chrome away); it
                                                    starts on the events from then on. A draft (made from Gasho's
@@ -140,7 +145,7 @@ fn usage() -> String {
 fn conditions(on: &str) -> Option<&'static [(&'static str, &'static str)]> {
     Some(match on {
         "review" => &[("author", "author"), ("state", "state"), ("body", "body")],
-        "checks" => &[("conclusion", "conclusion")],
+        "checks" => &[("conclusion", "conclusion"), ("author", "author")],
         "comment" => &[("comment-on", "on"), ("author", "author"), ("body", "body")],
         "schedule" => &[("at", "at"), ("days", "days")],
         "review-request" => &[("reviewer", "reviewer"), ("author", "author")],
@@ -268,6 +273,15 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
+/// What add and edit print: the automation, with whose events start it when the daemon says.
+fn shown_of(answer: &Value) -> Value {
+    let mut a = answer.get("automation").cloned().unwrap_or_default();
+    if let (Some(o), Some(who)) = (a.as_object_mut(), answer.get("runsFor")) {
+        o.insert("runsFor".into(), who.clone());
+    }
+    a
+}
+
 pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Result<(), String> {
     let call = |req: Value| async move {
         let r = (io.request)(req).await?;
@@ -334,7 +348,7 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             let r = call(json!({ "op": "automation.add", "automation": a })).await?;
             // Says (on stderr) when the automations do not run yet.
             list().await?;
-            r.get("automation").cloned().unwrap_or_default()
+            shown_of(&r)
         }
         "edit" => {
             let id = target()?;
@@ -390,7 +404,7 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             }
             let id = old.get("id").cloned().unwrap_or_default();
             let r = call(json!({ "op": "automation.update", "id": id, "automation": a })).await?;
-            r.get("automation").cloned().unwrap_or_default()
+            shown_of(&r)
         }
         "pause" | "resume" => {
             only_target(&o)?;

@@ -23,8 +23,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::Daemon;
 use super::reactions::DRAFT_NOT_RUN;
 use crate::automations::{
-    DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, check_emoji, check_name, definition, fill,
-    github, matches, repo_of, schedule, summary_of,
+    DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, PER_AUTOMATION_DAILY_LIMIT, Store, check, check_emoji,
+    check_name, definition, fill, filter_ok, github, matches, outsiders, repo_of, runs_for, schedule, summary_of,
 };
 use crate::control::failure;
 use crate::launch::{InputFrom, Switches, error, result};
@@ -417,7 +417,16 @@ impl Daemon {
     /// Starts the session of an automation (one that is defined) on an event, or records why not, and tells the run.
     pub(super) async fn start_run(self: &Arc<Self>, automation: &Automation, e: &Event) -> AutomationRun {
         let now = now_ms();
-        let started_today = self.store().started_since(schedule::midnight(now));
+        let midnight = schedule::midnight(now);
+        let (started_today, started_by_it, outsider) = {
+            let s = self.store();
+            let insiders_only = s.insiders_only.contains(&automation.id);
+            (
+                s.started_since(midnight),
+                s.started_since_by(&automation.id, midnight),
+                definition(automation).is_some_and(|(t, _, _)| outsiders(t, insiders_only, e)),
+            )
+        };
         let (folder, prompt) = match definition(automation) {
             Some((_, folder, prompt)) => (folder.clone(), prompt.to_string()),
             None => (AutomationFolder::Unrecognized, String::new()),
@@ -435,10 +444,19 @@ impl Daemon {
             summary: None,
             finished_at: None,
         };
-        if started_today >= DAILY_LIMIT {
+        if outsider {
+            // No kind of skip of its own: the screens and a version before read those there are.
+            run.skipped = Some(AutomationSkip::LaunchFailed);
+            run.error = Some("外の人の出来事なので見送りました。".into());
+        } else if started_today >= DAILY_LIMIT {
             run.skipped = Some(AutomationSkip::DailyLimit);
             run.error = Some(format!(
                 "今日はもう {DAILY_LIMIT} 個のセッションを起動したので、見送りました。"
+            ));
+        } else if started_by_it >= PER_AUTOMATION_DAILY_LIMIT {
+            run.skipped = Some(AutomationSkip::DailyLimit);
+            run.error = Some(format!(
+                "この自動処理は今日もう {PER_AUTOMATION_DAILY_LIMIT} 個のセッションを起動したので、見送りました。"
             ));
         } else {
             match self.automation_folder(&folder, e) {
@@ -664,6 +682,7 @@ impl Daemon {
                     "active": true,
                     "reviewRequestActive": true,
                     "dailyLimit": DAILY_LIMIT,
+                    "dailyLimitEach": PER_AUTOMATION_DAILY_LIMIT,
                     "startedToday": st.started_since(schedule::midnight(now)),
                 }))
             }
@@ -712,6 +731,12 @@ impl Daemon {
             .map_err(|e| format!("フォルダーの指定が正しくありません：{e}"))?;
         if let Some(why) = check(name, &trigger, &folder, &prompt) {
             return Err(why);
+        }
+        // Not in `check`, which reads those kept too: they are not to leave the list.
+        if let AutomationTrigger::Checks { author, .. } = &trigger
+            && !filter_ok(author)
+        {
+            return Err("PR を立てた人は、改行の無い文字で指定してください。".into());
         }
         if let AutomationFolder::Path(p) = &folder
             && !tokio::fs::metadata(p).await.is_ok_and(|m| m.is_dir())
@@ -767,12 +792,13 @@ impl Daemon {
             if s.automations.iter().any(|x| x.name == a.name) {
                 return Err(format!("同じ名前の自動処理があります：{}", a.name));
             }
+            s.insiders_only.insert(a.id.clone());
             s.automations.push(a.clone());
             s.save_automations();
         }
         log!("automation {} added", by_name(&a.name, &a.id));
         self.emit_automations();
-        Ok(json!({ "automation": a }))
+        Ok(self.with_runs_for(a))
     }
 
     /// Changes an automation's definition: it starts on the events from now on only, as a new one does. A draft given
@@ -793,6 +819,8 @@ impl Daemon {
         let a = {
             let mut s = self.store();
             let i = s.find(id).ok_or(NO_SUCH)?;
+            // A draft given its definition is a new automation; one defined before stays as it was.
+            let new = defined.is_some() && s.automations[i].draft == Some(true);
             if s.automations.iter().enumerate().any(|(j, x)| j != i && x.name == name) {
                 return Err(format!("同じ名前の自動処理があります：{name}"));
             }
@@ -819,12 +847,26 @@ impl Daemon {
                 a.emoji = e;
             }
             let a = a.clone();
+            if new {
+                s.insiders_only.insert(a.id.clone());
+            }
             s.save_automations();
             a
         };
         log!("automation {} changed", by_name(&a.name, &a.id));
         self.emit_automations();
-        Ok(json!({ "automation": a }))
+        Ok(self.with_runs_for(a))
+    }
+
+    /// The answer of automation.add and automation.update: the automation, and whose events start it.
+    fn with_runs_for(&self, a: Automation) -> Value {
+        let insiders_only = self.store().insiders_only.contains(&a.id);
+        let who = definition(&a).and_then(|(t, _, _)| runs_for(t, insiders_only));
+        let mut answer = json!({ "automation": a });
+        if let Some(who) = who {
+            answer["runsFor"] = json!(who);
+        }
+        answer
     }
 }
 

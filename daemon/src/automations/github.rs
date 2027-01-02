@@ -23,24 +23,24 @@ const QUERY: &str = "query($updated: String!, $open: String!, $withUpdated: Bool
     nodes {
       __typename
       ... on PullRequest {
-        number title url updatedAt headRefName isCrossRepository
-        reviews(last: 20) { nodes { id url state body submittedAt author { login } } }
-        comments(last: 20) { nodes { id url body createdAt author { login } } }
+        number title url updatedAt headRefName isCrossRepository authorAssociation
+        reviews(last: 20) { nodes { id url state body submittedAt author { login } authorAssociation } }
+        comments(last: 20) { nodes { id url body createdAt author { login } authorAssociation } }
         author @include(if: $withRequests) { login }
         timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) @include(if: $withRequests) {
           nodes { ... on ReviewRequestedEvent { id createdAt requestedReviewer { __typename ... on User { login } } } }
         }
       }
       ... on Issue {
-        number title url updatedAt
-        comments(last: 20) { nodes { id url body createdAt author { login } } }
+        number title url updatedAt authorAssociation
+        comments(last: 20) { nodes { id url body createdAt author { login } authorAssociation } }
       }
     }
   }
   open: search(query: $open, type: ISSUE, first: 50) @include(if: $withOpen) {
     nodes {
       ... on PullRequest {
-        number title url headRefName isCrossRepository
+        number title url headRefName isCrossRepository author { login } authorAssociation
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state
           contexts(first: 100) { nodes { __typename ... on CheckRun { completedAt } ... on StatusContext { createdAt } } }
         } } } }
@@ -148,6 +148,7 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
             branch: if pr { string_at(n, "headRefName") } else { None },
             pr,
             fork: n.get("isCrossRepository") == Some(&Value::Bool(true)),
+            title_relation: string_at(n, "authorAssociation"),
             ..Event::default()
         };
         for r in nodes(n.get("reviews")) {
@@ -165,6 +166,7 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
                 at,
                 url: string_at(r, "url").or(base.url.clone()),
                 author: r.get("author").and_then(|a| string_at(a, "login")),
+                relation: string_at(r, "authorAssociation"),
                 state: Some(state.to_ascii_lowercase()),
                 body: string_at(r, "body"),
                 ..base.clone()
@@ -180,6 +182,7 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
                 at,
                 url: string_at(c, "url").or(base.url.clone()),
                 author: c.get("author").and_then(|a| string_at(a, "login")),
+                relation: string_at(c, "authorAssociation"),
                 body: string_at(c, "body"),
                 ..base.clone()
             });
@@ -195,6 +198,8 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
                 kind: Kind::ReviewRequest,
                 at,
                 author: n.get("author").and_then(|a| string_at(a, "login")),
+                // As with `author`: the one who opened the pull request.
+                relation: string_at(n, "authorAssociation"),
                 reviewer: Some(reviewer),
                 viewer: viewer.clone(),
                 ..base.clone()
@@ -232,6 +237,9 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
                 branch: string_at(n, "headRefName"),
                 pr: true,
                 fork: n.get("isCrossRepository") == Some(&Value::Bool(true)),
+                author: n.get("author").and_then(|a| string_at(a, "login")),
+                relation: string_at(n, "authorAssociation"),
+                title_relation: string_at(n, "authorAssociation"),
                 ..Event::default()
             });
         }
