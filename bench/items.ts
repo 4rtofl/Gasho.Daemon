@@ -16,7 +16,7 @@ import { createInterface } from "node:readline";
 import { type Daemon, type Impl, type Options, REPO, sleep, tmp, withDaemon } from "./lib/daemon.ts";
 import { repository, writeConversation } from "./lib/fixtures.ts";
 import type { Hub } from "./lib/hub.ts";
-import { cgroupOf, cgroupPeakKb, cpuMs, peakRssKb, processesOf, pssKb } from "./lib/proc.ts";
+import { cgroupOf, cgroupPeakKb, cpuMs, killAll, peakRssKb, pssKb } from "./lib/proc.ts";
 import { median, percentile } from "./lib/stats.ts";
 
 export interface Config {
@@ -203,6 +203,9 @@ async function terminal(impl: Impl, c: Config): Promise<Measures> {
     JSON.stringify({ name: "bench", socket, file: "/bin/sh", args: ["-c", `read x; yes ${"a".repeat(99)} | head -c ${bytes}; sleep 1`], cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir }, cols: 120, rows: 40 }),
   );
   const proc = spawn(host, [path.join(dir, "c.json")], { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir }, stdio: "ignore" });
+  // Cleared also when the measurement fails, or they keep the process running.
+  let sample: NodeJS.Timeout | undefined;
+  let late: NodeJS.Timeout | undefined;
   try {
     let viewer: net.Socket | undefined;
     for (let i = 0; !viewer; i++) {
@@ -218,10 +221,10 @@ async function terminal(impl: Impl, c: Config): Promise<Measures> {
     let lastAt = 0;
     let peakPss = 0;
     const before = cpuMs(proc.pid!);
-    const sample = setInterval(() => (peakPss = Math.max(peakPss, pssKb(proc.pid!))), 100);
+    sample = setInterval(() => (peakPss = Math.max(peakPss, pssKb(proc.pid!))), 100);
     const done = new Promise<void>((resolve, reject) => {
       let tail = "";
-      const late = setTimeout(() => reject(new Error("the terminal's program did not end in 600 s")), 600_000);
+      late = setTimeout(() => reject(new Error("the terminal's program did not end in 180 s")), 180_000);
       viewer!.on("data", (x) => {
         got += x.length;
         // The end of the output is the last data before the program's second of sleep.
@@ -235,6 +238,8 @@ async function terminal(impl: Impl, c: Config): Promise<Measures> {
       });
       viewer!.on("close", () => (clearTimeout(late), resolve()));
     });
+    // Rejected while the loop below still waits: awaited there, not an unhandled rejection that ends the process.
+    done.catch(() => undefined);
     let outputEnd = 0;
     viewer.write(`${JSON.stringify({ op: "attach", cols: 120, rows: 40 })}\n`);
     await sleep(300);
@@ -245,7 +250,7 @@ async function terminal(impl: Impl, c: Config): Promise<Measures> {
     while (!outputEnd) {
       await sleep(50);
       if (lastAt && performance.now() - lastAt > 500) outputEnd = lastAt;
-      if (performance.now() - began > 600_000) throw new Error("the output did not end in 600 s");
+      if (performance.now() - began > 180_000) throw new Error("the output did not end in 180 s");
     }
     await done;
     clearInterval(sample);
@@ -259,8 +264,10 @@ async function terminal(impl: Impl, c: Config): Promise<Measures> {
       ...(Number.isNaN(cpu) ? {} : { "terminal.cpuMs": cpu - before }),
     };
   } finally {
+    clearInterval(sample);
+    clearTimeout(late);
     proc.kill("SIGKILL");
-    for (const x of processesOf(dir)) process.kill(x.pid, "SIGKILL");
+    killAll(dir);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

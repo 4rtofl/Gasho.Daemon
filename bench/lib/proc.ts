@@ -79,3 +79,14 @@ export function ioStallUs(): number | undefined {
   const m = /^some .*total=(\d+)/m.exec(read("/proc/pressure/io"));
   return m ? Number(m[1]) : undefined;
 }
+
+/** SIGKILL to the processes of `dir`; one that has ended meanwhile is no error. */
+export function killAll(dir: string): void {
+  for (const p of processesOf(dir)) {
+    try {
+      process.kill(p.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+}

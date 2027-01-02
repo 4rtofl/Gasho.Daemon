@@ -57,12 +57,11 @@ function binary(file: string): Record<string, unknown> {
 }
 
 /** The lines of the build's log that show the flags reached the compiler. */
-function evidence(log: string, pattern: RegExp, cut = 600): string[] {
+function evidence(log: string, pattern: RegExp): string[] {
   return fs
     .readFileSync(log, "utf8")
     .split("\n")
-    .filter((l) => pattern.test(l))
-    .map((l) => (l.length > cut ? `${l.slice(0, cut)}…` : l));
+    .filter((l) => pattern.test(l));
 }
 
 const builders: Record<string, (name: Name, wt: string, cache: string, dest: string, log: string) => Promise<Record<string, unknown>>> = {
@@ -73,7 +72,7 @@ const builders: Record<string, (name: Name, wt: string, cache: string, dest: str
     await step([CARGO, "fetch", "--locked"], wt, env, log);
     await step([CARGO, "build", "--release", "--locked", `-j${JOBS}`, "-v", "-p", "gasho-daemon", "-p", "gasho-terminal-host", "-p", "gasho-plugin-host", ...config], wt, env, log);
     for (const p of PROGRAMS) fs.copyFileSync(path.join(cache, "release", p), path.join(dest, p));
-    const lines = evidence(log, /Running `.*rustc --crate-name (gasho_daemon|gasho_terminal_host|gasho_plugin_host) /, 4000);
+    const lines = evidence(log, /Running `.*rustc --crate-name (gasho_daemon|gasho_terminal_host|gasho_plugin_host) /);
     const ok = lines.length >= 3 && lines.every((l) => l.includes(`target-cpu=${TARGET_CPU}`) && l.includes(`-C opt-level=${opt}`));
     if (!ok) throw new Error(`rustc was not run with opt-level=${opt} and target-cpu=${TARGET_CPU} (see ${log})`);
     return {
@@ -95,7 +94,7 @@ const builders: Record<string, (name: Name, wt: string, cache: string, dest: str
       log,
     );
     for (const p of PROGRAMS) fs.copyFileSync(path.join(cache, "prefix/bin", p), path.join(dest, p));
-    const lines = evidence(log, /\bbuild-exe\b.*--name gasho-/, 20_000);
+    const lines = evidence(log, /\bbuild-exe\b.*--name gasho-/);
     const want = mode === "safe" ? "ReleaseSafe" : "ReleaseFast";
     const modeOf = (l: string) => /(?:^|\s)-O\s*(\S+)/.exec(l)?.[1];
     const cpuOf = (l: string) => /(?:^|\s)-mcpu[= ](\S+)/.exec(l)?.[1];

@@ -51,6 +51,9 @@ const result: Result = {
   runs: [],
 };
 
+// A promise an item left behind (a message that never came) must not end the measurement of the others.
+process.on("unhandledRejection", (e) => console.error(`unhandled rejection: ${e instanceof Error ? e.message : String(e)}`));
+
 for (const item of items) {
   for (let i = 1; i <= Number(values.runs); i++) {
     for (const impl of impls) {
@@ -97,4 +100,5 @@ for (const item of items) {
   }
 }
 console.log(`\n${compare(result)}\n\n${out}`);
-if (result.runs.some((r) => r.error)) process.exitCode = 1;
+// Exits rather than waiting for whatever a failed item left open.
+process.exit(result.runs.some((r) => r.error) ? 1 : 0);

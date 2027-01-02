@@ -112,3 +112,4 @@ try {
 const slopes = WATCHED.map((k) => `| ${k} | ${samples[0]?.[k]} | ${samples.at(-1)?.[k]} | ${slope(samples.map((x) => x.hours), samples.map((x) => x[k])).toFixed(2)} |`);
 const last = samples.at(-1);
 console.log(["", "| 項目 | 最初 | 最後 | 1 時間あたりの傾き |", "|---|---:|---:|---:|", ...slopes, "", `回した周：${last?.rounds}、失敗した周：${last?.errors}、求めていない終了：${last?.abnormalExits}`, "", out].join("\n"));
+process.exit(0);

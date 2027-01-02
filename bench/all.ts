@@ -151,6 +151,8 @@ interface Step {
   env: Record<string, string>;
   /** A step that must leave this file has failed without it. */
   output?: string;
+  /** What is missing of what the step should have left (a tool that crashed exits with 1, as one with failures). */
+  incomplete?: () => string | undefined;
   timeoutSecs: number;
   /** A scope of its own with these limits; without, the command makes its own scopes. */
   scope?: { memoryMax?: string; properties?: string[] };
@@ -217,6 +219,7 @@ async function step(s: Step, waited?: { waitedSecs: number; other: number }): Pr
   if (timedOut) state.failed = `over the time limit of ${s.timeoutSecs} s`;
   else if (!(s.ok ?? [0]).includes(status)) state.failed = `exit ${status}`;
   else if (s.output && !fs.existsSync(s.output)) state.failed = `left no ${s.output}`;
+  else state.failed = s.incomplete?.();
   record(s.id, state);
   console.log(`${s.id}: ${state.failed ? `FAILED (${state.failed}), see ${log}` : `ended with ${status}`} in ${(state.seconds / 60).toFixed(1)} min`);
 }
@@ -236,6 +239,13 @@ function available(stage: string): string[] {
     return false;
   });
 }
+
+/** Reads what a step left and says what of it is not there. */
+const left = <T>(file: string, missing: (v: T) => string | undefined) => () => {
+  const v = readJson<T>(file);
+  return v === undefined ? `cannot read ${file}` : missing(v);
+};
+const runsLeft = (file: string, count: number) => left<{ runs: unknown[] }>(file, (v) => (v.runs.length === count ? undefined : `${v.runs.length} of ${count} runs`));
 
 const env = (extra: Record<string, string> = {}) => cleanEnv(path.join(home, "h"), extra);
 const node = process.execPath;
@@ -271,7 +281,7 @@ if (wanted("sizes")) {
   const list = available("sizes");
   if (list.length) {
     const out = path.join(results, "run/sizes.json");
-    await step({ id: "sizes", argv: [node, path.join(bench, "run.ts"), ...implArgs(list), "--only", "sizes", "--runs", "1", "--out", out], cwd: repo, env: measuring(), output: out, timeoutSecs: 600, scope: {}, ok: [0, 1] });
+    await step({ id: "sizes", argv: [node, path.join(bench, "run.ts"), ...implArgs(list), "--only", "sizes", "--runs", "1", "--out", out], cwd: repo, env: measuring(), output: out, incomplete: runsLeft(out, list.length), timeoutSecs: 600, scope: {}, ok: [0, 1] });
   }
 }
 
@@ -289,6 +299,7 @@ if (wanted("run")) {
       // The `load` item puts gasho-daemon in a scope of its own.
       env: measuring({ XDG_RUNTIME_DIR: bus() }),
       output: out,
+      incomplete: runsLeft(out, runs * list.length),
       timeoutSecs: each * runs * list.length,
       scope: {},
       ok: [0, 1],
@@ -328,6 +339,10 @@ if (wanted("build")) {
     cwd: repo,
     env: env({ BENCH_REAL_HOME: REAL_HOME, BENCH_BUS_RUNTIME: bus(), BENCH_CACHE_ROOT: CACHE_ROOT }),
     output: out,
+    incomplete: left<{ runs: Record<string, Record<string, { done: boolean }>> }>(out, (v) => {
+      const short = entries.split(",").filter((e) => Object.values(v.runs[e] ?? {}).filter((r) => r.done).length < buildRuns);
+      return short.length ? `not all runs of ${short.join(", ")}` : undefined;
+    }),
     timeoutSecs: 24 * 3600,
     ok: [0, 1],
   });
@@ -353,6 +368,7 @@ if (wanted("conformance")) {
         cwd: dir,
         env: env({ CONFORMANCE_BIN_DIR: dirOf(name), CONFORMANCE_MOCK_BIN: mock() }),
         output: out,
+        incomplete: left<{ results: unknown[] }>(out, (v) => (v.results.length ? undefined : "no scenario ran")),
         timeoutSecs: 3 * 3600,
         scope: {},
         ok: [0, 1],
@@ -370,6 +386,7 @@ if (wanted("faults")) {
       cwd: repo,
       env: measuring(),
       output: out,
+      incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === 7 ? undefined : `${Object.keys(v.results).length} of 7 faults`)),
       timeoutSecs: 1800,
       scope: {},
       ok: [0, 1],
@@ -386,6 +403,7 @@ if (wanted("fuzz")) {
       cwd: repo,
       env: measuring(),
       output: out,
+      incomplete: left<{ results: Record<string, unknown> }>(out, (v) => (Object.keys(v.results).length === FUZZ_TARGETS ? undefined : `${Object.keys(v.results).length} of ${FUZZ_TARGETS} targets`)),
       timeoutSecs: fuzzSecs + 1800,
       scope: {},
       ok: [0, 1],
@@ -408,6 +426,7 @@ if (wanted("soak")) {
           cwd: repo,
           env: measuring(),
           output: out,
+          incomplete: left<{ done: boolean; failed?: string }>(out, (v) => (v.failed ? v.failed.split("\n")[0] : v.done ? undefined : "did not get to its end")),
           timeoutSecs: Math.ceil(soakHours * 3600) + 1800,
           scope: { memoryMax: "4G", properties: ["CPUQuota=150%"] },
         },

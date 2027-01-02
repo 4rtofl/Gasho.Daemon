@@ -18,7 +18,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { type Impl, parseImpl, sleep, tmp, withDaemon } from "../lib/daemon.ts";
 import { projectDir } from "../lib/fixtures.ts";
-import { processesOf } from "../lib/proc.ts";
+import { killAll } from "../lib/proc.ts";
 
 const SEEDS = path.join(import.meta.dirname, "seeds");
 const FOUND = path.join(import.meta.dirname, ".found");
@@ -89,7 +89,8 @@ const lines = (name: string) => seed(name).toString().split("\n").filter(Boolean
 const TARGETS: Record<string, Target> = {
   /** A conversation file, mutated, then asked for a page. */
   async transcript(impl, rnd, more) {
-    return withDaemon(impl, {}, async (d, hub) => {
+    // The sessions are looked at often, or each input waits for the next look.
+    return withDaemon(impl, { env: { GASHO_POLL_MS: "200" } }, async (d, hub) => {
       const dir = path.join(d.claudeDir, "projects", projectDir(d.work));
       fs.mkdirSync(dir, { recursive: true });
       const pid = d.sleeper();
@@ -160,7 +161,7 @@ const TARGETS: Record<string, Target> = {
         if (!answered) return { iteration: i, what: proc.exitCode === null && proc.signalCode === null ? "hung" : `ended: ${proc.exitCode ?? proc.signalCode}`, input };
       } finally {
         proc.kill("SIGKILL");
-        for (const p of processesOf(dir)) process.kill(p.pid, "SIGKILL");
+        killAll(dir);
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
