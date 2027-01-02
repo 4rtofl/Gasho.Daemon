@@ -22,7 +22,8 @@ export const BLOOD = path.join(REAL_HOME, ".local/opt/blood-0.0.28/blood");
 /** The same for all: cargo's, zig build's and Blood's workers, and how many CPUs a build may use. */
 export const JOBS = Number(process.env.BENCH_JOBS ?? 3);
 export const CPUS = `0-${JOBS - 1}`;
-export const MEMORY_MAX = "8G";
+/** The largest memory of one command (BENCH_MEMORY_MAX: less, where the machine has less to give). */
+export const MEMORY_MAX = process.env.BENCH_MEMORY_MAX ?? "8G";
 
 /** The CPU all five are built for. */
 export const TARGET_CPU = "x86-64-v3";

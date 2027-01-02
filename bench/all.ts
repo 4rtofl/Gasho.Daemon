@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { machineBusyMs } from "./lib/proc.ts";
-import { CACHE_ROOT, cleanEnv, freeBytes, git, readJson, REAL_HOME, run, stopAllScopes, worktree, WORKTREES, writeJson } from "./lib/sh.ts";
+import { CACHE_ROOT, cleanEnv, freeBytes, git, MEMORY_MAX, readJson, REAL_HOME, run, stopAllScopes, worktree, WORKTREES, writeJson } from "./lib/sh.ts";
 
 const STAGES = ["prepare", "sizes", "run", "build", "conformance", "faults", "fuzz", "soak", "report"] as const;
 const IMPLS = ["rust-s", "rust-3", "zig-safe", "zig-fast", "blood"];
@@ -351,7 +351,7 @@ if (wanted("prepare")) {
       id: `prepare-${name}`,
       argv: ["/bin/sh", path.join(bench, "prepare.sh"), "--only", name, "--rust", values.rust, "--zig", values.zig, "--blood", values.blood, "--out", path.join(results, "impl")],
       cwd: repo,
-      env: env({ BENCH_REAL_HOME: REAL_HOME, BENCH_BUS_RUNTIME: bus(), BENCH_CACHE_ROOT: CACHE_ROOT }),
+      env: env({ BENCH_REAL_HOME: REAL_HOME, BENCH_BUS_RUNTIME: bus(), BENCH_CACHE_ROOT: CACHE_ROOT, BENCH_MEMORY_MAX: MEMORY_MAX }),
       output: meta,
       timeoutSecs: 3 * 3600,
     });
@@ -420,7 +420,7 @@ if (wanted("build")) {
       out,
     ],
     cwd: repo,
-    env: env({ BENCH_REAL_HOME: REAL_HOME, BENCH_BUS_RUNTIME: bus(), BENCH_CACHE_ROOT: CACHE_ROOT }),
+    env: env({ BENCH_REAL_HOME: REAL_HOME, BENCH_BUS_RUNTIME: bus(), BENCH_CACHE_ROOT: CACHE_ROOT, BENCH_MEMORY_MAX: MEMORY_MAX }),
     output: out,
     incomplete: left<{ runs: Record<string, Record<string, { done: boolean }>> }>(out, (v) => {
       const short = entries.split(",").filter((e) => Object.values(v.runs[e] ?? {}).filter((r) => r.done).length < buildRuns);

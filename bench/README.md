@@ -92,7 +92,7 @@ node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<work
 - **検査だけ**：`cargo check`、`zig build check`（`-fno-emit-bin` で 3 つの実行ファイルをコンパイルする段）、`blood check`。Zig と Rust は 3 つの実行ファイルの分だけで、`blood check` はパッケージ全体（試験も含むかは確かめていません）です
 - **release の初回だけ**：rust-3 と zig-fast は release の初回だけを測ります。開発用と検査は rust-s・zig-safe と同じ命令なので、表に「rust-s と同じ」と書き、1 行の変更の release は「測らない」と書きます
 - **並列**：`cargo -j`・`zig build -j`・`CARGO_BUILD_JOBS`・`BLOOD_JOBS` はすべて 3（`BENCH_JOBS`。Zig の `build.zig` が接着層を `-j3` で作るので 3）で、コンパイラの中の thread も同じになるように `taskset -c 0-2` で 3 つの CPU に限ります。値は結果の JSON に残ります
-- **時間・CPU 時間・最大メモリー**：命令ごとの cgroup の経過時間、`cpu.stat`、`memory.peak`（ページキャッシュを含みます）。上限は 8 GB
+- **時間・CPU 時間・最大メモリー**：命令ごとの cgroup の経過時間、`cpu.stat`、`memory.peak`（ページキャッシュを含みます）。上限は 8 GB（`BENCH_MEMORY_MAX` で下げられますが、本番では変えないでください）
 
 ## 実装を作る（prepare.sh）
 
@@ -152,6 +152,21 @@ sh bench/all.sh --zig <commit> --blood <commit> [--rust b67e8f3f] [--results <di
 - `--bin <名前>=<フォルダー>` は、作らずにそのバイナリを使います。`--impls` で実装を選びます
 - `--quick` は、全部が通ることを確かめるための小さい量です。**値は比べられません**
 - ほかの量：`--items`・`--runs`・`--build-runs`・`--build-only`・`--build-profiles`・`--build-edits`・`--conf-reps`・`--conf-only`・`--conf-jobs`・`--fuzz-secs`・`--soak-hours`
+
+### 本番の直前に 1 回：突き合わせを 5 つ同時に流せるかの確かめ
+
+`conformance` を 5 つ同時に流したとき、Rust 版の 1 回目の不一致が増えないかは、まだ確かめていません（2 つ同時では、rust-s・rust-3 とも 331 場面すべてが 1 回目で合格しました）。**Minecraft など、大きいメモリーを使うものを止めてから**、本番の直前に 1 周だけ流してください（約 15 分の見込み）。
+
+```sh
+cd ~/repos/Gasho.Daemon-worktrees/exp-shim
+B=~/repos/Gasho.Daemon-worktrees
+P=$B/bench-results/impl   # blood が無ければ --bin で、いまある版のフォルダーを渡す
+$B/heavy.sh sh bench/all.sh --results $B/bench-conf5 --only conformance,report --conf-reps 1 --wait-max 0 \
+    --bin rust-s=$P/rust-s --bin rust-3=$P/rust-3 --bin zig-safe=$P/zig-safe --bin zig-fast=$P/zig-fast --bin blood=<dir>
+grep -h 'passed at once\|passed when run again\|failed all' $B/bench-conf5/logs/conformance-rust-*.log
+```
+
+`rust-s`・`rust-3` の「passed when run again」と「failed all 3 times」が 0（多くて 1 件）なら、そのまま本番を流せます。増えていたら、本番に `--conf-parallel 3` を付けてください（`conformance` は約 1.2 時間から約 2 時間になる見込みです）。`heavy.sh` の 6 GB の上限は、道具が作る scope には掛かりません。
 
 ## 結果の表（report.ts）
 

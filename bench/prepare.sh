@@ -16,4 +16,4 @@ node=$(command -v node)
 env -i PATH="$(dirname "$node"):/usr/local/bin:/usr/bin:/bin" HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" \
     XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state" TMPDIR="$tmp/tmp" LANG=C.UTF-8 \
     BENCH_REAL_HOME="$real" BENCH_BUS_RUNTIME="$bus" ${BENCH_CACHE_ROOT:+BENCH_CACHE_ROOT="$BENCH_CACHE_ROOT"} \
-    ${BENCH_JOBS:+BENCH_JOBS="$BENCH_JOBS"} "$node" "$here/prepare.ts" "$@"
+    ${BENCH_JOBS:+BENCH_JOBS="$BENCH_JOBS"} ${BENCH_MEMORY_MAX:+BENCH_MEMORY_MAX="$BENCH_MEMORY_MAX"} "$node" "$here/prepare.ts" "$@"
