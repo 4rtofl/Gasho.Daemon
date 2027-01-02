@@ -207,8 +207,23 @@ impl Fixture {
                 models: None,
             });
         }
+        let m = json!({ "type": "orchestration.settings", "settings": { "roles": roles() } });
+        d.on_hub_message(serde_json::from_value(m).unwrap());
         (d, sent)
     }
+}
+
+/// The candidates of the roles that the tests here give work to, whichever Gasho has for them.
+fn roles() -> Value {
+    let role = |name: &str, models: [&str; 2]| {
+        let candidates = models.map(|m| json!({ "agent": "antigravity", "model": m }));
+        json!({ "name": name, "candidates": candidates })
+    };
+    json!([
+        role("コード調査", [CARBON, NEON]),
+        role("設計", [NEON, CARBON]),
+        role("実装", [CARBON, NEON]),
+    ])
 }
 
 impl Drop for Fixture {
@@ -2227,7 +2242,8 @@ async fn a_subtask_is_given_past_a_model_nearly_used_up_from_the_share_the_perso
     used(90.0);
 
     // The share is the person's to set, for the next call.
-    let settings = json!({ "type": "orchestration.settings", "settings": { "limits": { "worker": 91 } } });
+    let settings = json!({ "roles": roles(), "limits": { "worker": 91 } });
+    let settings = json!({ "type": "orchestration.settings", "settings": settings });
     d.on_hub_message(serde_json::from_value(settings).unwrap());
     let t = given(&role).await;
     assert_eq!((&t["model"], t.get("rerouted")), (&json!(CARBON), None), "{t}");

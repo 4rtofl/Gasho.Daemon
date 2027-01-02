@@ -482,6 +482,11 @@ pub(super) mod tests {
             roles[3]["recommended"],
             serde_json::json!({ "effort": "medium", "hard": "xhigh" })
         );
+        // 4rtofl/Gasho.Daemon#655
+        assert_eq!(
+            own["commander"],
+            serde_json::json!({ "agent": "antigravity", "model": "gemini-4-neon" })
+        );
         // 4rtofl/Gasho.Daemon#511: also how the screen tells that gasho-daemon goes by the usage limits.
         assert_eq!(own["limits"], serde_json::json!({ "worker": 90, "commander": 95 }));
         let models = own["models"].as_array().unwrap();
