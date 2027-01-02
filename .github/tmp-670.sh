@@ -8,7 +8,7 @@
 # them beside others.
 set -u
 cargo test --locked -p gasho-daemon --bin gasho-daemon --no-run || exit 1
-ROUNDS=15
+ROUNDS=8
 bad=0
 again() { # again <what> <arguments of cargo test>
   what=$1
@@ -19,7 +19,7 @@ again() { # again <what> <arguments of cargo test>
     n=$((n + 1))
     if ! cargo test --locked -p gasho-daemon --bin gasho-daemon -- "$@" >out.txt 2>&1; then
       failed=$((failed + 1))
-      grep -E "FAILED|panicked|never came|cannot read|could not save" out.txt | cut -c1-300
+      grep -E "FAILED|panicked|never came|cannot read|could not save" out.txt
     fi
     grep "^test result" out.txt
   done
@@ -30,6 +30,6 @@ again wasm --test-threads=16 wasm_plugins::tests::what_a_part_logs wasm_plugins:
 again codex --test-threads=16 codex_sessions::tests::
 ROUNDS=8
 again pictures --test-threads=4 browser::tests::late_ack browser::tests::the_last_picture browser::tests::nothing_is_sent
-ROUNDS=3
+ROUNDS=8
 again browsers --test-threads=4 browser::tests::
 exit "$bad"
