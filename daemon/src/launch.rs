@@ -1047,9 +1047,9 @@ impl Daemon {
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
-    /// interactive cards of a reply (`launched_by`) has them too; the orchestration, the browser and the HTML's tools are only
-    /// given when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon
-    /// answers.
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration, the browser and the HTML's tools
+    /// are only given when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that
+    /// gasho-daemon answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(

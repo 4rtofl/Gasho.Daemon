@@ -37,10 +37,10 @@ pub const SET_STEPS: &str = "set_steps";
 const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
 /// The tools a session is given: the figures of a reply, the steps of a piece of work, the screen tools, the browser
-/// tools, and the tool for the HTML in a reply. Every session is given the figures' and the steps' each time it starts (Tools::ALL, also when it
-/// starts again: Tools::again); whether it has the screen tools is decided at each start. They are told apart because
-/// `gasho-daemon mcp` serves those its `--tools` names, and a session's agent keeps the arguments it was started with:
-/// one started by an older gasho-daemon may name fewer, or none (Tools::of_args).
+/// tools, and the tool for the HTML in a reply. Every session is given the figures' and the steps' each time it starts
+/// (Tools::ALL, also when it starts again: Tools::again); whether it has the screen tools is decided at each start. They
+/// are told apart because `gasho-daemon mcp` serves those its `--tools` names, and a session's agent keeps the arguments
+/// it was started with: one started by an older gasho-daemon may name fewer, or none (Tools::of_args).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tools {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
