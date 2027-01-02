@@ -77,7 +77,7 @@ SPDX-License-Identifier: MPL-2.0
 ### `codex-sessions/445`
 
 - 単独で 20 回：手本・Blood とも 20 回すべて一度で一致した。
-- `codex-sessions` の全場面を `--jobs 8` で 20 回：445 が 1 回目に落ちたのは手本 20 回・Blood 16 回で、3 回とも落ちた回はどちらも無い。Blood の 16 件のうち 2 件は、報告にあった順の入れ替わり（`thread/name/set` より先に `thread/status/changed`）。手本の 20 件の差には出ていない。
+- `codex-sessions` の全場面を `--jobs 8` で 20 回：445 が 1 回目に落ちたのは手本 20 回・Blood 16 回で、3 回とも落ちた回はどちらも無い。Blood の 16 件のうち 2 件は、報告にあった順の入れ替わり（`thread/name/set` より先に `thread/status/changed`）。手本の 20 件の差の表示には出ていない。
 - 順を決めているもの：手本（`daemon/src/codex_sessions.rs`）は、`turn/start` の返答を受け、状態を更新し、保存してから、`tell_name` が `thread/name/set` のタスクを起こす。Blood（`codex/sessions_send.blood`）も同じ順。通知は代役の側が送るもので、場面は `turn/start` が届いたかを 10 ms おきに見て、届いていればすぐ送る。順は、この見張りと daemon の送信の競争で決まる。
 - `turn/start` の受信から `thread/name/set` の受信まで（突き合わせの写しの代役に時刻の表示を足して測った。場面と記録は変えていない）：
   - 負荷なし：中央値は手本 0.59 ms（21 回、最大 12.70）、Blood 0.60 ms（20 回、最大 1.04）。
