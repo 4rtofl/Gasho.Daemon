@@ -4086,100 +4086,101 @@ impl CodexSessions {
     /// the `last`.
     async fn write(&self, given: Option<(&str, u64, Permission)>, last: bool) -> Result<(), String> {
         let _one = self.saving.lock().await;
-        let mut inner = self.lock();
-        if inner.left {
-            return Err(LEFT.into());
-        }
-        inner.left = last;
-        let list: Vec<Value> = inner
-            .threads
-            .values()
-            .map(|t| {
-                let mut o = Map::new();
-                o.insert("threadId".into(), json!(t.info.session_id));
-                o.insert("cwd".into(), json!(t.info.cwd));
-                if let Some(name) = t.info.name.as_ref().filter(|n| !n.is_empty()) {
-                    o.insert("name".into(), json!(name));
-                }
-                o.insert("launchedAt".into(), json!(t.launched_at));
-                o.insert("account".into(), json!(t.account));
-                if let Some(p) = &t.info.launched_by {
-                    o.insert("launchedBy".into(), json!(p));
-                }
-                if t.auto_name {
-                    o.insert("autoName".into(), json!(true));
-                }
-                if t.tools.visuals {
-                    o.insert("visuals".into(), json!(true));
-                }
-                if t.tools.steps {
-                    o.insert("steps".into(), json!(true));
-                }
-                if t.tools.no_screen {
-                    o.insert("noScreen".into(), json!(true));
-                }
-                if t.tools.table {
-                    o.insert("tables".into(), json!(true));
-                }
-                if t.tools.browser {
-                    o.insert("browser".into(), json!(true));
-                }
-                if t.tools.g2rusl {
-                    o.insert("g2rusl".into(), json!(true));
-                }
-                if t.info.simplify == Some(true) {
-                    o.insert("simplify".into(), json!(true));
-                }
-                if t.info.fast == Some(true) {
-                    o.insert("fast".into(), json!(true));
-                }
-                if t.info.plan == Some(true) {
-                    o.insert("plan".into(), json!(true));
-                }
-                if t.tools.orchestration {
-                    o.insert("orchestration".into(), json!(true));
-                }
-                if !t.orchestration.is_default() {
-                    o.insert("switched".into(), json!(t.orchestration));
-                }
-                if t.gassho_mode {
-                    o.insert("gasshoMode".into(), json!(true));
-                }
-                if t.gassho_told {
-                    o.insert("gasshoTold".into(), json!(true));
-                }
-                if let Some(s) = &t.subtask {
-                    o.insert("subtask".into(), json!(s));
-                }
-                let permission = match &given {
-                    Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
-                    _ => &t.permission,
-                };
-                if !permission.is_unknown() {
-                    o.insert("permission".into(), json!(permission));
-                }
-                if let Some(p) = &t.info.profile {
-                    o.insert("profile".into(), json!(crate::chat::word_of(p)));
-                }
-                if let Some(at) = t.hibernated {
-                    o.insert("hibernated".into(), json!({ "at": at }));
-                }
-                if t.active() || t.was_active {
-                    o.insert("turn".into(), json!(true));
-                    if !t.told.is_empty() {
-                        o.insert("told".into(), json!(t.told));
+        let list: Vec<Value> = {
+            let mut inner = self.lock();
+            if inner.left {
+                return Err(LEFT.into());
+            }
+            inner.left = last;
+            inner
+                .threads
+                .values()
+                .map(|t| {
+                    let mut o = Map::new();
+                    o.insert("threadId".into(), json!(t.info.session_id));
+                    o.insert("cwd".into(), json!(t.info.cwd));
+                    if let Some(name) = t.info.name.as_ref().filter(|n| !n.is_empty()) {
+                        o.insert("name".into(), json!(name));
                     }
-                }
-                if !t.queue.is_empty() {
-                    o.insert("inputs".into(), json!(t.queue));
-                }
-                if let Some(u) = &t.usage {
-                    o.insert("usage".into(), u.to_json());
-                }
-                Value::Object(o)
-            })
-            .collect();
-        drop(inner);
+                    o.insert("launchedAt".into(), json!(t.launched_at));
+                    o.insert("account".into(), json!(t.account));
+                    if let Some(p) = &t.info.launched_by {
+                        o.insert("launchedBy".into(), json!(p));
+                    }
+                    if t.auto_name {
+                        o.insert("autoName".into(), json!(true));
+                    }
+                    if t.tools.visuals {
+                        o.insert("visuals".into(), json!(true));
+                    }
+                    if t.tools.steps {
+                        o.insert("steps".into(), json!(true));
+                    }
+                    if t.tools.no_screen {
+                        o.insert("noScreen".into(), json!(true));
+                    }
+                    if t.tools.table {
+                        o.insert("tables".into(), json!(true));
+                    }
+                    if t.tools.browser {
+                        o.insert("browser".into(), json!(true));
+                    }
+                    if t.tools.g2rusl {
+                        o.insert("g2rusl".into(), json!(true));
+                    }
+                    if t.info.simplify == Some(true) {
+                        o.insert("simplify".into(), json!(true));
+                    }
+                    if t.info.fast == Some(true) {
+                        o.insert("fast".into(), json!(true));
+                    }
+                    if t.info.plan == Some(true) {
+                        o.insert("plan".into(), json!(true));
+                    }
+                    if t.tools.orchestration {
+                        o.insert("orchestration".into(), json!(true));
+                    }
+                    if !t.orchestration.is_default() {
+                        o.insert("switched".into(), json!(t.orchestration));
+                    }
+                    if t.gassho_mode {
+                        o.insert("gasshoMode".into(), json!(true));
+                    }
+                    if t.gassho_told {
+                        o.insert("gasshoTold".into(), json!(true));
+                    }
+                    if let Some(s) = &t.subtask {
+                        o.insert("subtask".into(), json!(s));
+                    }
+                    let permission = match &given {
+                        Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
+                        _ => &t.permission,
+                    };
+                    if !permission.is_unknown() {
+                        o.insert("permission".into(), json!(permission));
+                    }
+                    if let Some(p) = &t.info.profile {
+                        o.insert("profile".into(), json!(crate::chat::word_of(p)));
+                    }
+                    if let Some(at) = t.hibernated {
+                        o.insert("hibernated".into(), json!({ "at": at }));
+                    }
+                    if t.active() || t.was_active {
+                        o.insert("turn".into(), json!(true));
+                        if !t.told.is_empty() {
+                            o.insert("told".into(), json!(t.told));
+                        }
+                    }
+                    if !t.queue.is_empty() {
+                        o.insert("inputs".into(), json!(t.queue));
+                    }
+                    if let Some(u) = &t.usage {
+                        o.insert("usage".into(), u.to_json());
+                    }
+                    Value::Object(o)
+                })
+                .collect()
+        };
         let file = &self.o.file;
         let tmp = PathBuf::from(format!("{}.tmp", file.display()));
         let text = format!("{}\n", stringify_pretty(&Value::Array(list)));
