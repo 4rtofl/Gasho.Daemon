@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::cards::{Order, assistant_for_tests, is_check, tickets};
 use super::check::{MAX_WORDS, answer, check, remembered};
-use super::guide::{EXAMPLES, figure_of, guide};
+use super::guide::{ALL, EXAMPLES, TOPICS, figure_of, guide, read};
 use super::simplify::{TOLD, note, without_note};
 use super::{CHECK, Cards, GUIDE, RULE_TEXT, line_of, placed};
 
@@ -97,6 +97,122 @@ fn the_guide_has_every_part_attribute_function_and_limit_of_the_crate_and_its_ex
     for example in EXAMPLES {
         assert!(guide.contains(example.trim_end()));
         assert!(check(example).is_ok(), "{example}");
+    }
+}
+
+/// What g2_guide says of each topic, by its name.
+fn topics() -> Vec<(&'static str, String)> {
+    TOPICS.iter().map(|t| (t.name, read(Some(t.name)))).collect()
+}
+
+/// Whether `said` has the list of what `about` may be.
+fn lists_the_topics(said: &str) -> bool {
+    TOPICS.iter().map(|t| t.name).chain([ALL]).all(|name| {
+        said.lines()
+            .any(|l| l.starts_with(&format!("- {name}：")) && l.chars().count() > 10)
+    })
+}
+
+#[test]
+fn the_guide_without_about_is_short_and_lists_the_topics() {
+    let short = read(None);
+    let length = short.chars().count();
+    assert!(length <= 7_000, "{length}");
+    assert!(lists_the_topics(&short), "{short}");
+    assert_eq!(
+        TOPICS.iter().map(|t| t.name).chain([ALL]).collect::<Vec<_>>(),
+        ["絵", "立体", "音", "live", "図", "すべて"]
+    );
+    for heading in ["宣言", "式", "関数", "上限", "決まり", "例"] {
+        assert!(short.lines().any(|l| l == format!("## {heading}")), "{heading}");
+    }
+    for part in ["Card", "Slider", "Send", "Each", "If"] {
+        assert!(short.contains(&format!("- <{part}> ")), "{part}");
+    }
+    // `live` is named, and what it gives is left to its topic.
+    for source in ["github(", "session()", "clock(", "sound()"] {
+        assert!(short.contains(source), "{source}");
+    }
+    assert!(!short.contains("checksDone（"));
+    for nothing in ["", "  ", "、", "\u{3000}"] {
+        assert_eq!(read(Some(nothing)), short, "{nothing:?}");
+    }
+}
+
+#[test]
+fn every_part_function_and_line_of_the_whole_guide_is_in_the_short_one_or_in_a_topic() {
+    let (whole, short, topics) = (guide(), read(None), topics());
+    let said = |line: &str| {
+        std::iter::once(&short)
+            .chain(topics.iter().map(|(_, t)| t))
+            .any(|t| t.lines().any(|l| l == line))
+    };
+    for p in PARTS {
+        let line = whole
+            .lines()
+            .find(|l| l.starts_with(&format!("- <{}> ", p.name)))
+            .unwrap_or_else(|| panic!("{} is not in the guide", p.name));
+        assert!(said(line), "{line}");
+    }
+    for f in Function::NAMES {
+        assert!(
+            short.contains(&format!("{f}(")) || topics.iter().any(|(_, t)| t.contains(&format!("{f}("))),
+            "{f}"
+        );
+    }
+    let (written, _) = whole.split_once("\n## 例\n").expect("the examples");
+    for line in written.lines() {
+        assert!(said(line), "{line}");
+    }
+}
+
+#[test]
+fn all_is_the_whole_guide() {
+    assert_eq!(read(Some("すべて")), guide());
+    assert_eq!(read(Some("絵、すべて")), guide());
+}
+
+#[test]
+fn a_topic_that_is_not_there_is_said_with_the_list_of_those_that_are() {
+    for unknown in ["地図", "Canvas", "絵 立体"] {
+        let said = read(Some(unknown));
+        assert!(said.contains(&format!("「{unknown}」")), "{said}");
+        assert!(lists_the_topics(&said), "{said}");
+        assert!(!said.contains("- <"), "{said}");
+    }
+    // Those that are there are still told.
+    let said = read(Some("地図、音"));
+    assert!(said.contains("「地図」") && !said.contains("「音」"), "{said}");
+    assert!(lists_the_topics(&said) && said.contains("- <Note> "), "{said}");
+}
+
+#[test]
+fn several_topics_are_told_at_once_however_they_are_written() {
+    let both = read(Some("絵、立体"));
+    for part in ["- <Canvas> ", "- <Plot> ", "- <Scene> "] {
+        assert!(both.contains(part), "{part}");
+    }
+    assert!(!both.contains("- <Note> "));
+    for same in ["絵,立体", "絵・立体", " 絵 、 立体 ", "絵、立体、絵", "立体、絵"] {
+        assert_eq!(read(Some(same)), both, "{same}");
+    }
+    assert_eq!(read(Some(" LIVE ")), read(Some("live")));
+    // What moves a drawing is told with it, and once.
+    for topic in ["絵", "立体", "絵、立体、live"] {
+        assert_eq!(read(Some(topic)).matches("- clock(速さ)：").count(), 1, "{topic}");
+    }
+    assert!(read(Some("音")).contains("- sound()："));
+}
+
+#[test]
+fn the_examples_of_the_short_guide_and_of_each_topic_pass() {
+    let short = read(None);
+    assert!(short.contains(CHOOSE.trim_end()));
+    assert_eq!(answer(CHOOSE).1["ok"], true);
+    for t in &TOPICS {
+        assert!(read(Some(t.name)).contains(t.example.trim_end()), "{}", t.name);
+        let (said, told) = answer(t.example);
+        assert_eq!(told["ok"], true, "{}: {said}", t.name);
     }
 }
 
@@ -464,6 +580,16 @@ fn the_rule_says_when_not_to_place_a_card_and_in_what_order_to_place_one() {
     assert!(order.is_sorted(), "{order:?}: {RULE_TEXT}");
     for name in [GUIDE, CHECK] {
         assert!(at(name) > order[0], "{name}: {RULE_TEXT}");
+    }
+}
+
+/// 4rtofl/Gasho.Epic#2228: the guide without `about` leaves these out, so the rule names every one of them.
+#[test]
+fn the_rule_tells_to_read_the_topics_of_what_the_card_uses() {
+    let step = &RULE_TEXT[at("(2) g2_guide を呼び")..at("(3) ")];
+    assert!(step.contains("about"), "{step}");
+    for topic in &super::guide::TOPICS {
+        assert!(step.contains(topic.name), "{}: {step}", topic.name);
     }
 }
 

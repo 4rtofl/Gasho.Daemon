@@ -310,8 +310,26 @@ fn the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone() {
     };
     assert_eq!(call(VISUALS, "g2_check", json!({}))["error"]["code"], -32602);
     assert_eq!(call(VISUALS, "g2_guide", json!({}))["error"]["code"], -32602);
-    let guide = call(on, "g2_guide", json!({}))["result"]["content"][0]["text"].clone();
-    assert_eq!(guide, json!(crate::g2::guide::guide()));
+    let guide = |arguments: Value| {
+        let result = call(on, "g2_guide", arguments)["result"].clone();
+        assert_eq!(result["isError"], false);
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let short = guide(json!({}));
+    assert_eq!(short, crate::g2::guide::read(None));
+    assert!(short.chars().count() <= 7_000, "{}", short.chars().count());
+    assert_eq!(guide(json!({ "about": "すべて" })), crate::g2::guide::guide());
+    assert!(guide(json!({ "about": "絵、live" })).contains("- <Canvas> "));
+    let unknown = guide(json!({ "about": "地図" }));
+    assert!(
+        unknown.contains("「地図」") && unknown.contains("- 立体："),
+        "{unknown}"
+    );
+    let listed = ask_of(on, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))["result"]["tools"][2].clone();
+    assert_eq!(listed["name"], "g2_guide");
+    let schema = &listed["inputSchema"];
+    assert_eq!(schema["properties"]["about"]["type"], "string");
+    assert!(schema.get("required").is_none(), "{schema}");
 
     let right = call(on, "g2_check", json!({ "source": crate::g2::tests::CHOOSE }))["result"].clone();
     assert_eq!(right["isError"], false);

@@ -2,20 +2,88 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! What g2_guide says: how G2RUSL is written. The parts, their attributes, the functions, what `live` gives and the
-//! limits are read from the crate's tables, and the figures' shapes from visual_guide's, so that the guide says what
-//! g2_check takes; the rest is prose (the prototype's guide of 4rtofl/Gasho.Daemon#409).
+//! What g2_guide says: how G2RUSL is written. Without `about` it is the short guide, which is enough for a card of
+//! values to change and choose (4rtofl/Gasho.Epic#2228); `about` names the topics that go on from it. The parts, their
+//! attributes, the functions, what `live` gives and the limits are read from the crate's tables, and the figures'
+//! shapes from visual_guide's, so that the guide says what g2_check takes; the rest is prose (the prototype's guide of
+//! 4rtofl/Gasho.Daemon#409).
 use g2rusl::catalog::{Attribute, Function, GITHUB, Group, Holds, PARTS, Part, SESSION, Takes, Within};
 use g2rusl::limits;
 
 use crate::visuals;
 
-/// The texts it ends with: the crate's own fixtures, so that they stay ones that pass.
+/// The texts the whole guide ends with, the first of them the short one's: the crate's own fixtures, as the topics'
+/// examples are, so that they stay ones that pass.
 pub(crate) const EXAMPLES: [&str; 3] = [
     include_str!("../../../g2rusl/fixtures/good/choose.g2"),
     include_str!("../../../g2rusl/fixtures/good/sun.g2"),
     include_str!("../../../g2rusl/fixtures/good/seq.g2"),
 ];
+
+/// The groups of parts, in the order the whole guide tells them, and those the short guide has.
+const GROUPS: [Group; 7] = [
+    Group::Show,
+    Group::Act,
+    Group::Draw,
+    Group::Solid,
+    Group::Sound,
+    Group::Figure,
+    Group::Repeat,
+];
+const BASIC: [Group; 3] = [Group::Show, Group::Act, Group::Repeat];
+
+/// What `about` may name: what the short guide leaves out.
+pub(crate) struct Topic {
+    pub name: &'static str,
+    /// When to read it.
+    when: &'static str,
+    /// Its parts.
+    group: Option<Group>,
+    /// What `live` gives that goes with them.
+    lives: &'static [Live],
+    pub example: &'static str,
+}
+
+pub(crate) const TOPICS: [Topic; 5] = [
+    Topic {
+        name: "絵",
+        when: "形・位置・動きを絵で見せるとき（Canvas の図解や、押して選ぶ絵）と、値につれて変わるグラフを描くとき（Plot）",
+        group: Some(Group::Draw),
+        lives: &[Live::Clock],
+        example: include_str!("../../../g2rusl/fixtures/good/retry.g2"),
+    },
+    Topic {
+        name: "立体",
+        when: "奥行きのある形や向きを、回して見せるとき（Scene）",
+        group: Some(Group::Solid),
+        lives: &[Live::Clock],
+        example: include_str!("../../../g2rusl/fixtures/good/helix.g2"),
+    },
+    Topic {
+        name: "音",
+        when: "音を鳴らして聞かせるとき（Sound と Note）",
+        group: Some(Group::Sound),
+        lives: &[Live::Sound],
+        example: include_str!("../../../g2rusl/fixtures/good/beats.g2"),
+    },
+    Topic {
+        name: "live",
+        when: "プルリクエスト・CI・この会話のセッションの、いまの値を出すとき",
+        group: None,
+        lives: &Live::ALL,
+        example: include_str!("../../../g2rusl/fixtures/good/live.g2"),
+    },
+    Topic {
+        name: "図",
+        when: "gasho-ui の図（StatCard・BarChart・DataTable など）を、カードの値につなげて出すとき",
+        group: Some(Group::Figure),
+        lives: &[],
+        example: include_str!("../../../g2rusl/fixtures/good/explore.g2"),
+    },
+];
+
+/// What `about` names the whole guide by.
+pub(crate) const ALL: &str = "すべて";
 
 const DECLARATIONS: &str = r#"# G2RUSL の書き方
 
@@ -232,35 +300,25 @@ pub(crate) fn figure_of(name: &str) -> Option<&'static visuals::CatalogEntry> {
     visuals::CATALOG.iter().find(|e| e.id == id || e.id == long)
 }
 
-fn parts() -> String {
-    let mut out = String::from("\n## 部品（* は必ず書く）\n");
-    for group in [
-        Group::Show,
-        Group::Act,
-        Group::Draw,
-        Group::Solid,
-        Group::Sound,
-        Group::Figure,
-        Group::Repeat,
-    ] {
-        let (title, notes) = about(group);
-        let shared = shared(group);
-        out.push_str(&format!("### {title}\n"));
-        for p in of(group) {
-            out.push_str(&line(p, &shared));
-            out.push('\n');
-        }
-        if !shared.is_empty() {
-            out.push_str(&shared_line(group, &shared));
-        }
-        for p in of(group).filter(|p| p.within == Within::Anywhere) {
-            out.push_str(&placed(p.name));
-        }
-        out.push_str(notes);
-        if group == Group::Figure {
-            for (p, e) in of(group).filter_map(|p| Some((p, figure_of(p.name)?))) {
-                out.push_str(&format!("  - {}：{}。{}\n", p.name, e.shows, e.shape));
-            }
+/// The parts of a group: their lines, and what is said of them.
+fn parts(group: Group) -> String {
+    let (title, notes) = about(group);
+    let shared = shared(group);
+    let mut out = format!("### {title}\n");
+    for p in of(group) {
+        out.push_str(&line(p, &shared));
+        out.push('\n');
+    }
+    if !shared.is_empty() {
+        out.push_str(&shared_line(group, &shared));
+    }
+    for p in of(group).filter(|p| p.within == Within::Anywhere) {
+        out.push_str(&placed(p.name));
+    }
+    out.push_str(notes);
+    if group == Group::Figure {
+        for (p, e) in of(group).filter_map(|p| Some((p, figure_of(p.name)?))) {
+            out.push_str(&format!("  - {}：{}。{}\n", p.name, e.shows, e.shape));
         }
     }
     out
@@ -273,15 +331,43 @@ fn fields(of: &[(&str, Takes)]) -> String {
         .join("・")
 }
 
-fn lives() -> String {
-    format!(
-        "  - github(\"所有者/リポジトリ#番号\")：プルリクエスト。{}。state は \"open\"|\"closed\"|\"merged\"、checks は \"pending\"|\"success\"|\"failure\"。画面には日本語に言い換えて出す\n\
-         \x20 - session()：この会話のセッション。{}\n\
-         \x20 - clock(速さ)：動きの元になる数。0 から始まり、1 秒に「速さ」だけ進む（live t = clock(moving ? 1 : 0)）\n\
-         \x20 - sound()：いま鳴っている位置（秒）。止まっているときは 0\n",
-        fields(GITHUB),
-        fields(SESSION),
-    )
+/// What `live` is given from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Live {
+    Github,
+    Session,
+    Clock,
+    Sound,
+}
+
+impl Live {
+    const ALL: [Live; 4] = [Live::Github, Live::Session, Live::Clock, Live::Sound];
+
+    /// As it is written.
+    fn call(self) -> &'static str {
+        match self {
+            Live::Github => "github(\"所有者/リポジトリ#番号\")",
+            Live::Session => "session()",
+            Live::Clock => "clock(速さ)",
+            Live::Sound => "sound()",
+        }
+    }
+
+    /// Its line: what it gives.
+    fn line(self) -> String {
+        let gives = match self {
+            Live::Github => format!(
+                "プルリクエスト。{}。state は \"open\"|\"closed\"|\"merged\"、checks は \"pending\"|\"success\"|\"failure\"。画面には日本語に言い換えて出す",
+                fields(GITHUB)
+            ),
+            Live::Session => format!("この会話のセッション。{}", fields(SESSION)),
+            Live::Clock => {
+                "動きの元になる数。0 から始まり、1 秒に「速さ」だけ進む（live t = clock(moving ? 1 : 0)）".into()
+            }
+            Live::Sound => "いま鳴っている位置（秒）。止まっているときは 0".into(),
+        };
+        format!("  - {}：{gives}\n", self.call())
+    }
 }
 
 /// A function as it is called: what it takes ("?" where it may be left out), and what it gives.
@@ -323,18 +409,109 @@ fn sizes() -> String {
     )
 }
 
-/// What g2_guide says.
-pub fn guide() -> String {
+fn examples(of: &[&str]) -> String {
+    let all: Vec<&str> = of.iter().map(|e| e.trim_end()).collect();
+    format!("\n## 例\n{}\n", all.join("\n\n"))
+}
+
+/// The guide with these `lives` under the declarations, these groups of parts and these examples.
+fn written(lives: &str, groups: &[Group], of: &[&str]) -> String {
     let mut out = String::from(DECLARATIONS);
-    out.push_str(&lives());
+    out.push_str(lives);
     out.push_str(EXPRESSIONS);
     out.push_str(&functions());
-    out.push_str(&parts());
+    out.push_str("\n## 部品（* は必ず書く）\n");
+    out.extend(groups.iter().map(|g| parts(*g)));
     out.push_str(&sizes());
     out.push_str("\n## 決まり\n");
     out.push_str(RULES);
-    out.push_str("\n## 例\n");
-    out.push_str(&EXAMPLES.map(str::trim_end).join("\n\n"));
-    out.push('\n');
+    out.push_str(&examples(of));
     out
+}
+
+/// The whole guide.
+pub fn guide() -> String {
+    let lives: String = Live::ALL.map(Live::line).concat();
+    written(&lives, &GROUPS, &EXAMPLES)
+}
+
+/// The short guide: what every card needs, and the topics that go on from it.
+fn short() -> String {
+    let lives = format!(
+        "  - {}。項目と使い方は、about の live\n",
+        Live::ALL.map(Live::call).join("・")
+    );
+    format!(
+        "{}\n## 続き\nここに無い部品を使うなら、書く前に、about に次の名前を渡して読む（「絵、live」のように、いくつでも渡せる）。\n{}",
+        written(&lives, &BASIC, &EXAMPLES[..1]),
+        index()
+    )
+}
+
+/// What `about` may be, each with when to read it.
+fn index() -> String {
+    let mut out: String = TOPICS.iter().map(|t| format!("- {}：{}\n", t.name, t.when)).collect();
+    out.push_str(&format!("- {ALL}：基本の書き方と、上の全部を 1 度に読むとき（長い）\n"));
+    out
+}
+
+/// What these topics say, in one: their parts, what `live` gives for them, and their examples.
+fn told(topics: &[&Topic]) -> String {
+    let names: Vec<&str> = topics.iter().map(|t| t.name).collect();
+    let mut out = format!(
+        "# G2RUSL の書き方の続き：{}\n\n基本の書き方（about を省いた {}）の続き。* は必ず書く\n\n",
+        names.join("・"),
+        super::GUIDE
+    );
+    out.extend(topics.iter().filter_map(|t| t.group).map(parts));
+    let lives: String = Live::ALL
+        .into_iter()
+        .filter(|l| topics.iter().any(|t| t.lives.contains(l)))
+        .map(Live::line)
+        .collect();
+    if !lives.is_empty() {
+        out.push_str(&format!("### live の元（live 名前 = 元）\n{lives}"));
+    }
+    out.push_str(&examples(&topics.iter().map(|t| t.example).collect::<Vec<_>>()));
+    out
+}
+
+/// What g2_guide says, given the topics to read (`about`, several of them apart by 「、」「,」「・」) or nothing. What is
+/// no topic is said, with the list of those there are, before what the others say.
+pub fn read(about: Option<&str>) -> String {
+    let asked: Vec<&str> = about
+        .unwrap_or_default()
+        .split(['、', ',', '・'])
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .collect();
+    if asked.is_empty() {
+        return short();
+    }
+    let is = |name: &str, a: &str| a.to_lowercase() == name;
+    let unknown: Vec<String> = asked
+        .iter()
+        .filter(|a| !is(ALL, a) && !TOPICS.iter().any(|t| is(t.name, a)))
+        .map(|a| format!("「{a}」"))
+        .collect();
+    let topics: Vec<&Topic> = TOPICS.iter().filter(|t| asked.iter().any(|a| is(t.name, a))).collect();
+    let mut out = String::new();
+    if !unknown.is_empty() {
+        out.push_str(&format!(
+            "{}という項目はありません。about に渡せるのは、次の項目です（省くと、基本の書き方）。\n{}",
+            unknown.concat(),
+            index()
+        ));
+    }
+    let said = if asked.iter().any(|a| is(ALL, a)) {
+        guide()
+    } else if topics.is_empty() {
+        return out;
+    } else {
+        told(&topics)
+    };
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out + &said
 }
