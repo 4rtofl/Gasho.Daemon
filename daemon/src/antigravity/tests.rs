@@ -2797,6 +2797,92 @@ async fn while_replies_are_to_be_simple_a_note_goes_after_each_message_and_is_no
     assert_eq!(by_person, ["一つめ", "二つめ", "/compact", "三つめ"]);
 }
 
+// ---- the Gassho mode (4rtofl/Gasho.Daemon#651) ----
+
+/// The texts of the blocks of the last prompt sent, of an input of `text` with `gasshoMode: on`.
+async fn sent_in_the_mode(s: &Setup, id: &str, text: &str, on: Option<bool>) -> Vec<String> {
+    let n = s.agy.received("session/prompt").len();
+    let input = AgyInput {
+        gassho_mode: on,
+        ..said(text)
+    };
+    assert!(s.sessions.input(id, input, &AgySwitch::default()).await.ok);
+    until(|| s.agy.received("session/prompt").len() == n + 1).await;
+    s.idle(id).await;
+    let sent = s.agy.received("session/prompt")[n]["params"]["prompt"].clone();
+    let texts = sent.as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap());
+    texts.map(String::from).collect()
+}
+
+#[tokio::test]
+async fn in_the_gassho_mode_a_note_goes_after_each_message_but_a_command_and_is_not_shown() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let note = crate::gassho_mode::note_on();
+    assert!(note.starts_with("<gasho-note kind=\"gassho-mode\">"));
+    assert_eq!(sent_in_the_mode(&s, &id, "はじめ", None).await, ["はじめ"]);
+    assert_eq!(sent_in_the_mode(&s, &id, "一つめ", Some(true)).await, ["一つめ", &note]);
+    assert_eq!(sent_in_the_mode(&s, &id, "二つめ", None).await, ["二つめ", &note]);
+    assert_eq!(sent_in_the_mode(&s, &id, "/compact", Some(true)).await, ["/compact"]);
+    assert_eq!(sent_in_the_mode(&s, &id, "三つめ", Some(false)).await, ["三つめ"]);
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["はじめ", "一つめ", "二つめ", "/compact", "三つめ"]);
+}
+
+#[tokio::test]
+async fn a_session_started_in_the_gassho_mode_is_told_from_its_first_message() {
+    let s = Setup::new();
+    for on in [true, false] {
+        let options = StartOptions {
+            gassho_mode: on,
+            ..StartOptions::default()
+        };
+        let (id, _) = s
+            .sessions
+            .start(&s.cwd, None, None, None, None, None, false, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            sent_in_the_mode(&s, &id, "一つめ", None).await.len(),
+            if on { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_read_back_from_the_agent_is_without_the_notes_of_the_gassho_mode() {
+    const PAST: &str = "11111111-1111-4111-8111-111111111111";
+    let s = Setup::new();
+    s.launch().await;
+    let (on, simple) = (crate::gassho_mode::note_on(), crate::g2::simplify::note());
+    s.agy.keep(
+        PAST,
+        &s.cwd,
+        "前の会話",
+        vec![
+            ("user", "前の質問"),
+            ("user", &simple),
+            ("user", &on),
+            ("agent", "答え"),
+        ],
+    );
+    s.sessions.history(&s.cwd, false).await;
+    let id = s.sessions.reopen(PAST, &|_| false, None).await.unwrap();
+    until(|| s.texts(&id).iter().any(|(r, _)| *r == Assistant)).await;
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["前の質問"]);
+}
+
 /// 4rtofl/Gasho.Daemon#410: a prompt's answer and what the agent says come on tasks of their own.
 #[tokio::test]
 async fn what_a_session_appends_waits_for_what_it_appended_before() {

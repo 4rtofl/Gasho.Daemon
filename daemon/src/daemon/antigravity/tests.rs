@@ -448,7 +448,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "plan", "goal", "orchestration", "chat"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "simplify", "gasshoMode", "plan", "goal", "orchestration", "chat"] })
         );
     }
     let r = ask(
@@ -467,6 +467,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             account: None,
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -755,6 +756,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
             "files",
             "skills",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -784,6 +786,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         files: None,
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -958,6 +961,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
             "files",
             "skills",
             "simplify",
+            "gasshoMode",
             "plan",
             "goal",
             "orchestration",
@@ -1002,6 +1006,7 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
         }]),
         via: None,
         simplify: None,
+        gassho_mode: None,
         plan: None,
         goal: None,
         orchestration: None,
@@ -1102,6 +1107,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             account: account.map(String::from),
             tables: None,
             g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -3065,9 +3071,32 @@ async fn an_input_puts_antigravity_and_qwen_code_in_plan_gives_them_a_goal_and_q
 
 #[test]
 fn qwen_codes_operations_have_plan_and_a_goal_but_no_orchestration() {
-    use gasho_protocol::AgentOperation::{Effort, Files, Goal, Plan, Simplify, Skills};
+    use gasho_protocol::AgentOperation::{Effort, Files, GasshoMode, Goal, Plan, Simplify, Skills};
     assert_eq!(
         super::qwen_operations(None),
-        [Effort, Files, Skills, Simplify, Plan, Goal]
+        [Effort, Files, Skills, Simplify, GasshoMode, Plan, Goal]
     );
+}
+
+// 4rtofl/Gasho.Daemon#651: from the message of the screen to the agent, for both agents.
+#[tokio::test]
+async fn the_gassho_mode_asked_for_on_the_screen_reaches_antigravity_and_qwen_code() {
+    for agent in ["antigravity", "qwen"] {
+        let f = Fixture::with_qwen();
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        d.refresh_qwen().await;
+        let launch = json!({ "type": "session.launch", "requestId": "l", "cwd": f.folder, "agent": agent });
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        assert_eq!(r["ok"], true, "{r}");
+        for (text, on) in [("一つめ", true), ("二つめ", false)] {
+            let n = f.agy.received("session/prompt").len();
+            let input = json!({ "type": "session.input", "requestId": "i", "sessionId": r["sessionId"], "text": text, "gasshoMode": on });
+            let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(input).unwrap()).await;
+            assert_eq!(r["ok"], true, "{r}");
+            until(|| f.agy.received("session/prompt").len() == n + 1).await;
+            let blocks = f.agy.received("session/prompt")[n]["params"]["prompt"].clone();
+            let noted = blocks.as_array().unwrap().last().unwrap()["text"] == json!(crate::gassho_mode::note_on());
+            assert_eq!(noted, on, "{agent}: {blocks}");
+        }
+    }
 }

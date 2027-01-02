@@ -1863,6 +1863,27 @@ async fn while_replies_are_to_be_simple_a_note_goes_to_codex_acp_after_the_messa
     assert_eq!(last_prompt(&s.acp).len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#651
+#[tokio::test]
+async fn the_fork_of_a_session_over_codex_acp_in_the_gassho_mode_is_in_it_too() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let on = AgyInput {
+        gassho_mode: Some(true),
+        ..input("一つめ")
+    };
+    let note = json!(crate::gassho_mode::note_on());
+    assert!(s.sessions.input(&id, on, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    s.idle(&id).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(s.said_by(&fork, TranscriptEntryRole::User), ["一つめ"]);
+    s.send(&fork, "二つめ").await;
+    until(|| s.texts(&fork).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
+}
+
 // 4rtofl/Gasho.Daemon#530.
 #[tokio::test]
 async fn a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {

@@ -942,8 +942,8 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
  * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
- * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take
- * session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
+ * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its
+ * sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
  * CatalogModel's of Claude Code).
  */
 export type AgentOperation =
@@ -952,6 +952,7 @@ export type AgentOperation =
   | "ultracode"
   | "fast"
   | "simplify"
+  | "gasshoMode"
   | "plan"
   | "goal"
   | "orchestration"
@@ -5188,10 +5189,11 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export type SwitchField = "model" | "effort" | "ultracode" | "fast" | "plan" | "goal" | "orchestration";
 
 /**
- * What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified
- * (session.input's `simplify`).
+ * What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified
+ * (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's
+ * `gasshoMode`).
  */
-export type InputFeature = SwitchField | "files" | "simplify";
+export type InputFeature = SwitchField | "files" | "simplify" | "gasshoMode";
 
 /** A model as Claude Code's /model picker names it on a working server ("Opus 5.5"; for "default", the model it stands for). */
 export interface ModelOption {
@@ -5257,6 +5259,8 @@ export type SessionCommand =
    * orchestration_* tools of Gasho's MCP server, and the rule on them), kept with the session as `tables` is; for Claude
    * Code, Codex and Antigravity. Absent, it is not given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says
    * canLaunchOrchestration: an older one refuses a session.launch with it.
+   * `gasshoMode`: start the session in the Gassho mode (session.input's `gasshoMode`). Absent, it is not in it. Only to
+   * a gasho-daemon whose `features` has it.
    */
   | {
       type: "session.launch";
@@ -5271,6 +5275,7 @@ export type SessionCommand =
       tables?: boolean;
       g2rusl?: boolean;
       orchestration?: boolean;
+      gasshoMode?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -5333,6 +5338,10 @@ export type SessionCommand =
    * interactive cards, and shorter texts (4rtofl/Gasho.Epic#1460). As it was when absent. It is this session's alone,
    * kept while it hibernates; a new session and a fork begin without it. What the agent is told is not shown as the
    * person's message. Only to an agent whose `operations` has it.
+   * `gasshoMode`: from this input on, the agent's replies have no emoji for decoration but one 🙏, where they ask
+   * something of the person (true), or are as they were before (false) (4rtofl/Gasho.Epic#2263). As it was when absent.
+   * It is this session's alone, kept while it hibernates and in its forks. What the agent is told is not shown as the
+   * person's message. Only to an agent whose `operations` has it.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -5346,6 +5355,7 @@ export type SessionCommand =
       ultracode?: boolean;
       fast?: boolean;
       simplify?: boolean;
+      gasshoMode?: boolean;
       plan?: boolean;
       goal?: boolean;
       orchestration?: boolean;
