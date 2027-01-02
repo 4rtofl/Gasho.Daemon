@@ -232,8 +232,15 @@ priv fn keep_accounts(mut d: gasho.daemon.Daemon, c: Codex) needs { std.sys.Fs, 
     if known == d.codex.accounts { return }
     d.codex.accounts = known.clone()
     let commands: Vec<gasho.codex.sessions.AccountCommand> = Vec.new()
-    for id in ids {
-        let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), d.accounts.book.prepare(.Codex, id))
+    // An account the saved list lost may still have an app-server gasho-daemon started: it can be stopped (the Rust
+    // version makes the command from the id alone).
+    let all: Vec<str> = ids.clone()
+    for id in gasho.codex.server.StartedServers.load(gasho.util.join(d.cfg.state_dir, "codex-app-servers.json")).accounts() {
+        if !all.contains(id.clone()) { all.push(id.clone()) }
+    }
+    for id in all {
+        let account = if ids.contains(id.clone()) { d.accounts.book.prepare(.Codex, id) } else { d.accounts.book.env(.Codex, id) }
+        let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), account)
         let start: Vec<str> = [d.cfg.codex_bin.clone(), "app-server".clone(), "daemon".clone(), "start".clone()]
         let stop: Vec<str> = [d.cfg.codex_bin.clone(), "app-server".clone(), "daemon".clone(), "stop".clone()]
         let link: Option<(str, str)> = if id == gasho.accounts.HOME { .None } else { .Some((d.accounts.book.home_dir(.Codex), d.accounts.book.dir(.Codex, id))) }
