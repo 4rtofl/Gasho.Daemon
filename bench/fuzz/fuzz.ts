@@ -148,6 +148,8 @@ const TARGETS: Record<string, Target> = {
       fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ name: "fuzz", socket: path.join(dir, "s.sock"), file: "/bin/sh", args: ["-c", "cat in; sleep 30"], cwd: dir, env, cols: 80, rows: 24 }));
       const proc = spawn(path.join(impl.bin, "gasho-terminal-host"), [path.join(dir, "c.json")], { cwd: dir, env, stdio: "ignore" });
       try {
+        // Until the host listens: on a busy machine a single try a moment after the start finds no socket yet.
+        for (let tries = 0; !fs.existsSync(path.join(dir, "s.sock")) && tries < 1000 && proc.exitCode === null && proc.signalCode === null; tries++) await sleep(10);
         await sleep(100);
         const answered = await new Promise<boolean>((resolve) => {
           const s = net.connect(path.join(dir, "s.sock"));
@@ -222,12 +224,14 @@ const results: Record<string, Done> = {};
 let bad = 0;
 for (const name of values.target ? values.target.split(",") : Object.keys(TARGETS)) {
   const began = Date.now();
-  const deadline = values.seconds ? began + Number(values.seconds) * 1000 : undefined;
+  // From the first input, so that a slow start of the gasho-daemon on a busy machine does not use the target's time.
+  let deadline: number | undefined;
   const rnd = random(Number(values.seed));
   const done: Done = (results[name] = { inputs: 0, seconds: 0, findings: [] });
   for (;;) {
     const before = done.inputs;
     const more: More = (i) => {
+      if (values.seconds) deadline ??= Date.now() + Number(values.seconds) * 1000;
       const on = deadline ? Date.now() < deadline : before + i < Number(values.iterations);
       if (on) done.inputs = before + i + 1;
       return on;
