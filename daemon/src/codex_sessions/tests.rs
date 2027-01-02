@@ -5626,3 +5626,30 @@ async fn a_hibernated_thread_shows_no_problem_and_is_probed_again_once_it_is_awa
     t.sessions.hibernate_idle(0).await;
     assert_eq!(t.info().sandbox_problem, None);
 }
+
+#[tokio::test]
+async fn a_problem_from_before_the_connection_ended_goes_even_when_the_probe_after_it_tells_nothing() {
+    for again in ["no answer", "an error", "something else"] {
+        let mut t = probing("workspaceWrite");
+        t.sessions = CodexSessions::new(CodexOptions {
+            probe_sandbox: true,
+            sandbox_probe_timeout: Duration::from_secs(1),
+            ..t.options()
+        });
+        ends(&t, 1, DENIED);
+        t.launch().await;
+        until_denied(&t).await;
+        match again {
+            "no answer" => t.server.hold(EXEC),
+            "an error" => t.server.handle(EXEC, |_, _| Err("not now".into())),
+            _ => ends(&t, 1, "something else"),
+        }
+        t.server.drop_clients();
+        until("the end of the connection", 5000, || t.info().sandbox_problem.is_none()).await;
+        // Loaded again in the same sandbox.
+        until_probed(&t, 2).await;
+        pause(if again == "no answer" { 1200 } else { 100 }).await;
+        assert_eq!(t.info().status, SessionStatus::Idle, "{again}");
+        assert_eq!(t.info().sandbox_problem, None, "{again}");
+    }
+}

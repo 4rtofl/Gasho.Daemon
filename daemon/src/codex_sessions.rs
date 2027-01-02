@@ -2572,6 +2572,8 @@ impl CodexSessions {
                 t.pending.clear();
                 t.turn_id = None;
                 t.stop_resume_retry();
+                // Probed again once it is loaded again: until that tells, nothing is known of its sandbox.
+                t.forget_sandbox_check();
             }
             account
         };

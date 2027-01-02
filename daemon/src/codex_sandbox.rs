@@ -49,6 +49,10 @@ const BWRAP_LINE: [&str; 5] = [
     "can't mount",
 ];
 
+/// What such a line has when bubblewrap had started, and could not run the command or go to its folder: not the
+/// sandbox's failure, whatever the reason.
+const COMMAND_LINE: [&str; 2] = ["execvp", "chdir"];
+
 /// The sandbox of a thread of Codex's app-server: `sandbox` of the answer to thread/start, `sandboxPolicy` of its
 /// settings (as Access::of_codex reads them).
 pub fn policy_of(settings: &Value) -> Option<Value> {
@@ -86,9 +90,11 @@ pub fn classify(exit_code: i32, stderr: &str) -> Option<SandboxProblem> {
     let kind = if said.contains(SETUP) {
         SandboxProblemKind::Setup
     } else if BWRAP.iter().any(|s| said.contains(s))
-        || said
-            .lines()
-            .any(|l| l.contains("bwrap:") && BWRAP_LINE.iter().any(|s| l.contains(s)))
+        || said.lines().any(|l| {
+            l.contains("bwrap:")
+                && BWRAP_LINE.iter().any(|s| l.contains(s))
+                && !COMMAND_LINE.iter().any(|s| l.contains(s))
+        })
     {
         SandboxProblemKind::Bwrap
     } else {
@@ -239,6 +245,20 @@ mod tests {
             assert_eq!(classify(1, stderr), None, "{stderr}");
             assert_eq!(Probed::of(1, stderr), Probed::Unknown, "{stderr}");
         }
+    }
+
+    #[test]
+    fn a_command_or_folder_that_bubblewrap_may_not_use_is_no_problem_of_the_sandbox() {
+        for stderr in [
+            "bwrap: execvp /bin/true: Permission denied",
+            "bwrap: Can't chdir to /work: Permission denied",
+        ] {
+            assert_eq!(classify(1, stderr), None, "{stderr}");
+            assert_eq!(Probed::of(1, stderr), Probed::Unknown, "{stderr}");
+        }
+        // Another line may still say that the sandbox failed.
+        let both = "bwrap: Can't chdir to /work: Permission denied\nbwrap: setting up uid map: Permission denied";
+        assert_eq!(kind(both), Some(SandboxProblemKind::Bwrap));
     }
 
     #[test]

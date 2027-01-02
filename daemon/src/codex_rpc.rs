@@ -206,7 +206,14 @@ impl CodexRpc {
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
+        {
+            let mut waiting = self.waiting.lock().unwrap();
+            // It may have ended since: on_close fails what waits only once, under this lock.
+            if !self.open() {
+                return Err(RpcError::Closed("Codex との接続が切れました。".into()));
+            }
+            waiting.insert(id, tx);
+        }
         let mut waits = Waits {
             rpc: self,
             id,
