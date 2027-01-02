@@ -68,20 +68,29 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
     owned(handle).map(File::from)
 }
 
-/// Opens the folder `dir`, if it is no link, this user's own, and lets in nobody else. Until what this gives is closed,
-/// nobody removes or renames it, and so none puts another in its place.
+/// Opens the folder `dir`, or the link to one itself. Until what this gives is closed, nobody removes or renames it, and so
+/// none puts another in its place.
+pub fn hold_dir(dir: &Path) -> io::Result<File> {
+    hold(dir, 0)
+}
+
+fn hold(dir: &Path, rights: u32) -> io::Result<File> {
+    OpenOptions::new()
+        // Who may only look at the folder, and not at what is in it, keeps nobody from removing it.
+        .access_mode(rights | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)
+}
+
+/// As `hold_dir`, if it is no link, this user's own, and lets in nobody else.
 pub fn hold_private_dir(dir: &Path) -> io::Result<File> {
     use std::os::windows::fs::MetadataExt;
     let refused = |why: &str| {
         let text = format!("the folder {} {why}", dir.display());
         Err(io::Error::new(io::ErrorKind::PermissionDenied, text))
     };
-    let held = OpenOptions::new()
-        // Who may only look at the folder, and not at what is in it, keeps nobody from removing it.
-        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(dir)?;
+    let held = hold(dir, READ_CONTROL)?;
     if held.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return refused("is a link");
     }
@@ -337,20 +346,16 @@ pub fn id_of(file: &File) -> io::Result<(u64, u64)> {
 
 /// As `id_of`, of what is at `path` (a link itself, not where it leads).
 pub fn id_at(path: &Path) -> io::Result<(u64, u64)> {
-    let file = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    id_of(&file)
+    id_of(&pin(path)?)
 }
 
-/// As `id_of`, of the folder `dir`, or of the one that it leads to.
-pub fn id_of_dir(dir: &Path) -> io::Result<(u64, u64)> {
-    let dir = OpenOptions::new()
+/// Opens what is at `path` (a link itself) to know it again by `id_of`: until this is closed, no other gets its number, even
+/// once it is gone. It keeps nobody from anything.
+pub fn pin(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(dir)?;
-    id_of(&dir)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 /// The permissions of a file, as chmod takes them: Windows has none of them, and a file is its user's to read and

@@ -122,6 +122,8 @@ struct Inner {
     /// The process that opened it.
     pid: u32,
     writer: Mutex<Writer>,
+    /// Locked only to look at the folder.
+    folder: Mutex<Folder>,
     /// The file `writer` writes to, for a panic that cannot have `writer`. Locked only to read or change it. It has the
     /// next one before `writer` lets go of the one before: whoever has a file here has it locked (lock.rs).
     spare: Mutex<Option<Arc<File>>>,
@@ -131,7 +133,6 @@ struct Inner {
 
 #[derive(Default)]
 struct Writer {
-    folder: Folder,
     /// While no other can be opened, the one that is done.
     open: Option<Open>,
     /// When the next segment could not be opened, if none was since.
@@ -184,6 +185,7 @@ impl Log {
             os,
             pid: std::process::id(),
             writer: Mutex::default(),
+            folder: Mutex::default(),
             spare: Mutex::default(),
             dropped: AtomicU64::new(0),
             sweeper: Mutex::default(),
@@ -409,7 +411,7 @@ impl Inner {
             return Ok(false);
         }
         step("switching");
-        let opened = self.open_segment(w, now);
+        let opened = self.open_segment(now);
         step("opened");
         match opened {
             Ok(open) => {
@@ -448,14 +450,10 @@ impl Inner {
     }
 
     /// Goes on with the newest segment that no process writes, if it is of today and not full; else makes the next.
-    fn open_segment(&self, w: &mut Writer, now: i64) -> io::Result<Open> {
+    fn open_segment(&self, now: i64) -> io::Result<Open> {
         let dir = &self.options.dir;
-        let Writer { folder, open, .. } = w;
-        // No other is put in its place before the end, if it was not known.
-        let _held = folder.ready(dir, || {
-            open.as_ref()
-                .is_some_and(|open| is_at(&open.file, &open.path).unwrap_or(false))
-        })?;
+        // On Windows, no other is put in its place before the end.
+        let _held = lock(&self.folder).ready(dir)?;
         // Locked until the segment is, at the end: no other process is given its number, and none is compressed meanwhile.
         let gate = open_gate(dir, NEW)?;
         wait(&gate, self.os.try_lock)?;
@@ -527,6 +525,9 @@ impl Inner {
 
     fn sweep(&self) -> io::Result<SweepReport> {
         let of = &self.options;
+        // What is not written to is not changed either, and no other is put in its place before the end.
+        #[cfg(windows)]
+        let _held = lock(&self.folder).hold(&of.dir)?;
         sweep(&of.dir, &of.limits, of.clock.now_ms(), self.os.try_lock)
     }
 
