@@ -918,6 +918,67 @@ export interface MonitorSample {
   net?: { rxBytesPerSec: Int; txBytesPerSec: Int; interfaces?: MonitorNet[] };
 }
 
+/** Whose log to read (log.get, 4rtofl/Gasho.Epic#2233): a gasho-daemon's, the Gasho server's own, or a gasho-senju's. */
+export type LogTarget = "daemon" | "hub" | "senju";
+
+/** How bad a line of a log is, the worst first. */
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+/** A line of a log. Secrets are hidden in it, and what came from outside (conversations, hooks, plugins) was never in it. */
+export interface LogLine {
+  /** When it was written (ms since the epoch, the clock of the machine that wrote it). */
+  at: Int;
+  level: LogLevel;
+  /** The part of the program that wrote it ("hub_client"). */
+  source?: string;
+  /** Up to 8 KiB, with line breaks. */
+  text: string;
+}
+
+/**
+ * What to read of a log (log.get): the newest lines first, and of those only the ones that every part here lets through.
+ * It names no file and no folder: whoever has the log reads its own, and nothing else.
+ */
+export interface LogQuery {
+  /** Where to go on: the `cursor` of the page before, with the rest of the query as it was. Absent: from the newest line. */
+  cursor?: string;
+  /**
+   * Only lines from `since` on and before `until` (ms since the epoch). The days a person picks are the screen's to turn
+   * into times.
+   */
+  since?: Int;
+  until?: Int;
+  /** Only lines at least this bad. */
+  level?: LogLevel;
+  /** Only lines with this in their text or their source, in any case of its ASCII letters. Up to 200 characters. */
+  text?: string;
+  /** The most lines to send: 1 to 500. One outside is taken as the nearest. */
+  limit: Int;
+}
+
+/**
+ * Why no lines are sent (LogPage.reason). offline: whose log it is is not connected. unsupported: it does not read its log
+ * for others (an older version: canReadLogs). invalid: the query, or whom it names, is none. off: it writes no log
+ * (GASHO_DAEMON_RUNLOG=off). unreadable: its files could not be read. timeout: it took too long, or has too many to answer.
+ */
+export type LogRefusal = "offline" | "unsupported" | "invalid" | "off" | "unreadable" | "timeout";
+
+/** A page of a log (log.page): about 64 KiB of text at most, which is half a MiB as JSON at worst. */
+export interface LogPage {
+  /** The newest first. May be empty while there is a `cursor`: nothing was found in the part that was looked through. */
+  lines: LogLine[];
+  /**
+   * Where the next page goes on, towards the older lines; absent: there is nothing older. It says a place in the log, and
+   * nothing of the machine.
+   */
+  cursor?: string;
+  /** How many lines and files were passed over because they could not be read. Absent: none. */
+  skipped?: Int;
+  /** Refused, then with no lines: why, for people, and as one of LogRefusal. */
+  error?: string;
+  reason?: LogRefusal;
+}
+
 /**
  * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
  * (`qwen --acp`).
@@ -1431,6 +1492,11 @@ export interface MachineInfo {
    * older one, and from an older Gasho server.
    */
   canMonitor?: boolean;
+  /**
+   * Whether gasho-daemon sends its log (log.get with the target "daemon", 4rtofl/Gasho.Epic#2233). Absent from an older
+   * one, and from an older Gasho server: then send no log.get for it.
+   */
+  canReadLogs?: boolean;
   /** Whether gasho-daemon takes session.launch's `browser`. Absent from an older one, which refuses a launch with it. */
   canLaunchBrowser?: boolean;
   /**
@@ -1907,6 +1973,12 @@ export interface ServerInfo {
   sidebarItems?: SidebarItemsPrefs;
   /** The release channel (absent from an older Gasho server: Beta). Changed with server.channel.set. */
   releaseChannel?: ReleaseChannel;
+  /**
+   * Whether it answers log.get, and sends its own log (the target "hub", 4rtofl/Gasho.Epic#2233). Absent from an older
+   * Gasho server, and from a gasho-daemon that a screen is connected to directly, which has its own only
+   * (MachineInfo.canReadLogs).
+   */
+  canReadLogs?: boolean;
 }
 
 /** How the writes of the Gasho server to its database fail (ServerInfo.dbWriteFailed). */
@@ -2293,6 +2365,12 @@ export interface SenjuInfo {
    * which drops a message with a field it does not know and has no use for it.
    */
   update?: SenjuUpdateInfo;
+  /**
+   * Whether it sends its log (log.get with the target "senju", 4rtofl/Gasho.Epic#2233), as it last told in its status;
+   * absent from an older gasho-senju or Gasho server: then send no log.get for it. Only for the browsers and the apps, as
+   * `update`. The record of what was done on its screens is no part of the log, and is never sent.
+   */
+  canReadLogs?: boolean;
 }
 
 /** A level of a Senju's screens a session may use (SessionInfo.screenGrants). */
@@ -2428,6 +2506,7 @@ export type SenjuToHub =
    * Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. `update`: as
    * SenjuInfo.update, from a gasho-senju that takes update (also one that cannot be updated: canUpdate false, with the
    * reason); sent again whenever a step of an update begins or ends.
+   * `canReadLogs`: as SenjuInfo.canReadLogs, from a gasho-senju that takes log.get.
    */
   | {
       type: "status";
@@ -2436,6 +2515,7 @@ export type SenjuToHub =
       screens: SenjuScreen[];
       commands?: ScreenAction[];
       update?: SenjuUpdateInfo;
+      canReadLogs?: boolean;
     }
   | { type: "screen.result"; requestId: string; result: ScreenResult }
   /**
@@ -2443,7 +2523,9 @@ export type SenjuToHub =
    * connecting again as the new version). Not ok: nothing was changed, and `error` says why, for people (it cannot be
    * updated from Gasho, the version is older than the running one, another update is under way).
    */
-  | { type: "update.result"; requestId: string; ok: boolean; error?: string };
+  | { type: "update.result"; requestId: string; ok: boolean; error?: string }
+  /** The answer to log.get: a page of its log, or why there is none. */
+  | ({ type: "log.page"; requestId: string } & LogPage);
 
 // gasho-hub -> gasho-senju
 export type HubToSenju =
@@ -2455,7 +2537,12 @@ export type HubToSenju =
    * gasho-senju whose status had `update`: an older one reads it as a type it does not know and does not answer.
    * gasho-senju refuses a version older than the one it runs.
    */
-  | { type: "update"; requestId: string; version: string };
+  | { type: "update"; requestId: string; version: string }
+  /**
+   * Reads a page of its log (4rtofl/Gasho.Epic#2233), answered with log.page. Sent only to a gasho-senju whose status had
+   * canReadLogs: an older one reads it as a type it does not know and does not answer.
+   */
+  | ({ type: "log.get"; requestId: string } & LogQuery);
 
 // ---- plugins (docs/plugins.md) ----
 
@@ -4534,6 +4621,8 @@ export type DaemonToHub =
       canBrowser?: boolean;
       /** Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234). */
       canMonitor?: boolean;
+      /** Answers log.get (4rtofl/Gasho.Epic#2233). */
+      canReadLogs?: boolean;
       /** The machine it runs on. A Gasho server that does not know it passes it by. */
       host?: MachineHost;
     }
@@ -4632,6 +4721,11 @@ export type DaemonToHub =
    */
   | { type: "monitor"; sample: MonitorSample }
   /**
+   * The answer to log.get: a page of its log, or why there is none. The Gasho server passes it on to the screen that asked
+   * only.
+   */
+  | ({ type: "log.page"; requestId: string } & LogPage)
+  /**
    * The answer to usage.get: the plan's usage limits, or why they could not be read. `agent` and `account` are those of
    * usage.get, absent when it had none (the default account of Claude Code). Claude Code's limits are in `usage`,
    * Codex's in `codex`, Antigravity's in `antigravity`.
@@ -4704,6 +4798,11 @@ export type HubToDaemon =
    * 4rtofl/Gasho.Epic#2234.
    */
   | { type: "monitor.set"; on: boolean }
+  /**
+   * Reads a page of gasho-daemon's log (4rtofl/Gasho.Epic#2233), answered with log.page. Sent only to a gasho-daemon that
+   * says canReadLogs.
+   */
+  | ({ type: "log.get"; requestId: string } & LogQuery)
   /**
    * What the working server's own launches of Claude Code (`gasho-daemon session launch`, which do not pass through the
    * Gasho server) start with: its default effort level and model (ServerInfo.defaultEffort, defaultModel). Sent after
@@ -4912,6 +5011,8 @@ export type HubToClient =
    * seconds; without `sample`, none follows until it connects again: gasho-daemon went offline.
    */
   | { type: "machine.monitor"; machine: string; sample?: MonitorSample }
+  /** The answer to log.get, to the screen that asked only: a page of the log, or why there is none. */
+  | ({ type: "log.page"; requestId: string } & LogPage)
   /**
    * The answer to token.days.get: the last year's tokens per day, by machine id. `reported`: a working server has told
    * its days (an older gasho-daemon does not).
@@ -5013,6 +5114,13 @@ export type ClientToHub =
    * again. An older Gasho server does not answer this. 4rtofl/Gasho.Epic#2234.
    */
   | { type: "monitor.watch"; machine?: string }
+  /**
+   * Reads a page of a log (4rtofl/Gasho.Epic#2233): of the gasho-daemon of `machine` (the target "daemon"), of the
+   * gasho-senju of `device` (SenjuInfo.id; "senju"), or of the Gasho server ("hub", with neither). Answered with log.page,
+   * within 15 seconds. Sent only when whose log it is says canReadLogs (MachineInfo, SenjuInfo, ServerInfo): an older Gasho
+   * server does not answer this.
+   */
+  | ({ type: "log.get"; requestId: string; target: LogTarget; machine?: string; device?: string } & LogQuery)
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**

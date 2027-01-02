@@ -1927,6 +1927,7 @@ impl Daemon {
             can_switch_account: Some(true),
             can_browser: Some(true),
             can_monitor: Some(true),
+            can_read_logs: None,
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),

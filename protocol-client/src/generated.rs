@@ -4545,6 +4545,57 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "limit",
+///        "requestId",
+///        "target",
+///        "type"
+///      ],
+///      "properties": {
+///        "cursor": {
+///          "description": "Where to go on: the `cursor` of the page before, with the rest of the query as it was. Absent: from the newest line.",
+///          "type": "string"
+///        },
+///        "device": {
+///          "type": "string"
+///        },
+///        "level": {
+///          "description": "Only lines at least this bad.",
+///          "$ref": "#/definitions/LogLevel"
+///        },
+///        "limit": {
+///          "description": "The most lines to send: 1 to 500. One outside is taken as the nearest.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "since": {
+///          "description": "Only lines from `since` on and before `until` (ms since the epoch). The days a person picks are the screen's to turn into times.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "target": {
+///          "$ref": "#/definitions/LogTarget"
+///        },
+///        "text": {
+///          "description": "Only lines with this in their text or their source, in any case of its ASCII letters. Up to 200 characters.",
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "log.get"
+///        },
+///        "until": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "machine",
 ///        "sessionId",
 ///        "type"
@@ -7370,6 +7421,32 @@ pub enum ClientToHub {
     MonitorWatch {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         machine: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "log.get")]
+    LogGet {
+        ///Where to go on: the `cursor` of the page before, with the rest of the query as it was. Absent: from the newest line.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        cursor: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        device: ::std::option::Option<::std::string::String>,
+        ///Only lines at least this bad.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        level: ::std::option::Option<LogLevel>,
+        ///The most lines to send: 1 to 500. One outside is taken as the nearest.
+        limit: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        machine: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        ///Only lines from `since` on and before `until` (ms since the epoch). The days a person picks are the screen's to turn into times.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        since: ::std::option::Option<crate::int::Int>,
+        target: LogTarget,
+        ///Only lines with this in their text or their source, in any case of its ASCII letters. Up to 200 characters.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        text: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        until: ::std::option::Option<crate::int::Int>,
     },
     #[serde(rename = "git.graph.get")]
     GitGraphGet {
@@ -12100,6 +12177,46 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "lines",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "cursor": {
+///          "description": "Where the next page goes on, towards the older lines; absent: there is nothing older. It says a place in the log, and nothing of the machine.",
+///          "type": "string"
+///        },
+///        "error": {
+///          "description": "Refused, then with no lines: why, for people, and as one of LogRefusal.",
+///          "type": "string"
+///        },
+///        "lines": {
+///          "description": "The newest first. May be empty while there is a `cursor`: nothing was found in the part that was looked through.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/LogLine"
+///          }
+///        },
+///        "reason": {
+///          "$ref": "#/definitions/LogRefusal"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "skipped": {
+///          "description": "How many lines and files were passed over because they could not be read. Absent: none.",
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "log.page"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "days",
 ///        "reported",
 ///        "type"
@@ -13156,6 +13273,24 @@ pub enum HubToClient {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         sample: ::std::option::Option<MonitorSample>,
     },
+    #[serde(rename = "log.page")]
+    LogPage {
+        ///Where the next page goes on, towards the older lines; absent: there is nothing older. It says a place in the log, and nothing of the machine.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        cursor: ::std::option::Option<::std::string::String>,
+        ///Refused, then with no lines: why, for people, and as one of LogRefusal.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        ///The newest first. May be empty while there is a `cursor`: nothing was found in the part that was looked through.
+        lines: ::std::vec::Vec<LogLine>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reason: ::std::option::Option<LogRefusal>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        ///How many lines and files were passed over because they could not be read. Absent: none.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        skipped: ::std::option::Option<crate::int::Int>,
+    },
     #[serde(rename = "token.days")]
     TokenDays {
         days: ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<TokenDay>>,
@@ -14035,6 +14170,292 @@ impl ::std::default::Default for LatestVersions {
         }
     }
 }
+///How bad a line of a log is, the worst first.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How bad a line of a log is, the worst first.",
+///  "type": "string",
+///  "enum": [
+///    "error",
+///    "warn",
+///    "info",
+///    "debug"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LogLevel {
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "warn")]
+    Warn,
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "debug")]
+    Debug,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for LogLevel {
+    fn from(value: &LogLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Error => f.write_str("error"),
+            Self::Warn => f.write_str("warn"),
+            Self::Info => f.write_str("info"),
+            Self::Debug => f.write_str("debug"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for LogLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "error" => Ok(Self::Error),
+            "warn" => Ok(Self::Warn),
+            "info" => Ok(Self::Info),
+            "debug" => Ok(Self::Debug),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LogLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A line of a log. Secrets are hidden in it, and what came from outside (conversations, hooks, plugins) was never in it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A line of a log. Secrets are hidden in it, and what came from outside (conversations, hooks, plugins) was never in it.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "level",
+///    "text"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When it was written (ms since the epoch, the clock of the machine that wrote it).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "level": {
+///      "$ref": "#/definitions/LogLevel"
+///    },
+///    "source": {
+///      "description": "The part of the program that wrote it (\"hub_client\").",
+///      "type": "string"
+///    },
+///    "text": {
+///      "description": "Up to 8 KiB, with line breaks.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct LogLine {
+    ///When it was written (ms since the epoch, the clock of the machine that wrote it).
+    pub at: crate::int::Int,
+    pub level: LogLevel,
+    ///The part of the program that wrote it ("hub_client").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub source: ::std::option::Option<::std::string::String>,
+    ///Up to 8 KiB, with line breaks.
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&LogLine> for LogLine {
+    fn from(value: &LogLine) -> Self {
+        value.clone()
+    }
+}
+///Why no lines are sent (LogPage.reason). offline: whose log it is is not connected. unsupported: it does not read its log for others (an older version: canReadLogs). invalid: the query, or whom it names, is none. off: it writes no log (GASHO_DAEMON_RUNLOG=off). unreadable: its files could not be read. timeout: it took too long, or has too many to answer.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why no lines are sent (LogPage.reason). offline: whose log it is is not connected. unsupported: it does not read its log for others (an older version: canReadLogs). invalid: the query, or whom it names, is none. off: it writes no log (GASHO_DAEMON_RUNLOG=off). unreadable: its files could not be read. timeout: it took too long, or has too many to answer.",
+///  "type": "string",
+///  "enum": [
+///    "offline",
+///    "unsupported",
+///    "invalid",
+///    "off",
+///    "unreadable",
+///    "timeout"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LogRefusal {
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "invalid")]
+    Invalid,
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "unreadable")]
+    Unreadable,
+    #[serde(rename = "timeout")]
+    Timeout,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for LogRefusal {
+    fn from(value: &LogRefusal) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for LogRefusal {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Offline => f.write_str("offline"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::Invalid => f.write_str("invalid"),
+            Self::Off => f.write_str("off"),
+            Self::Unreadable => f.write_str("unreadable"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for LogRefusal {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "offline" => Ok(Self::Offline),
+            "unsupported" => Ok(Self::Unsupported),
+            "invalid" => Ok(Self::Invalid),
+            "off" => Ok(Self::Off),
+            "unreadable" => Ok(Self::Unreadable),
+            "timeout" => Ok(Self::Timeout),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogRefusal {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LogRefusal {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogRefusal {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Whose log to read (log.get, 4rtofl/Gasho.Epic#2233): a gasho-daemon's, the Gasho server's own, or a gasho-senju's.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whose log to read (log.get, 4rtofl/Gasho.Epic#2233): a gasho-daemon's, the Gasho server's own, or a gasho-senju's.",
+///  "type": "string",
+///  "enum": [
+///    "daemon",
+///    "hub",
+///    "senju"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LogTarget {
+    #[serde(rename = "daemon")]
+    Daemon,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "senju")]
+    Senju,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for LogTarget {
+    fn from(value: &LogTarget) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for LogTarget {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Daemon => f.write_str("daemon"),
+            Self::Hub => f.write_str("hub"),
+            Self::Senju => f.write_str("senju"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for LogTarget {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "daemon" => Ok(Self::Daemon),
+            "hub" => Ok(Self::Hub),
+            "senju" => Ok(Self::Senju),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LogTarget {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LogTarget {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LogTarget {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).
 ///
 /// <details><summary>JSON schema</summary>
@@ -14401,6 +14822,10 @@ impl ::std::default::Default for MachineHost {
 ///      "description": "Whether gasho-daemon reads GitHub's issues and pull requests with its GitHub CLI (github.refs). Absent from an older one.",
 ///      "type": "boolean"
 ///    },
+///    "canReadLogs": {
+///      "description": "Whether gasho-daemon sends its log (log.get with the target \"daemon\", 4rtofl/Gasho.Epic#2233). Absent from an older one, and from an older Gasho server: then send no log.get for it.",
+///      "type": "boolean"
+///    },
 ///    "canReadUsage": {
 ///      "description": "Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).",
 ///      "type": "boolean"
@@ -14764,6 +15189,13 @@ pub struct MachineInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_read_git_hub_refs: ::std::option::Option<bool>,
+    ///Whether gasho-daemon sends its log (log.get with the target "daemon", 4rtofl/Gasho.Epic#2233). Absent from an older one, and from an older Gasho server: then send no log.get for it.
+    #[serde(
+        rename = "canReadLogs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_read_logs: ::std::option::Option<bool>,
     ///Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
     #[serde(
         rename = "canReadUsage",
@@ -29686,6 +30118,10 @@ impl ::std::convert::From<&ScreenSession> for ScreenSession {
 ///    "screens"
 ///  ],
 ///  "properties": {
+///    "canReadLogs": {
+///      "description": "Whether it sends its log (log.get with the target \"senju\", 4rtofl/Gasho.Epic#2233), as it last told in its status; absent from an older gasho-senju or Gasho server: then send no log.get for it. Only for the browsers and the apps, as `update`. The record of what was done on its screens is no part of the log, and is never sent.",
+///      "type": "boolean"
+///    },
 ///    "commands": {
 ///      "description": "The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them.",
 ///      "type": "array",
@@ -29750,6 +30186,13 @@ impl ::std::convert::From<&ScreenSession> for ScreenSession {
 /// </details>
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct SenjuInfo {
+    ///Whether it sends its log (log.get with the target "senju", 4rtofl/Gasho.Epic#2233), as it last told in its status; absent from an older gasho-senju or Gasho server: then send no log.get for it. Only for the browsers and the apps, as `update`. The record of what was done on its screens is no part of the log, and is never sent.
+    #[serde(
+        rename = "canReadLogs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_read_logs: ::std::option::Option<bool>,
     ///The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub commands: ::std::option::Option<::std::vec::Vec<ScreenAction>>,
@@ -30482,6 +30925,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "What a new session of Codex or Antigravity starts with (from the screen, a plugin, or gasho-daemon session launch), the same for every browser. Absent from an older Gasho server, which keeps none.",
 ///      "$ref": "#/definitions/AgentDefaults"
 ///    },
+///    "canReadLogs": {
+///      "description": "Whether it answers log.get, and sends its own log (the target \"hub\", 4rtofl/Gasho.Epic#2233). Absent from an older Gasho server, and from a gasho-daemon that a screen is connected to directly, which has its own only (MachineInfo.canReadLogs).",
+///      "type": "boolean"
+///    },
 ///    "commit": {
 ///      "description": "The commit it runs (short SHA, \"-dirty\" after it with changes not committed), when it runs from a clone: as it was when it started.",
 ///      "type": "string"
@@ -30565,6 +31012,13 @@ pub struct ServerInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub agent_defaults: ::std::option::Option<AgentDefaults>,
+    ///Whether it answers log.get, and sends its own log (the target "hub", 4rtofl/Gasho.Epic#2233). Absent from an older Gasho server, and from a gasho-daemon that a screen is connected to directly, which has its own only (MachineInfo.canReadLogs).
+    #[serde(
+        rename = "canReadLogs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_read_logs: ::std::option::Option<bool>,
     ///The commit it runs (short SHA, "-dirty" after it with changes not committed), when it runs from a clone: as it was when it started.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub commit: ::std::option::Option<::std::string::String>,

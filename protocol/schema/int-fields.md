@@ -194,6 +194,15 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 
 `usage`・`cores`・`load1` は小数になるので、印を付けない。
 
+## 実行ログを読む（4rtofl/Gasho.Epic#2233）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| LogLine.at | ファイルの行の `at`（UTC、ミリ秒まで）を、エポックからのミリ秒にしたもの（i64） | log/src/time.rs の `parse_iso` |
+| LogPage.skipped | 数え上げ | log/src/read.rs |
+| LogQuery.since・until | 画面が日付から作るミリ秒。小数で来たら、読むときに四捨五入する | 4rtofl/Gasho.GPUI#1258 |
+| LogQuery.limit | 画面の値。受ける側が 1〜500 に収める | 同上 |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
