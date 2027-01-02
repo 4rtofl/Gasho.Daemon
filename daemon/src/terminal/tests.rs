@@ -583,3 +583,28 @@ fn a_terminals_environment_reaches_its_program_through_a_file_only_its_owner_rea
         t.kill_terminal("gasho-api-0009").await;
     });
 }
+
+#[test]
+fn an_answer_too_large_for_one_line_is_not_read_to_its_end() {
+    use std::io::{BufRead, Write};
+    let dir = tempfile::Builder::new().prefix("gsh").tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("huge.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (done, held) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let Ok((mut c, _)) = listener.accept() else { return };
+        _ = std::io::BufReader::new(c.try_clone().unwrap()).read_line(&mut String::new());
+        // Neither a newline nor the end of the connection comes.
+        _ = c.write_all(&vec![b'x'; 65 * 1024 * 1024]);
+        _ = held.recv();
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let said = rt.block_on(request(&socket, &json!({ "op": "screen" }), Duration::from_secs(20)));
+    drop(done);
+    let e = said.unwrap_err();
+    assert!(e.message.contains("too large"), "{}", e.message);
+    assert!(!e.is_gone());
+}

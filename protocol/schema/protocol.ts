@@ -889,40 +889,6 @@ export interface GashoNotification {
   plugin?: string;
 }
 
-/** A browser's Web Push subscription, as PushSubscription.toJSON() gives it. */
-export interface PushSubscriptionInfo {
-  /** The push service's URL for this subscription (https). */
-  endpoint: string;
-  /** base64url: the browser's P-256 public key (p256dh) and its 16-byte secret (auth). */
-  keys: { p256dh: string; auth: string };
-}
-
-/** Web Push on the Gasho server, as one browser sees it (docs/iphone.md). */
-export interface PushInfo {
-  /** The VAPID public key to subscribe with (applicationServerKey), base64url. */
-  publicKey: string;
-  /** This browser's subscriptions (one per Service Worker), each with the kinds of notification it is sent. */
-  subscriptions: { endpoint: string; kinds: NotificationKind[] }[];
-}
-
-/**
- * What a Web Push carries, as JSON, for the Service Worker to show. Only the session's name and the kind of
- * notification: the lock screen shows it, so nothing of the conversation goes in.
- */
-export interface PushPayload {
-  /** The session's name. */
-  title: string;
-  /** What happened ("応答が終わりました"). */
-  body: string;
-  kind: NotificationKind;
-  /** One notification per session: a newer one replaces it. */
-  tag: string;
-  /** The page to open when it is tapped ("/#/s/<machine>/<session>"). */
-  url: string;
-  /** How many sessions wait for a confirmation, for the app icon's badge. */
-  badge: Int;
-}
-
 /** The tokens a working server's sessions started from Gasho used on a day: [YYYY-MM-DD in Japan Standard Time, tokens]. */
 export type TokenDay = [day: string, tokens: Int];
 
@@ -5034,8 +5000,6 @@ export type HubToClient =
       latest?: LatestVersions;
       /** The Gasho server itself (absent from one older than updates from Gasho). */
       server?: ServerInfo;
-      /** Web Push for this browser (absent from a Gasho server older than Web Push). */
-      push?: PushInfo;
       /** The Gasho server answers ping with pong (absent from an older one, which ignores ping). */
       heartbeat?: boolean;
       /** The latest memory of the connected working servers that tell it, by machine id (absent from an older Gasho server). */
@@ -5130,8 +5094,6 @@ export type HubToClient =
    * absent: its hub part's.
    */
   | { type: "plugin.view.refresh"; plugin: string; machine?: string }
-  /** Web Push for this browser, whenever its subscriptions changed (to every connection of the browser). */
-  | { type: "push"; push: PushInfo }
   /** The answer to ping. */
   | { type: "pong" }
   /** The answer to terminal.open: the terminal's id, or why it could not be opened. */
@@ -5285,11 +5247,6 @@ export type ClientToHub =
   /** Asks whether the connection still works (answered with pong by a Gasho server that says heartbeat). */
   | { type: "ping" }
   /**
-   * Whether the page is on screen (document.visibilityState), said when it connects and whenever it changes. Web Push
-   * is not sent to a browser while one of its pages is on screen.
-   */
-  | { type: "presence"; visible: boolean }
-  /**
    * What this page takes beyond what every page does, said when it connects. An older Gasho server ignores it, and a
    * feature it does not know. `beta`: the Beta features an app of
    * before knows, which the Gasho server answers with beta; a new one does not say it.
@@ -5297,10 +5254,6 @@ export type ClientToHub =
   | { type: "features"; features: AppFeature[]; beta?: string[] }
   /** Sends the working server again with machine (a page that missed a machine.sessions). */
   | { type: "machine.get"; machine: string }
-  /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
-  | { type: "push.subscribe"; subscription: PushSubscriptionInfo; kinds: NotificationKind[] }
-  /** Stops sending Web Push to this subscription (answered with push). */
-  | { type: "push.unsubscribe"; endpoint: string }
   /**
    * Opens a terminal on the login shell of a session's folder, for a plugin with the permission "terminal" (answered
    * with terminal.opened). At most 8 per connection.

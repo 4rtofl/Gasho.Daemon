@@ -7,15 +7,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gasho_protocol::{
-    AgentDefault, AgentModel, BackgroundTaskKind, HookEvent, Int, PermissionAccess, PermissionDecision, QuestionAnswer,
-    SandboxProblemKind, SessionInfo, SessionInfoHibernation, SessionPermissions, SessionStatus, TranscriptBlock,
-    TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
+    AgentDefault, AgentModel, BackgroundTaskKind, HookEvent, Int, PermissionAccess, PermissionDecision,
+    PermissionRequestInfo, QuestionAnswer, SandboxProblemKind, SessionInfo, SessionInfoHibernation, SessionPermissions,
+    SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::fake::{FakeCodexAcp, MODELS, Modes, VERSION_LINE};
-use super::{CODEX, ModeOption, codex_acp_version_of, merge_models, mode_rank, narrows, permissions_of, widens};
+use super::{
+    CODEX, MAX_KEPT, ModeOption, codex_acp_version_of, keep_call, merge_models, mode_rank, narrows, permissions_of,
+    widens,
+};
 use crate::acp_relay::tests::fake_launch_of;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
@@ -531,9 +534,9 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
         s.send(&id, "権限が要ること").await;
         let permission = s.waiting(&id).await;
         let asked = s.info(&id).permission_requests.unwrap()[0].clone();
-        // As a card of Codex's: its command, and what "from now on" allows.
+        // As a card of Codex's: its command as it came, and what "from now on" allows.
         assert_eq!(asked.tool_name, "Bash");
-        assert_eq!(asked.summary.as_deref(), Some("touch x.txt"));
+        assert_eq!(asked.summary.as_deref(), Some("/bin/bash -lc 'touch x.txt'"));
         assert_eq!(asked.always.as_deref(), Some("このセッションの間、同じコマンド"));
         assert_eq!(s.info(&id).status, SessionStatus::Waiting);
         assert_eq!(s.sessions.answer(&id, &permission, decision, None), None);
@@ -561,7 +564,7 @@ async fn with_the_orchestration_tools_a_call_of_gashos_mcp_server_is_allowed_onc
         .start(&s.cwd, None, None, None, None, None, false, &options, None)
         .await
         .unwrap();
-    s.send(&id, "権限が要る gasho の道具").await;
+    s.send(&id, "権限が要る gasho の道具（rawInput つき）").await;
     until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
     s.idle(&id).await;
     assert!(s.info(&id).permission_requests.is_none());
@@ -680,13 +683,13 @@ async fn allowing_an_mcp_tool_from_now_on_is_named_for_the_session_or_for_good_a
         (
             "権限が要ること（MCP）",
             "allow_session",
-            "このセッションの間、同じコマンド",
+            "このセッションの間、files の delete_file（引数によらず）",
         ),
         // Only always: it stays for the tool's calls to come, and the card says so.
         (
             "権限が要ること（MCP（ずっと））",
             "allow_always",
-            "ずっと・すべての Codex で、このツール",
+            "ずっと・すべての Codex で、files の delete_file（引数によらず）",
         ),
     ] {
         s.send(&id, text).await;
@@ -720,6 +723,151 @@ async fn allowing_from_now_on_that_gasho_cannot_name_is_not_offered() {
     );
     until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_once")).await;
     s.idle(&id).await;
+}
+
+// ---- the cards of the permissions (4rtofl/Gasho.Daemon#680) ----
+
+/// The card of the permission asked for as `text` is sent, answered "allow" afterwards.
+async fn card_of_asked(s: &Setup, id: &str, text: &str) -> PermissionRequestInfo {
+    s.send(id, text).await;
+    let permission = s.waiting(id).await;
+    let asked = s.info(id).permission_requests.unwrap()[0].clone();
+    assert_eq!(
+        s.sessions.answer(id, &permission, PermissionDecision::Allow, None),
+        None
+    );
+    s.idle(id).await;
+    asked
+}
+
+fn input_of(card: &PermissionRequestInfo) -> Value {
+    serde_json::from_str(&card.input).unwrap_or_else(|e| panic!("{e}: {}", card.input))
+}
+
+#[tokio::test]
+async fn an_mcp_tools_card_names_its_server_and_tool_with_its_arguments_also_for_a_subagent() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    for text in ["権限が要ること（MCP）", "サブエージェントが MCP を使う"] {
+        let card = card_of_asked(&s, &id, text).await;
+        assert_eq!(card.tool_name, "mcp__files__delete_file", "{text}");
+        assert_eq!(input_of(&card), json!({ "path": "/w/a.txt", "force": true }), "{text}");
+        assert_eq!(
+            card.always.as_deref(),
+            Some("このセッションの間、files の delete_file（引数によらず）"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_commands_card_has_the_command_as_it_came_and_its_folder_first() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    for text in ["権限が要ること", "権限が要ること（始まる前）"] {
+        let card = card_of_asked(&s, &id, text).await;
+        assert_eq!(card.tool_name, "Bash", "{text}");
+        assert_eq!(
+            card.input, "{\n  \"cwd\": \"/w\",\n  \"command\": \"/bin/bash -lc 'touch x.txt'\"\n}",
+            "{text}"
+        );
+        assert_eq!(card.summary.as_deref(), Some("/bin/bash -lc 'touch x.txt'"), "{text}");
+        assert_eq!(
+            card.always.as_deref(),
+            Some("このセッションの間、同じコマンド"),
+            "{text}"
+        );
+    }
+    let long = card_of_asked(&s, &id, "権限が要ること（長いコマンド）").await;
+    assert!(long.input.starts_with("{\n  \"cwd\": \"/w\""), "{}", long.input);
+}
+
+#[tokio::test]
+async fn a_file_changes_card_has_its_paths_and_diffs_and_allows_those_files_from_now_on() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let card = card_of_asked(&s, &id, "権限が要ること（ファイル）").await;
+    assert_eq!(card.tool_name, "apply_patch");
+    assert_eq!(card.summary.as_deref(), Some("/w/a.rs, /w/b.rs"));
+    for part in ["/w/a.rs", "/w/b.rs", "old line", "new line", "added line"] {
+        assert!(card.input.contains(part), "{part}: {}", card.input);
+    }
+    assert_eq!(card.always.as_deref(), Some("このセッションの間、/w/a.rs, /w/b.rs"));
+}
+
+#[tokio::test]
+async fn a_network_permissions_card_names_the_host_it_allows_from_now_on() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "権限が要ること（ネットワーク）").await;
+    let permission = s.waiting(&id).await;
+    let card = s.info(&id).permission_requests.unwrap()[0].clone();
+    assert_eq!(card.summary.as_deref(), Some("example.com への接続"));
+    assert_eq!(card.always.as_deref(), Some("このセッションの間、example.com への接続"));
+    assert!(card.input.contains("https://example.com"), "{}", card.input);
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Always, None),
+        None
+    );
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：allow_for_session")).await;
+    s.idle(&id).await;
+}
+
+#[tokio::test]
+async fn a_permission_whose_contents_are_not_known_says_so_and_offers_nothing_from_now_on() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    for text in [
+        "権限が要ること（MCP、先の呼び出しなし）",
+        "権限が要ること（MCP、終わった呼び出し）",
+        "権限が要ること（ファイル、先の呼び出しなし）",
+    ] {
+        s.send(&id, text).await;
+        let permission = s.waiting(&id).await;
+        let card = s.info(&id).permission_requests.unwrap()[0].clone();
+        assert_eq!(card.tool_name, "中身の分からない許可", "{text}");
+        assert_eq!(card.always, None, "{text}");
+        assert!(
+            s.sessions
+                .answer(&id, &permission, PermissionDecision::Always, None)
+                .is_some()
+        );
+        assert_eq!(
+            s.sessions.answer(&id, &permission, PermissionDecision::Allow, None),
+            None
+        );
+        s.idle(&id).await;
+    }
+}
+
+#[tokio::test]
+async fn more_permissions_are_offered_from_now_on_only_when_the_card_shows_all_of_them() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let card = card_of_asked(&s, &id, "権限が要る追加の権限").await;
+    assert_eq!(card.tool_name, "Additional sandbox permissions");
+    assert!(card.input.contains("/w/d"), "{}", card.input);
+    assert_eq!(card.always.as_deref(), Some("このセッションの間、要求された権限"));
+    let long = card_of_asked(&s, &id, "権限が要る追加の権限をたくさん").await;
+    assert_eq!(long.always, None);
+}
+
+#[test]
+fn what_is_kept_of_a_tool_call_is_bounded_and_keeps_what_names_it() {
+    let arguments: serde_json::Map<String, Value> = (0..10_000)
+        .map(|i| (format!("key{i}"), json!("あ".repeat(100))))
+        .collect();
+    let kept = keep_call(
+        None,
+        &json!({ "toolCallId": "1", "kind": "execute", "rawInput":
+            { "server": "files", "tool": "write", "arguments": arguments },
+            "content": [{ "type": "diff", "path": "/w/a", "newText": "x".repeat(1_000_000) }] }),
+    );
+    assert!(kept.to_string().len() < MAX_KEPT * 2, "{}", kept.to_string().len());
+    // A later update that says nothing of them leaves them.
+    let kept = keep_call(Some(kept), &json!({ "toolCallId": "1", "status": "in_progress" }));
+    assert_eq!(kept["rawInput"]["server"], "files");
+    assert_eq!(kept["rawInput"]["tool"], "write");
 }
 
 // ---- 7: questions ----

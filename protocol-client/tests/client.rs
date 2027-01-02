@@ -311,3 +311,76 @@ fn a_views_tree_is_kept_as_it_came() {
     let read: PluginTree2 = round_trip(&two);
     assert!(read.fill);
 }
+
+// gasho-hub no longer sends Web Push and the apps no longer register for it (4rtofl/Gasho.Daemon#685): what an older
+// one of either still sends is read as not known, and nothing of it is left in the protocol.
+#[test]
+fn what_an_older_peer_says_of_web_push_is_not_known() {
+    let info = json!({"publicKey": "BPk",
+        "subscriptions": [{"endpoint": "https://push.example/1", "kinds": ["done"]}]});
+    let read = hub_to_client(json!({"type": "push", "push": info}));
+    assert_eq!(read, HubToClient::Unrecognized);
+    assert!(serde_json::to_value(read).is_err());
+
+    let mut older = snapshot();
+    older["push"] = info;
+    let read: HubToClient = serde_json::from_value(older).unwrap();
+    assert!(matches!(read, HubToClient::Snapshot { .. }));
+    assert_eq!(
+        as_javascript(&serde_json::to_value(read).unwrap()),
+        as_javascript(&snapshot())
+    );
+
+    for m in [
+        json!({"type": "push.subscribe", "kinds": ["done"],
+            "subscription": {"endpoint": "https://push.example/1", "keys": {"p256dh": "p", "auth": "a"}}}),
+        json!({"type": "push.unsubscribe", "endpoint": "https://push.example/1"}),
+        json!({"type": "presence", "visible": true}),
+    ] {
+        let read: ClientToHub = serde_json::from_value(m.clone()).unwrap();
+        assert_eq!(read, ClientToHub::Unrecognized, "{m}");
+    }
+    let ping: ClientToHub = round_trip(&json!({"type": "ping"}));
+    assert_ne!(ping, ClientToHub::Unrecognized);
+}
+
+#[test]
+fn the_protocol_has_nothing_of_web_push() {
+    let source = include_str!("../../protocol/schema/protocol.ts");
+    for gone in [
+        "PushInfo",
+        "PushSubscriptionInfo",
+        "PushPayload",
+        "Web Push",
+        "\"push\"",
+        "\"push.subscribe\"",
+        "\"push.unsubscribe\"",
+        "\"presence\"",
+        "push?:",
+    ] {
+        assert!(!source.contains(gone), "protocol.ts: {gone}");
+    }
+    for (name, schema) in [
+        (
+            "protocol.schema.json",
+            include_str!("../../protocol/schema/protocol.schema.json"),
+        ),
+        (
+            "client.schema.json",
+            include_str!("../../protocol/schema/client.schema.json"),
+        ),
+    ] {
+        for gone in [
+            "PushInfo",
+            "PushSubscriptionInfo",
+            "PushPayload",
+            "Web Push",
+            "\"push\"",
+            "\"push.subscribe\"",
+            "\"push.unsubscribe\"",
+            "\"presence\"",
+        ] {
+            assert!(!schema.contains(gone), "{name}: {gone}");
+        }
+    }
+}

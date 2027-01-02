@@ -601,18 +601,6 @@
       }
     }
   ],
-  "push": {
-    "publicKey": "BPk",
-    "subscriptions": [
-      {
-        "endpoint": "https://push.example/1",
-        "kinds": [
-          "done",
-          "permission"
-        ]
-      }
-    ]
-  },
   "senju": [
     {
       "connected": true,

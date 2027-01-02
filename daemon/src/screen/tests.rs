@@ -160,6 +160,7 @@ fn a_collapsed_prompt_box_is_read_with_the_text_it_shows_and_the_number_of_lines
         let screen = collapsed_screen(rule, &COLLAPSED);
         assert_eq!(prompt_box_lines(&screen), Some(owned(&COLLAPSED)), "{rule}");
         assert_eq!(prompt_box_hidden(&screen), Some(hidden), "{rule}");
+        assert_eq!(prompt_box_height(&screen), Some(COLLAPSED.len() + hidden), "{rule}");
         assert!(prompt_box_at_bottom(&screen_lines(&screen)), "{rule}");
         assert!(!dialog_open(&screen), "{rule}");
         let typed = typed_in_box(&plain_screen(&screen));
@@ -200,6 +201,83 @@ fn the_keys_that_empty_a_collapsed_prompt_box_reach_its_hidden_lines_too() {
     assert_eq!(clear_prompt_keys(prompt_box_height(&screen).unwrap()).len(), 2 * 27);
     assert_eq!(prompt_box_height(&screen_with(&["❯ 二行の", "  指示"])), Some(2));
     assert_eq!(prompt_box_height("no prompt here"), None);
+}
+
+/// Rules above a prompt box that is not collapsed, with a session's name of the form of the collapsed mark, as Claude
+/// Code draws it at the right of the rule. The last name's number does not fit in an integer.
+const NAMED_LIKE_COLLAPSED: [&str; 3] = [
+    "──────────────────────────────────── ↑ 6 more ─",
+    "─── ↑ 99999999 more ───────────────────────────── ─",
+    "─── ↑ 99999999999999999999999 more ──────────────",
+];
+
+/// A screen with `rule` above the prompt box.
+fn named_screen(rule: &str, boxed: &[&str]) -> String {
+    let mut lines = vec!["❯ 前の指示", "● はい", rule];
+    lines.extend_from_slice(boxed);
+    lines.extend_from_slice(&[RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)", ""]);
+    lines.join("\n")
+}
+
+#[test]
+fn a_name_like_the_collapsed_mark_above_a_box_that_is_not_collapsed_hides_no_lines() {
+    for rule in NAMED_LIKE_COLLAPSED {
+        for boxed in [&["❯ 指示"][..], &["❯ 三行の", "  指示の", "  続き"][..]] {
+            let screen = named_screen(rule, boxed);
+            assert_eq!(prompt_box_lines(&screen), Some(owned(boxed)), "{rule}");
+            assert_eq!(prompt_box_hidden(&screen), Some(0), "{rule}");
+            assert_eq!(prompt_box_height(&screen), Some(boxed.len()), "{rule}");
+        }
+    }
+}
+
+#[test]
+fn a_name_like_the_collapsed_mark_does_not_change_how_the_text_and_the_shell_mode_of_the_box_are_read() {
+    for rule in NAMED_LIKE_COLLAPSED {
+        // The box shows the text's start, not its end.
+        let s = plain_screen(&named_screen(rule, &["❯ テストを直してから、もう一度"]));
+        assert!(
+            prompt_holds(&s, "テストを直してから、もう一度、全部の試験を流して結果を教えて"),
+            "{rule}"
+        );
+        assert!(prompt_in_shell_mode(&named_screen(rule, &["! git status"])), "{rule}");
+    }
+}
+
+#[test]
+fn the_keys_that_empty_a_box_under_a_name_like_the_collapsed_mark_are_for_the_lines_it_shows() {
+    for rule in NAMED_LIKE_COLLAPSED {
+        let screen = named_screen(rule, &["❯ 二行の", "  指示"]);
+        let lines = prompt_box_height(&screen).unwrap();
+        // One pair of Ctrl+U and Backspace for each line shown, and one more.
+        assert_eq!(lines, 2, "{rule}");
+        assert_eq!(clear_prompt_keys(lines).len(), 2 * 3, "{rule}");
+    }
+}
+
+#[test]
+fn a_collapsed_mark_counts_no_more_than_500_hidden_lines_and_still_marks_the_box() {
+    for (number, hidden) in [
+        ("499", 499),
+        ("500", 500),
+        ("501", 500),
+        ("99999999", 500),
+        ("99999999999999999999999", 500),
+    ] {
+        let screen = collapsed_screen(&format!("─── ↑ {number} more ───"), &COLLAPSED);
+        assert_eq!(prompt_box_lines(&screen), Some(owned(&COLLAPSED)), "{number}");
+        assert_eq!(prompt_box_hidden(&screen), Some(hidden), "{number}");
+        assert_eq!(prompt_box_height(&screen), Some(COLLAPSED.len() + hidden), "{number}");
+    }
+}
+
+#[test]
+fn clear_prompt_keys_makes_keys_for_no_more_than_600_lines() {
+    // The tallest collapsed box counted (500 hidden and 20 shown) is not cut.
+    assert_eq!(clear_prompt_keys(520).len(), 2 * 521);
+    assert_eq!(clear_prompt_keys(600).len(), 2 * 601);
+    assert_eq!(clear_prompt_keys(601).len(), 2 * 601);
+    assert_eq!(clear_prompt_keys(usize::MAX).len(), 2 * 601);
 }
 
 /// The /model picker as Claude Code v2.1.322 draws it in a 50-column pane (descriptions wrap onto more lines).

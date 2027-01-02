@@ -9,7 +9,7 @@ use std::path::Path;
 
 use gasho_protocol::{GitBranch, GitCommit, GitGraph, GitGraphChanges, GitRef, GitRefKind, Int};
 
-use crate::git::git;
+use crate::git::{git, git_of_nested};
 use crate::util::RunError;
 
 /// Commits sent per graph, newest first.
@@ -159,14 +159,43 @@ fn trimmed(s: Result<String, RunError>) -> Option<String> {
 
 /// The branches and the latest GRAPH_LIMIT commits of every branch, for the repository that contains `cwd`.
 pub async fn read_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
-    let root = git(cwd, &["rev-parse", "--show-toplevel"]).await?.trim().to_string();
+    read_graph(cwd, false).await
+}
+
+/// `read_git_graph` of a repository inside a session's folder, read so that no command of its config runs: without
+/// the counts of changes (git status runs such commands, under names the config picks), and without checking
+/// signatures.
+pub async fn read_nested_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
+    read_graph(cwd, true).await
+}
+
+/// git of `read_graph`: of a repository inside a session's folder when `nested`.
+async fn git_in(cwd: &Path, nested: bool, args: &[&str]) -> Result<String, RunError> {
+    if nested {
+        git_of_nested(cwd, args).await
+    } else {
+        git(cwd, args).await
+    }
+}
+
+async fn read_graph(cwd: &Path, nested: bool) -> Result<GitGraph, RunError> {
+    let root = git_in(cwd, nested, &["rev-parse", "--show-toplevel"])
+        .await?
+        .trim()
+        .to_string();
     let format = format!("--format={REF_FORMAT}");
     let for_each_ref = ["for-each-ref", &format, "refs/heads", "refs/remotes", "refs/tags"];
     let (head, head_hash, refs, changes) = tokio::join!(
-        git(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
-        git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]),
-        git(cwd, &for_each_ref),
-        git(cwd, &["status", "--porcelain=v2"]),
+        git_in(cwd, nested, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        git_in(cwd, nested, &["rev-parse", "--verify", "--quiet", "HEAD"]),
+        git_in(cwd, nested, &for_each_ref),
+        async {
+            if nested {
+                None
+            } else {
+                git_in(cwd, nested, &["status", "--porcelain=v2"]).await.ok()
+            }
+        },
     );
     let (head, head_hash) = (trimmed(head), trimmed(head_hash));
     let (branches, tips) = parse_refs(&refs?);
@@ -175,12 +204,16 @@ pub async fn read_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
         let max = format!("--max-count={}", GRAPH_LIMIT + 1);
         let log_format = format!("--format={LOG_FORMAT}");
         let mut args = vec!["log", "--topo-order", max.as_str(), log_format.as_str()];
+        // log.showSignature would have git run the program the config names.
+        if nested {
+            args.push("--no-show-signature");
+        }
         if head_hash.is_some() {
             args.push("HEAD");
         }
         // Without "--" git refuses "HEAD" in a folder that has something of that name.
         args.extend(["--branches", "--remotes", "--"]);
-        commits = parse_log(&git(cwd, &args).await?, &tips);
+        commits = parse_log(&git_in(cwd, nested, &args).await?, &tips);
     }
     let truncated = commits.len() > GRAPH_LIMIT;
     commits.truncate(GRAPH_LIMIT);
@@ -191,7 +224,7 @@ pub async fn read_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
         branches,
         commits,
         truncated,
-        changes: changes.ok().map(|s| parse_status(&s)),
+        changes: changes.map(|s| parse_status(&s)),
         github: None,
     })
 }

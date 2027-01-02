@@ -7151,23 +7151,6 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "type",
-///        "visible"
-///      ],
-///      "properties": {
-///        "type": {
-///          "type": "string",
-///          "const": "presence"
-///        },
-///        "visible": {
-///          "type": "boolean"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "features",
 ///        "type"
 ///      ],
@@ -7204,47 +7187,6 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "machine.get"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
-///        "kinds",
-///        "subscription",
-///        "type"
-///      ],
-///      "properties": {
-///        "kinds": {
-///          "type": "array",
-///          "items": {
-///            "$ref": "#/definitions/NotificationKind"
-///          }
-///        },
-///        "subscription": {
-///          "$ref": "#/definitions/PushSubscriptionInfo"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "push.subscribe"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
-///        "endpoint",
-///        "type"
-///      ],
-///      "properties": {
-///        "endpoint": {
-///          "type": "string"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "push.unsubscribe"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -8422,8 +8364,6 @@ pub enum ClientToHub {
     },
     #[serde(rename = "ping")]
     Ping,
-    #[serde(rename = "presence")]
-    Presence { visible: bool },
     #[serde(rename = "features")]
     Features {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -8432,13 +8372,6 @@ pub enum ClientToHub {
     },
     #[serde(rename = "machine.get")]
     MachineGet { machine: ::std::string::String },
-    #[serde(rename = "push.subscribe")]
-    PushSubscribe {
-        kinds: ::std::vec::Vec<NotificationKind>,
-        subscription: PushSubscriptionInfo,
-    },
-    #[serde(rename = "push.unsubscribe")]
-    PushUnsubscribe { endpoint: ::std::string::String },
     #[serde(rename = "terminal.open")]
     TerminalOpen {
         cols: crate::int::Int,
@@ -12292,10 +12225,6 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///            "$ref": "#/definitions/PluginInfo"
 ///          }
 ///        },
-///        "push": {
-///          "description": "Web Push for this browser (absent from a Gasho server older than Web Push).",
-///          "$ref": "#/definitions/PushInfo"
-///        },
 ///        "senju": {
 ///          "description": "The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server).",
 ///          "type": "array",
@@ -13143,23 +13072,6 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "push",
-///        "type"
-///      ],
-///      "properties": {
-///        "push": {
-///          "$ref": "#/definitions/PushInfo"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "push"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "type"
 ///      ],
 ///      "properties": {
@@ -13458,9 +13370,6 @@ pub enum HubToClient {
         ///The installed plugins (absent from a Gasho server without plugins).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         plugins: ::std::option::Option<::std::vec::Vec<PluginInfo>>,
-        ///Web Push for this browser (absent from a Gasho server older than Web Push).
-        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-        push: ::std::option::Option<PushInfo>,
         ///The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         senju: ::std::option::Option<::std::vec::Vec<SenjuInfo>>,
@@ -13690,8 +13599,6 @@ pub enum HubToClient {
         machine: ::std::option::Option<::std::string::String>,
         plugin: ::std::string::String,
     },
-    #[serde(rename = "push")]
-    Push { push: PushInfo },
     #[serde(rename = "pong")]
     Pong,
     #[serde(rename = "terminal.opened")]
@@ -29178,184 +29085,6 @@ pub struct PrLink {
 }
 impl ::std::convert::From<&PrLink> for PrLink {
     fn from(value: &PrLink) -> Self {
-        value.clone()
-    }
-}
-///Web Push on the Gasho server, as one browser sees it (docs/iphone.md).
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "Web Push on the Gasho server, as one browser sees it (docs/iphone.md).",
-///  "type": "object",
-///  "required": [
-///    "publicKey",
-///    "subscriptions"
-///  ],
-///  "properties": {
-///    "publicKey": {
-///      "description": "The VAPID public key to subscribe with (applicationServerKey), base64url.",
-///      "type": "string"
-///    },
-///    "subscriptions": {
-///      "description": "This browser's subscriptions (one per Service Worker), each with the kinds of notification it is sent.",
-///      "type": "array",
-///      "items": {
-///        "type": "object",
-///        "required": [
-///          "endpoint",
-///          "kinds"
-///        ],
-///        "properties": {
-///          "endpoint": {
-///            "type": "string"
-///          },
-///          "kinds": {
-///            "type": "array",
-///            "items": {
-///              "$ref": "#/definitions/NotificationKind"
-///            }
-///          }
-///        },
-///        "additionalProperties": false
-///      }
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PushInfo {
-    ///The VAPID public key to subscribe with (applicationServerKey), base64url.
-    #[serde(rename = "publicKey")]
-    pub public_key: ::std::string::String,
-    ///This browser's subscriptions (one per Service Worker), each with the kinds of notification it is sent.
-    pub subscriptions: ::std::vec::Vec<PushInfoSubscriptionsItem>,
-}
-impl ::std::convert::From<&PushInfo> for PushInfo {
-    fn from(value: &PushInfo) -> Self {
-        value.clone()
-    }
-}
-///`PushInfoSubscriptionsItem`
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "type": "object",
-///  "required": [
-///    "endpoint",
-///    "kinds"
-///  ],
-///  "properties": {
-///    "endpoint": {
-///      "type": "string"
-///    },
-///    "kinds": {
-///      "type": "array",
-///      "items": {
-///        "$ref": "#/definitions/NotificationKind"
-///      }
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PushInfoSubscriptionsItem {
-    pub endpoint: ::std::string::String,
-    pub kinds: ::std::vec::Vec<NotificationKind>,
-}
-impl ::std::convert::From<&PushInfoSubscriptionsItem> for PushInfoSubscriptionsItem {
-    fn from(value: &PushInfoSubscriptionsItem) -> Self {
-        value.clone()
-    }
-}
-///A browser's Web Push subscription, as PushSubscription.toJSON() gives it.
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "A browser's Web Push subscription, as PushSubscription.toJSON() gives it.",
-///  "type": "object",
-///  "required": [
-///    "endpoint",
-///    "keys"
-///  ],
-///  "properties": {
-///    "endpoint": {
-///      "description": "The push service's URL for this subscription (https).",
-///      "type": "string"
-///    },
-///    "keys": {
-///      "description": "base64url: the browser's P-256 public key (p256dh) and its 16-byte secret (auth).",
-///      "type": "object",
-///      "required": [
-///        "auth",
-///        "p256dh"
-///      ],
-///      "properties": {
-///        "auth": {
-///          "type": "string"
-///        },
-///        "p256dh": {
-///          "type": "string"
-///        }
-///      },
-///      "additionalProperties": false
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PushSubscriptionInfo {
-    ///The push service's URL for this subscription (https).
-    pub endpoint: ::std::string::String,
-    pub keys: PushSubscriptionInfoKeys,
-}
-impl ::std::convert::From<&PushSubscriptionInfo> for PushSubscriptionInfo {
-    fn from(value: &PushSubscriptionInfo) -> Self {
-        value.clone()
-    }
-}
-///base64url: the browser's P-256 public key (p256dh) and its 16-byte secret (auth).
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "base64url: the browser's P-256 public key (p256dh) and its 16-byte secret (auth).",
-///  "type": "object",
-///  "required": [
-///    "auth",
-///    "p256dh"
-///  ],
-///  "properties": {
-///    "auth": {
-///      "type": "string"
-///    },
-///    "p256dh": {
-///      "type": "string"
-///    }
-///  },
-///  "additionalProperties": false
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct PushSubscriptionInfoKeys {
-    pub auth: ::std::string::String,
-    pub p256dh: ::std::string::String,
-}
-impl ::std::convert::From<&PushSubscriptionInfoKeys> for PushSubscriptionInfoKeys {
-    fn from(value: &PushSubscriptionInfoKeys) -> Self {
         value.clone()
     }
 }

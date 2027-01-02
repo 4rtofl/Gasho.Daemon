@@ -23,10 +23,11 @@ use gasho_protocol::{DaemonToHub, Int};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::host_lines::{HOST_LINE_LIMIT, HostLine, HostLines};
 use crate::log;
 use crate::managed::random_hex;
 use crate::terminal::{HostHello, TerminalStart, Terminals};
@@ -48,6 +49,9 @@ const PENDING_CHECK: Duration = Duration::from_millis(100);
 /// How long the shell's host may take to take a terminal: with the 5 s of the `hello` before it, less than the 15 s the
 /// Gasho server waits for terminal.opened.
 const ATTACH_WAIT: Duration = Duration::from_secs(8);
+
+/// Shown instead of a screen whose line from the host is longer than HOST_LINE_LIMIT.
+const TOO_LARGE: &str = "画面が大きすぎて描けません。\r\n";
 
 const NO_SESSION: &str = "セッションが見つかりません。";
 const LOST: &str = "シェルの端末との接続が切れました。";
@@ -294,7 +298,7 @@ impl Shells {
         let socket = self.terminals.socket_of(name);
         let c = LocalStream::connect(&socket).await.map_err(not_attached)?;
         let (read, mut write) = c.into_split();
-        let mut lines = BufReader::new(read).lines();
+        let mut lines = HostLines::new(read, HOST_LINE_LIMIT);
         let attach = json!({ "op": "attach", "cols": cols, "rows": rows });
         write
             .write_all(format!("{attach}\n").as_bytes())
@@ -305,6 +309,9 @@ impl Shells {
             .map_err(|_| NO_ANSWER.to_string())?
             .map_err(not_attached)?
             .ok_or_else(|| not_attached("the shell's terminal closed the connection"))?;
+        let HostLine::Text(first) = first else {
+            return Err(not_attached("a bad answer"));
+        };
         let m: Value = serde_json::from_str(&first).map_err(|_| not_attached("a bad answer"))?;
         if m["ok"] != true {
             return Err(not_attached(m["error"].as_str().unwrap_or("refused")));
@@ -346,7 +353,7 @@ impl Shells {
     async fn pass(
         &self,
         terminal: &str,
-        mut lines: tokio::io::Lines<BufReader<OwnedReadHalf>>,
+        mut lines: HostLines<OwnedReadHalf>,
         mut write: OwnedWriteHalf,
         mut rx: mpsc::UnboundedReceiver<ToConn>,
     ) -> Option<Ended> {
@@ -365,9 +372,24 @@ impl Shells {
         let ended = loop {
             tokio::select! {
                 line = lines.next_line() => {
-                    let Ok(Some(line)) = line else {
-                        out.flush();
-                        break Ended::Exit { code: None, error: Some(LOST.into()) };
+                    let line = match line {
+                        Ok(Some(HostLine::Text(line))) => line,
+                        // Only a screen can be so long: the first one, or one asked for again. It is told instead of
+                        // drawn, and what follows it is passed on.
+                        Ok(Some(HostLine::TooLong)) => {
+                            log!("terminal {terminal}: its screen is too large to draw");
+                            waiting_reset = false;
+                            dropped = false;
+                            flush_at = None;
+                            out.buf = TOO_LARGE.into();
+                            out.reset = true;
+                            out.flush();
+                            continue;
+                        }
+                        Ok(None) | Err(_) => {
+                            out.flush();
+                            break Ended::Exit { code: None, error: Some(LOST.into()) };
+                        }
                     };
                     let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
                     if let Some(text) = m["out"].as_str() {
@@ -514,16 +536,17 @@ struct Output {
 
 impl Output {
     fn flush(&mut self) {
-        let mut rest = std::mem::take(&mut self.buf);
+        let all = std::mem::take(&mut self.buf);
+        let mut rest = all.as_str();
         while !rest.is_empty() {
             let mut at = rest.len().min(OUTPUT_CHUNK);
             while !rest.is_char_boundary(at) {
                 at -= 1;
             }
-            let tail = rest.split_off(at);
+            let (data, tail) = rest.split_at(at);
             (self.send)(DaemonToHub::TerminalOutput {
                 terminal: self.terminal.clone(),
-                data: rest,
+                data: data.to_string(),
                 reset: self.reset.then_some(true),
             });
             self.reset = false;

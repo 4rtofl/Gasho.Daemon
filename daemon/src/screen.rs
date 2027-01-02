@@ -504,14 +504,19 @@ pub fn chrome_onboarding_open(screen: &str) -> bool {
 /// A box of more lines than Claude Code shows (20 in a 50-line terminal, from 2.1.353) is collapsed: its first lines,
 /// the one with the "❯" among them, are hidden, and the rule right above the indented lines says how many, before the
 /// name: "─── ↑ 6 more ──── name ─" (see collapsed_rule; 4rtofl/Gasho.Daemon#363).
-pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
+///
+/// Gives the rule above the box, the one below it, and for a collapsed box the number of lines it hides. Only here is
+/// it told whether the box is collapsed: a session's name in the rule can read like the collapsed mark.
+pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize, Option<usize>)> {
     let bottom = lines.iter().rposition(|l| regex!(r"^─{8,}").is_match(l))?;
     let mut first = bottom as isize - 1;
     while first > 0 && regex!(r"^(?:\s|$)").is_match(lines[first as usize]) {
         first -= 1;
     }
-    if first >= 0 && collapsed_rule(lines[first as usize]).is_some() {
-        return Some((first as usize, bottom));
+    if first >= 0
+        && let Some(hidden) = collapsed_rule(lines[first as usize])
+    {
+        return Some((first as usize, bottom, Some(hidden)));
     }
     let top = first - 1;
     if top < 0 {
@@ -522,31 +527,36 @@ pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
     if !regex!(r"^(?:↯\s*)?[❯!]").is_match(lines[first]) || !regex!(r"^─|─$").is_match(lines[top]) {
         return None;
     }
-    Some((top, bottom))
+    Some((top, bottom, None))
 }
 
+/// The most hidden lines a collapsed prompt box is taken to have.
+const MAX_HIDDEN_LINES: usize = 500;
+
 /// How many lines the rule above a collapsed prompt box says are hidden ("─── ↑ 6 more ───", with the session's
-/// name or "ultracode" after it). None for any other line.
+/// name or "ultracode" after it), up to MAX_HIDDEN_LINES: a larger number still marks the box. None for any other
+/// line.
 fn collapsed_rule(line: &str) -> Option<usize> {
-    regex!(r"^─+\s*↑\s*(\d+)\s+more\b")
+    regex!(r"^─+\s*↑\s*([0-9]+)\s+more\b")
         .captures(line)
-        .and_then(|m| m[1].parse().ok())
+        // Digits that do not parse are a number too large for usize.
+        .map(|m| m[1].parse::<usize>().unwrap_or(usize::MAX).min(MAX_HIDDEN_LINES))
 }
 
 /// How many lines of the prompt box are hidden above the ones it shows: 0 when the box is not collapsed. None when the
 /// screen does not show the prompt box.
 pub fn prompt_box_hidden(screen: &str) -> Option<usize> {
     let lines = screen_lines(screen);
-    let (top, _) = prompt_box(&lines)?;
-    Some(collapsed_rule(lines[top]).unwrap_or(0))
+    let (_, _, hidden) = prompt_box(&lines)?;
+    Some(hidden.unwrap_or(0))
 }
 
 /// How many lines the text in the prompt box takes: the lines shown, and those hidden in a collapsed box. None when
 /// the screen does not show the prompt box.
 pub fn prompt_box_height(screen: &str) -> Option<usize> {
     let lines = screen_lines(screen);
-    let (top, bottom) = prompt_box(&lines)?;
-    Some(bottom - top - 1 + collapsed_rule(lines[top]).unwrap_or(0))
+    let (top, bottom, hidden) = prompt_box(&lines)?;
+    Some(bottom - top - 1 + hidden.unwrap_or(0))
 }
 
 /// At most this many lines (mode, hints, a status line) follow the prompt box when nothing else is open.
@@ -556,14 +566,14 @@ const FOOTER_LINES: usize = 4;
 /// the box while a picker, question or dialog has the keys, so then none of them is open.
 pub(crate) fn prompt_box_at_bottom(lines: &[&str]) -> bool {
     prompt_box(lines)
-        .is_some_and(|(_, bottom)| lines[bottom + 1..].iter().filter(|l| !l.is_empty()).count() <= FOOTER_LINES)
+        .is_some_and(|(_, bottom, _)| lines[bottom + 1..].iter().filter(|l| !l.is_empty()).count() <= FOOTER_LINES)
 }
 
 /// Claude Code's occasional feedback survey, drawn right above the prompt box ("● How is Claude doing this session?
 /// (optional)" / "1: Bad 2: Fine 3: Good 0: Dismiss"). It takes the keys while it is shown; "0" dismisses it.
 pub fn survey_open(screen: &str) -> bool {
     let lines = screen_lines(screen);
-    let Some((top, _)) = prompt_box(&lines) else {
+    let Some((top, _, _)) = prompt_box(&lines) else {
         return false;
     };
     let above: Vec<&str> = lines[..top].iter().copied().filter(|l| !l.is_empty()).collect();
@@ -577,7 +587,7 @@ pub fn survey_open(screen: &str) -> bool {
 /// keys while it is shown; Esc answers it like "Not now".
 pub fn auto_mode_offer_open(screen: &str) -> bool {
     let lines = screen_lines(screen);
-    let Some((top, _)) = prompt_box(&lines) else {
+    let Some((top, _, _)) = prompt_box(&lines) else {
         return false;
     };
     let above: Vec<&str> = lines[..top].iter().copied().filter(|l| !l.trim().is_empty()).collect();
@@ -634,7 +644,7 @@ pub fn banner_model(screen: &str) -> Option<String> {
 /// on. None when the screen shows no prompt box.
 pub fn prompt_rule_ultracode(screen: &str) -> Option<bool> {
     let lines = screen_lines(screen);
-    let (top, _) = prompt_box(&lines)?;
+    let (top, _, _) = prompt_box(&lines)?;
     Some(regex!(r"(?i)\bultracode\b").is_match(lines[top]))
 }
 
@@ -647,7 +657,7 @@ pub const FAST_MARK: char = '↯';
 /// without it says nothing, so false is not "off". False when the screen shows no prompt box.
 pub fn prompt_fast(screen: &str) -> bool {
     let lines = screen_lines(screen);
-    let Some((top, bottom)) = prompt_box(&lines) else {
+    let Some((top, bottom, _)) = prompt_box(&lines) else {
         return false;
     };
     let from = top.saturating_sub(1);
@@ -663,7 +673,7 @@ pub fn prompt_fast(screen: &str) -> bool {
 /// earlier frames higher up. None when the line is not there.
 pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
     let lines = screen_lines(screen);
-    let (top, _) = prompt_box(&lines)?;
+    let (top, _, _) = prompt_box(&lines)?;
     let line = lines.get(top.checked_sub(1)?)?;
     let m = regex!(r"(?i)\b(low|medium|high|xhigh|max)\b(\s*·\s*ultracode)?\s*·\s*/effort\s*$").captures(line)?;
     let effort = serde_json::from_value(serde_json::Value::String(m[1].to_lowercase())).ok()?;
@@ -684,7 +694,7 @@ pub fn permission_mode_shown(screen: &str) -> Option<&'static str> {
 /// permission_mode_shown, with "bypassPermissions" too.
 pub fn mode_shown(screen: &str) -> Option<&'static str> {
     let lines = screen_lines(screen);
-    let (_, bottom) = prompt_box(&lines)?;
+    let (_, bottom, _) = prompt_box(&lines)?;
     lines[bottom + 1..].iter().find_map(|line| {
         let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask|bypass permissions) on\b")
             .captures(line)?;
@@ -702,7 +712,7 @@ pub fn mode_shown(screen: &str) -> Option<&'static str> {
 /// The lines of Claude Code's prompt box. None when the screen does not show the prompt box.
 pub fn prompt_box_lines(screen: &str) -> Option<Vec<String>> {
     let lines = screen_lines(screen);
-    let (top, bottom) = prompt_box(&lines)?;
+    let (top, bottom, _) = prompt_box(&lines)?;
     Some(lines[top + 1..bottom].iter().map(|l| l.to_string()).collect())
 }
 
@@ -817,7 +827,7 @@ pub fn typed_in_box(s: &Screen) -> Option<String> {
     if dialog_open(&s.plain) {
         return None;
     }
-    let (top, bottom) = prompt_box(&screen_lines(&s.plain))?;
+    let (top, bottom, _) = prompt_box(&screen_lines(&s.plain))?;
     let typed: Vec<&str> = s.typed.split('\n').collect();
     let joined = typed.get(top + 1..bottom).map(|l| l.concat()).unwrap_or_default();
     let squeezed = regex!(r"\s+").replace_all(&joined, "");
@@ -868,14 +878,20 @@ pub fn prompt_holds(s: &Screen, text: &str) -> bool {
 pub fn prompt_in_shell_mode(screen: &str) -> bool {
     let lines = screen_lines(screen);
     prompt_box(&lines)
-        .is_some_and(|(top, _)| collapsed_rule(lines[top]).is_none() && regex!(r"^(?:↯\s*)?!").is_match(lines[top + 1]))
+        .is_some_and(|(top, _, hidden)| hidden.is_none() && regex!(r"^(?:↯\s*)?!").is_match(lines[top + 1]))
 }
+
+/// The most lines of the prompt box that keys are made for: MAX_HIDDEN_LINES, and the lines a screen can show.
+const MAX_CLEARED_LINES: usize = 600;
 
 /// Keys that empty the prompt box, for a box that takes `lines` lines on the screen. Ctrl+U deletes back to the start
 /// of the line on the screen, and Backspace then deletes the line break before it (or a whole "[Pasted text]"), so one
 /// pair per line is enough. Ctrl+C would also empty the box, but a second Ctrl+C within a few seconds quits Claude Code.
+/// Keys are made for MAX_CLEARED_LINES lines at most.
 pub fn clear_prompt_keys(lines: usize) -> Vec<&'static str> {
-    (0..lines.max(1) + 1).flat_map(|_| ["Ctrl u", "Backspace"]).collect()
+    (0..lines.clamp(1, MAX_CLEARED_LINES) + 1)
+        .flat_map(|_| ["Ctrl u", "Backspace"])
+        .collect()
 }
 
 /// Whether Claude Code's list of background tasks (/tasks), or its view of one task, is at the bottom of the screen.

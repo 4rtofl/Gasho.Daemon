@@ -109,7 +109,7 @@ pub fn permission_dialog_text(screen: &str) -> Option<DialogText> {
 /// the session as busy then, but Esc stops nothing.
 pub fn waiting_for_background(screen: &str) -> bool {
     let lines = screen_lines(screen);
-    let Some((top, _)) = prompt_box(&lines) else {
+    let Some((top, _, _)) = prompt_box(&lines) else {
         return false;
     };
     regex!(r"\bWaiting for \d+ background \w+").is_match(&squeeze(&lines[top.saturating_sub(6)..top].join(" ")))
@@ -129,7 +129,7 @@ pub fn waits_for_reset(screen: &str) -> bool {
 /// this.
 pub fn tasks_item_focused(s: &Screen) -> bool {
     let lines = screen_lines(&s.plain);
-    let Some((_, bottom)) = prompt_box(&lines) else {
+    let Some((_, bottom, _)) = prompt_box(&lines) else {
         return false;
     };
     if s.reversed.is_empty() {
@@ -147,7 +147,7 @@ pub fn tasks_item_focused(s: &Screen) -> bool {
 /// subagents run) instead of the item for the background tasks; ↑ gives them back to the prompt box.
 pub fn agent_row_focused(screen: &str) -> bool {
     let lines = screen_lines(screen);
-    prompt_box(&lines).is_some_and(|(_, bottom)| {
+    prompt_box(&lines).is_some_and(|(_, bottom, _)| {
         lines[bottom + 1..]
             .iter()
             .any(|l| regex!(r"^\s*❯\s*[●◯○◉]\s").is_match(l))

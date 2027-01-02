@@ -9,8 +9,8 @@
 //
 // The terminals are in relay/terminals.rs, and the latest version of gasho-daemon in relay/latest.rs.
 //
-// Not here, for a screen connected directly does without (docs/direct-connection.md): the plugins, the Senjus, Web Push
-// and the update of the Gasho server. What asks for them is refused in words, not left without an answer.
+// Not here, for a screen connected directly does without (docs/direct-connection.md): the plugins, the Senjus and the
+// update of the Gasho server. What asks for them is refused in words, not left without an answer.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -777,7 +777,7 @@ impl Relay {
                 self.answer(screen, &m, failed(ONLY_WITH_HUB));
             }
             _ if commands::is_command(&kind) => self.command(screen, &kind, m),
-            // presence, push.*, plugin.catalog.get: nothing to do or to answer here.
+            // plugin.catalog.get and what is not known: nothing to do or to answer here.
             _ => {}
         }
     }

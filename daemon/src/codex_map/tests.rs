@@ -708,6 +708,31 @@ fn a_file_change_whose_files_are_not_all_known_or_that_grants_a_root_is_allowed_
 }
 
 #[test]
+fn a_network_approvals_card_says_where_it_connects() {
+    let context = json!({ "host": "example.com", "protocol": "https" });
+    let with_command = command_request(json!({ "networkApprovalContext": context }));
+    assert_eq!(with_command.info.summary.as_deref(), Some("example.com への接続"));
+    let p = params(json!({ "threadId": "t", "networkApprovalContext": context }));
+    let alone = request_of(&json!(1), "item/commandExecution/requestApproval", &p, None, 100).unwrap();
+    assert_eq!(alone.info.summary.as_deref(), Some("example.com への接続"));
+}
+
+#[test]
+fn a_file_changes_card_says_when_what_it_changes_is_not_known() {
+    let p = params(json!({ "threadId": "t", "itemId": "p1" }));
+    let no_item = request_of(&json!("f"), "item/fileChange/requestApproval", &p, None, 100).unwrap();
+    let empty = file_change_request(json!([]), json!({}));
+    for r in [no_item, empty] {
+        assert_eq!(r.info.summary.as_deref(), Some("中身の分からないファイルの変更"));
+    }
+    let partly = file_change_request(json!([{ "path": "a.txt" }, { "kind": { "type": "add" } }]), json!({}));
+    assert_eq!(
+        partly.info.summary.as_deref(),
+        Some("a.txt、ほかに中身の分からないファイルの変更")
+    );
+}
+
+#[test]
 fn a_request_for_more_permissions_grants_what_it_asks_for_this_turn_the_session_or_nothing() {
     let p = params(json!({
         "threadId": "t", "cwd": "/w", "reason": "needs network",

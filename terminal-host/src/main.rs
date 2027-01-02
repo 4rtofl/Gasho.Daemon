@@ -16,6 +16,7 @@
 // version of gasho-daemon that started it. What it asks of the system (gasho-os) is no exception: on Windows, where the
 // socket is a file that names a pipe, both sides read and write that file the same way in every version.
 mod chat_read;
+mod drawing;
 mod prompt_hook;
 mod pty;
 mod question_hook;
@@ -35,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Processor, Timeout};
+use drawing::Drawing;
 use gasho_os::ipc::blocking::{LocalListener, LocalStream};
 use pty::Exit;
 use serde_json::{Value, json};
@@ -145,18 +146,6 @@ impl EventListener for Answers {
     }
 }
 
-/// A synchronized update (DECSET 2026) is shown at once, as xterm.js shows it: nothing waits for its end to be read.
-#[derive(Default)]
-struct Unsynced;
-
-impl Timeout for Unsynced {
-    fn set_timeout(&mut self, _: Duration) {}
-    fn clear_timeout(&mut self) {}
-    fn pending_timeout(&self) -> bool {
-        false
-    }
-}
-
 struct Size {
     cols: usize,
     rows: usize,
@@ -198,7 +187,7 @@ struct Viewer {
 
 struct State {
     term: Term<Answers>,
-    parser: Processor<Unsynced>,
+    drawing: Drawing,
     /// The program's side of the terminal is closed, and everything it wrote has been read.
     drained: bool,
     viewers: Vec<Viewer>,
@@ -254,7 +243,7 @@ impl Host {
             viewers: AtomicUsize::new(0),
             state: Mutex::new(State {
                 term,
-                parser: Processor::new(),
+                drawing: Drawing::default(),
                 drained: false,
                 viewers: Vec::new(),
                 next_viewer: 0,
@@ -553,7 +542,7 @@ fn read_program(host: Arc<Host>) {
                 let text = decode(&mut carry, &buf[..n]);
                 let mut st = host.lock();
                 let st = &mut *st;
-                st.parser.advance(&mut st.term, &buf[..n]);
+                st.drawing.draw(&mut st.term, &buf[..n]);
                 if !text.is_empty() {
                     let out = line(&json!({ "out": text }));
                     for v in &st.viewers {

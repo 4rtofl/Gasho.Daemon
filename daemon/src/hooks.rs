@@ -16,18 +16,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gasho_os::fs::OpenPrivate;
 use gasho_os::ipc::{LocalListener, LocalStream, blocking};
 use gasho_protocol::{HookEvent, Int};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
+use crate::accept::{Accept, Acceptor};
 use crate::agent_commands::program_before;
 use crate::log;
 use crate::util::{aside, clip, input_summary, non_empty, str_of};
@@ -36,6 +39,10 @@ pub const SECRET_HEADER: &str = "x-gasho-secret";
 pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
 /// A body larger than this closes the connection unanswered.
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// The connections one listener of the hooks takes at once: those whose hook waits for its answer do not count.
+const MAX_CONNECTIONS: usize = 256;
+/// A connection that has not sent the headers of a request by then is closed.
+const HEADER_WAIT: Duration = Duration::from_secs(10);
 /// The hook socket's path, in the environment of the sessions gasho-daemon starts.
 pub const SOCKET_ENV: &str = "GASHO_HOOK_SOCKET";
 /// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
@@ -270,12 +277,80 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
     obj.insert("hooks".into(), Value::Object(hooks));
     let mut backup = String::new();
     if let Some(o) = &original {
-        backup = format!("{}.gasho-backup-{}", settings_file.display(), crate::util::now_ms());
-        std::fs::write(&backup, o).map_err(|e| format!("{backup}: {e}"))?;
+        backup = keep_backup(settings_file, o, crate::util::now_ms()).map_err(|e| format!("backup of {shown}: {e}"))?;
     }
     write_whole(settings_file, &format!("{}\n", crate::js::stringify_pretty(&settings)))
         .map_err(|e| format!("{shown}: {e}"))?;
+    tidy_backups(settings_file, &backup);
     Ok(backup)
+}
+
+/// Writes `text` beside `settings_file` as its backup of the time `at` (milliseconds), for this user alone; of the
+/// next time when there is one of that name already. Returns its path.
+fn keep_backup(settings_file: &Path, text: &str, mut at: i64) -> std::io::Result<String> {
+    loop {
+        let backup = format!("{}.gasho-backup-{at}", settings_file.display());
+        match create_private(Path::new(&backup), text) {
+            Ok(()) => return Ok(backup),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => at += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Leaves the two newest backups of `settings_file`, for this user alone (an older version made them as anybody may
+/// read them), and removes the others. `made`, the one just written ("" when none was), is one of the two whatever the
+/// times of the others say. What cannot be done is logged: the settings are written by now.
+fn tidy_backups(settings_file: &Path, made: &str) {
+    let Some(name) = settings_file.file_name() else {
+        return;
+    };
+    let prefix = format!("{}.gasho-backup-", name.to_string_lossy());
+    let dir = match settings_file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let made = Path::new(made).file_name();
+    let mut backups: Vec<(bool, u64, PathBuf)> = files
+        .filter_map(|f| {
+            let f = f.ok()?;
+            // Files only: a link of that name is none of ours, and would be followed.
+            if !f.file_type().ok()?.is_file() {
+                return None;
+            }
+            let file_name = f.file_name();
+            let at = file_name.to_str()?.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((Some(file_name.as_os_str()) == made, at, f.path()))
+        })
+        .collect();
+    backups.sort();
+    backups.reverse();
+    for (i, (_, _, backup)) in backups.iter().enumerate() {
+        let done = if i < 2 {
+            gasho_os::fs::make_private(backup)
+        } else {
+            std::fs::remove_file(backup)
+        };
+        if let Err(e) = done {
+            log!("could not tidy the backup {}: {e}", backup.display());
+        }
+    }
+}
+
+/// Makes `file` with `text` in it, for this user alone (0600) from the start; fails when something is there already, a
+/// link too.
+pub(crate) fn create_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .private()
+        .open(file)?;
+    f.write_all(text.as_bytes()).inspect_err(|_| {
+        let _ = std::fs::remove_file(file);
+    })
 }
 
 /// Replaces the HTTP hooks an older "hooks install" wrote into a Claude Code settings file for the hook server on `port`
@@ -320,7 +395,7 @@ pub fn replace_http_hooks(settings_file: &Path, program: &Path, port: u16, log: 
 
 /// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
 /// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
-/// the mode it had.
+/// the mode it had; one that was not there is for this user alone.
 pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     // A link to a file not there yet is written through too.
     let real = gasho_os::fs::real_path(file).unwrap_or_else(|_| match std::fs::read_link(file) {
@@ -334,7 +409,9 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = real.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&tmp, text)?;
+    // What a process of the same id left, with whatever mode it has.
+    let _ = std::fs::remove_file(&tmp);
+    create_private(&tmp, text)?;
     if let Ok(m) = std::fs::metadata(&real) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
     }
@@ -646,17 +723,28 @@ impl Server {
         }
     }
 
-    /// Answers what comes on a connection.
-    fn take(&self, stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) {
+    /// Answers what comes on a connection, which has `slot` of the connections at once.
+    fn take(
+        &self,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        slot: OwnedSemaphorePermit,
+        header_wait: Duration,
+    ) {
         let server = self.clone();
+        let slot: Slot = Arc::new(Mutex::new(Some(slot)));
         tokio::spawn(async move {
-            let service = service_fn(move |req| handle(req, server.clone()));
+            let service = service_fn(move |req| handle(req, server.clone(), slot.clone()));
             let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_wait)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
     }
 }
+
+/// The place of a connection among those at once, until its hook is held.
+type Slot = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 /// Claude's question, which the sessions gasho-daemon starts send by themselves (question_hooks).
 fn is_question(p: &Value) -> bool {
@@ -666,6 +754,7 @@ fn is_question(p: &Value) -> bool {
 async fn handle(
     req: Request<Incoming>,
     server: Server,
+    slot: Slot,
 ) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
     let Server {
         via,
@@ -744,13 +833,20 @@ async fn handle(
     let Some(hold) = hold else {
         return Ok(empty(StatusCode::OK, true));
     };
+    // One that waits for its answer (up to an hour for a permission) leaves its place to others.
+    slot.lock().unwrap().take();
     // Dropped with this future when the connection closes first (hyper drops it then). The reply is declared after it,
     // so that it is dropped first: `dropped` can tell whether another hook still waits for the same request.
     let mut guard = DropGuard(hold.dropped);
     let mut reply = hold.reply;
     let body = (&mut reply).await.ok().flatten();
     guard.0 = None;
-    Ok(json_reply(body))
+    // Nothing more is taken on a connection that has no place.
+    let mut response = json_reply(body);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    Ok(response)
 }
 
 /// Why there is no hook socket.
@@ -765,6 +861,33 @@ pub enum SocketError {
 /// when `on` says for a hook it holds; the relay posts to /statusline with the same secret. A socket left there by a
 /// gasho-daemon that ended is replaced.
 pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnReceived) -> Result<(), SocketError> {
+    start_hook_socket_with(socket, secret, on, Limits::default()).await
+}
+
+/// What the hook server allows of the connections of one listener.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// The connections at once, without those whose hook is held.
+    connections: usize,
+    /// For the headers of a request.
+    header_wait: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            connections: MAX_CONNECTIONS,
+            header_wait: HEADER_WAIT,
+        }
+    }
+}
+
+async fn start_hook_socket_with(
+    socket: &Path,
+    secret: Option<String>,
+    on: OnReceived,
+    limits: Limits,
+) -> Result<(), SocketError> {
     let other = |e: std::io::Error| SocketError::Other(e.to_string());
     let length = socket.as_os_str().len();
     if length > MAX_SOCKET_PATH {
@@ -784,14 +907,22 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
     }
     log!("hooks: listening on {}", socket.display());
     let server = Server::new(Via::Socket, secret, on);
-    tokio::spawn(async move {
-        loop {
-            if let Ok((stream, _)) = listener.accept().await {
-                server.take(stream);
-            }
-        }
-    });
+    tokio::spawn(serve_hooks(listener, server, limits));
     Ok(())
+}
+
+/// Takes the connections of `listener` and answers what comes on them.
+async fn serve_hooks(listener: impl Accept, server: Server, limits: Limits) {
+    let slots = Arc::new(Semaphore::new(limits.connections));
+    let mut listener = Acceptor::new(listener, "hooks");
+    loop {
+        // Never closed. Past the limit, what connects waits to be taken.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = listener.next().await;
+        server.take(stream, slot, limits.header_wait);
+    }
 }
 
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
@@ -826,20 +957,16 @@ fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
         log!("hooks: listening on {a} for the sessions an older gasho-daemon started");
     }
     let server = Server::new(Via::Port, secret, on);
-    tokio::spawn(async move {
-        loop {
-            if let Ok((stream, _)) = listener.accept().await {
-                server.take(stream);
-            }
-        }
-    });
+    tokio::spawn(serve_hooks(listener, server, Limits::default()));
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::accept::fake::Flaky;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -1060,6 +1187,162 @@ mod tests {
         });
     }
 
+    const STOP: &str = r#"{"hook_event_name":"Stop","session_id":"s1"}"#;
+
+    /// A hook server on a socket in `dir` with these limits, which holds every PermissionRequest.
+    async fn holding_server(dir: &Path, limits: Limits) -> (PathBuf, Held) {
+        let held = Held::default();
+        let keep = held.clone();
+        let on: OnReceived = Arc::new(move |r| {
+            let Received::Hook(p) = r else { return None };
+            if p["hook_event_name"] != "PermissionRequest" {
+                return None;
+            }
+            let (tx, reply) = oneshot::channel();
+            keep.lock().unwrap().push(tx);
+            Some(Hold { reply, dropped: None })
+        });
+        let socket = hook_socket_of(dir, 7741);
+        start_hook_socket_with(&socket, None, on, limits).await.unwrap();
+        (socket, held)
+    }
+
+    type Held = Arc<Mutex<Vec<oneshot::Sender<Option<Value>>>>>;
+
+    async fn wait_for_held(held: &Held, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while held.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// What comes on a connection until the server closes it, if it does so in `wait`.
+    async fn until_closed(c: &mut LocalStream, wait: Duration) -> Option<String> {
+        let mut out = Vec::new();
+        // A connection closed with something unread may end in an error: closed all the same.
+        let _ = tokio::time::timeout(wait, c.read_to_end(&mut out)).await.ok()?;
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    async fn is_answered(socket: &Path, wait: Duration) -> bool {
+        let stop: Value = serde_json::from_str(STOP).unwrap();
+        let mut c = post(socket, &stop).await;
+        until_closed(&mut c, wait)
+            .await
+            .is_some_and(|said| said.starts_with("HTTP/1.1 200 OK\r\n"))
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test(start_paused = true)]
+    async fn a_hook_listener_that_keeps_failing_is_tried_again_with_a_pause_and_logged_a_few_times() {
+        let error = "the hook listener has no file descriptor (test)";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = Flaky::new(listener, usize::MAX, error);
+        let tries = listener.tries();
+        let server = Server::new(Via::Socket, None, nothing());
+        tokio::spawn(serve_hooks(listener, server, Limits::default()));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let tries = tries.load(Ordering::SeqCst);
+        assert!((2..=101).contains(&tries), "{tries}");
+        let lines = crate::util::shown_with(error);
+        assert!((1..=3).contains(&lines.len()), "{lines:?}");
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn the_hook_socket_answers_after_connections_that_could_not_be_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        let listener = Flaky::new(LocalListener::bind(&socket).unwrap(), 3, "no file descriptor is left");
+        let server = Server::new(Via::Socket, None, nothing());
+        tokio::spawn(serve_hooks(listener, server, Limits::default()));
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_connection_that_does_not_send_its_headers_in_time_is_closed() {
+        assert_eq!(Limits::default().header_wait, Duration::from_secs(10));
+        assert_eq!(Limits::default().connections, 256);
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            header_wait: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let (socket, _held) = holding_server(dir.path(), limits).await;
+        let mut silent = LocalStream::connect(&socket).await.unwrap();
+        let mut half = LocalStream::connect(&socket).await.unwrap();
+        half.write_all(b"POST /hooks HTTP/1.1\r\nhost: x\r\n").await.unwrap();
+        assert_eq!(until_closed(&mut silent, Duration::from_millis(200)).await, None);
+        assert_eq!(until_closed(&mut half, Duration::from_millis(200)).await, None);
+        assert!(until_closed(&mut silent, Duration::from_secs(5)).await.is_some());
+        assert!(until_closed(&mut half, Duration::from_secs(5)).await.is_some());
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_held_hook_outlives_the_time_for_its_headers_and_gets_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            header_wait: Duration::from_millis(300),
+            ..Limits::default()
+        };
+        let (socket, held) = holding_server(dir.path(), limits).await;
+        let body = r#"{"hook_event_name":"PermissionRequest","session_id":"s1"}"#;
+        let mut c = LocalStream::connect(&socket).await.unwrap();
+        // Without "connection: close": the server closes it after the answer by itself.
+        let request = format!(
+            "POST /hooks HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        c.write_all(request.as_bytes()).await.unwrap();
+        wait_for_held(&held, 1).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let reply = held.lock().unwrap().remove(0);
+        reply.send(Some(json!({ "allowed": true }))).unwrap();
+        let said = until_closed(&mut c, Duration::from_secs(5)).await.unwrap();
+        assert!(said.ends_with(r#"{"allowed":true}"#), "{said}");
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn held_hooks_do_not_count_against_the_connections_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            connections: 2,
+            header_wait: Duration::from_secs(60),
+        };
+        let (socket, held) = holding_server(dir.path(), limits).await;
+        let permission = json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" });
+        let _first = post(&socket, &permission).await;
+        let _second = post(&socket, &permission).await;
+        wait_for_held(&held, 2).await;
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+    }
+
+    // 4rtofl/Gasho.Daemon#681
+    #[tokio::test]
+    async fn a_hook_past_the_connections_at_once_waits_for_one_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            connections: 2,
+            header_wait: Duration::from_secs(60),
+        };
+        let (socket, _held) = holding_server(dir.path(), limits).await;
+        let first = LocalStream::connect(&socket).await.unwrap();
+        assert!(is_answered(&socket, Duration::from_secs(5)).await);
+        let _second = LocalStream::connect(&socket).await.unwrap();
+        let stop: Value = serde_json::from_str(STOP).unwrap();
+        let mut third = post(&socket, &stop).await;
+        assert_eq!(until_closed(&mut third, Duration::from_millis(500)).await, None);
+        drop(first);
+        let said = until_closed(&mut third, Duration::from_secs(5)).await.unwrap();
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+    }
+
     // 4rtofl/Gasho.Daemon#410: what is told to Claude with a message, asked at /prompt.
     #[tokio::test]
     async fn the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message() {
@@ -1269,6 +1552,162 @@ mod tests {
             json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }, "model": "opus" })
         );
         assert!(!remove_hooks(&file, 7741).unwrap());
+    }
+
+    fn set_mode(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn put(p: &Path, text: &str, mode: u32) {
+        std::fs::write(p, text).unwrap();
+        set_mode(p, mode);
+    }
+
+    /// The names of the files in `dir`, in their order.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn install(settings: &Path) -> String {
+        install_hooks(settings, Path::new("/h/d/current/gasho-daemon"), 7741).unwrap()
+    }
+
+    #[test]
+    fn the_backup_is_for_the_user_alone_and_the_settings_keep_their_mode() {
+        for was in [0o600, 0o644] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            put(&file, r#"{"env":{"KEY":"k"}}"#, was);
+            let backup = install(&file);
+            assert_eq!(mode(Path::new(&backup)), 0o600, "{was:o}");
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), r#"{"env":{"KEY":"k"}}"#);
+            assert_eq!(mode(&file), was);
+        }
+    }
+
+    #[test]
+    fn settings_made_anew_are_for_the_user_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude").join("settings.json");
+        assert_eq!(install(&file), "");
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(names(file.parent().unwrap()), ["settings.json"]);
+    }
+
+    #[test]
+    fn settings_are_not_written_through_what_is_at_the_name_of_the_file_written_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let other = dir.path().join("other");
+        put(&other, "theirs", 0o644);
+        let aside = dir.path().join(format!("settings.json.gasho-{}", std::process::id()));
+        std::os::unix::fs::symlink(&other, aside).unwrap();
+        install(&file);
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_file());
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "theirs");
+        assert_eq!(mode(&other), 0o644);
+    }
+
+    #[test]
+    fn the_backups_that_are_left_are_for_the_user_alone() {
+        for settings in [Some("{}"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            if let Some(text) = settings {
+                put(&file, text, 0o644);
+            }
+            let old = dir.path().join("settings.json.gasho-backup-100");
+            put(&old, "old", 0o644);
+            install(&file);
+            assert_eq!(mode(&old), 0o600, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_two_newest_backups_are_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        put(&file, "{}", 0o644);
+        // Their order as numbers is not that as texts.
+        for at in [9, 100, 1000] {
+            put(
+                &dir.path().join(format!("settings.json.gasho-backup-{at}")),
+                "old",
+                0o644,
+            );
+        }
+        // No backups of these settings.
+        let others = [
+            "other.json.gasho-backup-1",
+            "settings.json.bak",
+            "settings.json.gasho-backup-",
+            "settings.json.gasho-backup-5.keep",
+        ];
+        for name in others {
+            put(&dir.path().join(name), "theirs", 0o644);
+        }
+        let backup = install(&file);
+        let backup = Path::new(&backup).file_name().unwrap().to_str().unwrap();
+        let mut left = vec!["settings.json", "settings.json.gasho-backup-1000", backup];
+        left.extend(others);
+        left.sort();
+        assert_eq!(names(dir.path()), left);
+        for name in others {
+            assert_eq!(mode(&dir.path().join(name)), 0o644, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_backup_just_made_is_left_when_older_ones_have_later_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        put(&file, "{}", 0o600);
+        for at in ["99999999999998", "99999999999999"] {
+            put(
+                &dir.path().join(format!("settings.json.gasho-backup-{at}")),
+                "old",
+                0o600,
+            );
+        }
+        let backup = install(&file);
+        let backup = Path::new(&backup).file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            names(dir.path()),
+            ["settings.json", backup, "settings.json.gasho-backup-99999999999999"]
+        );
+    }
+
+    #[test]
+    fn a_backup_there_already_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let there = dir.path().join("settings.json.gasho-backup-1000");
+        put(&there, "first", 0o600);
+        let backup = keep_backup(&file, "second", 1000).unwrap();
+        assert!(backup.ends_with("settings.json.gasho-backup-1001"), "{backup}");
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "second");
+        assert_eq!(mode(Path::new(&backup)), 0o600);
+    }
+
+    #[test]
+    fn settings_kept_as_a_link_are_written_where_it_leads_and_stay_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        let file = dir.path().join("settings.json");
+        put(&real, "{}", 0o600);
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        let backup = install(&file);
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("hooks"));
+        assert_eq!(mode(&real), 0o600);
+        assert_eq!(mode(Path::new(&backup)), 0o600);
     }
 
     #[test]

@@ -261,6 +261,29 @@ fn install_adds_gashos_entry_keeping_the_others_and_uninstall_takes_it_alone_awa
 }
 
 #[test]
+fn the_backup_of_the_hooks_file_is_for_the_user_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let set_mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hooks.json");
+    let backup = dir.path().join("hooks.json.bak");
+    let program = Path::new("/h/current/gasho-daemon");
+    std::fs::write(&file, "{}").unwrap();
+    set_mode(&file, 0o600);
+    std::fs::write(&backup, "older").unwrap();
+    set_mode(&backup, 0o644);
+    install(&file, program, false).unwrap();
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "{}");
+    assert_eq!(mode(&backup), 0o600);
+    assert_eq!(mode(&file), 0o600);
+    // Nothing to write: the one there is closed all the same.
+    set_mode(&backup, 0o644);
+    assert_eq!(install(&file, program, false).unwrap(), Changed::Kept);
+    assert_eq!(mode(&backup), 0o600);
+}
+
+#[test]
 fn an_entry_the_person_turned_off_is_not_written_over_and_an_older_one_is() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("hooks.json");
