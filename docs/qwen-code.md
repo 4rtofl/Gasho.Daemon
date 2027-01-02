@@ -8,7 +8,7 @@ SPDX-License-Identifier: MPL-2.0
 
 gasho-daemon は、Qwen Code（`@qwen-code/qwen-code`）のセッションを、Antigravity と同じく ACP（`qwen --acp`）で動かします（4rtofl/Gasho.Epic#793）。Qwen Code を見つけたら、capabilities の `agents` に `qwen` を出します。画面に出すかどうかは、アプリが決めます（4rtofl/Gasho.Daemon#343）。
 
-Gasho は Qwen Code の接続先や API キーを読みも保存もしません。どのモデルにつなぐかは、working server の Qwen Code の設定ファイルに書きます。
+Gasho は Qwen Code の接続先や API キーを読みも保存もしません。どのモデルにつなぐかは、working server の Qwen Code の設定ファイルに書きます。画面からソフトの状態を聞かれたとき（`setup.get`、[tools.md](tools.md)）だけ、サインインの方法を選んであるか（`~/.qwen/settings.json` の `security.auth.selectedType` があるか）を見ます。
 
 ## 入れる
 
@@ -94,4 +94,4 @@ Qwen Code は、ターンのあとに、次の入力の候補（follow-up sugges
 
 ## モック
 
-`GASHO_MOCK_AGENTS=1` では、Qwen Code の代わりに `gasho-daemon mock-agent qwen` が動きます（`docs/mock-agents.md`）。Effort は「思考なし」・`low`・`high`・`xhigh` を出します。
+`GASHO_MOCK_AGENTS=1` では、Qwen Code の代わりに `gasho-daemon mock-agent qwen` が動きます（`docs/mock-agents.md`）。Effort は「思考なし」・`low`・`high`・`xhigh`、モードは `plan`・`default`・`auto-edit`・`auto`・`yolo` を出します。

@@ -192,6 +192,7 @@ mod tests {
             ts: Some(format!("2026-12-10T10:{uuid:0>2}:00Z")),
             role,
             blocks: vec![TranscriptBlock::Text {
+                cards: None,
                 html: None,
                 text: text.into(),
             }],

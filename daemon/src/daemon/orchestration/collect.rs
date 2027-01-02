@@ -18,9 +18,13 @@ use tokio::time::Instant;
 
 use super::super::Daemon;
 use super::reroute::passed;
-use crate::orchestration::Collect;
+use crate::js;
+use crate::managed::is_alive;
 use crate::orchestration::access::Subtask;
+use crate::orchestration::{COLLECT, Collect, WaitFor};
+use crate::sessions::{read_registry, session_status};
 use crate::util::{clip, now_ms};
+use crate::wasm_plugins::messages::joined;
 use crate::worktrees::changes_since;
 
 /// How often the sessions are looked at while a call waits.
@@ -82,10 +86,12 @@ pub(super) fn state_of(info: &SessionInfo) -> Option<State> {
     }
 }
 
-/// How a session whose status says nothing goes, by what was said in it.
+/// How a session whose status says nothing goes, by what was said in it, each message as it was said: its reply is the
+/// last one, without what the agent said on the way to it.
 pub(super) fn state_by(said: &[Message], last_activity_at: i64, now: i64) -> State {
-    match said.last() {
-        Some(m) if m.role == "assistant" => State::Done(m.text.clone()),
+    let mut said = said.iter().map(|m| (m.role.as_str(), js::trim(&m.text)));
+    match said.rfind(|(_, text)| !text.is_empty()) {
+        Some(("assistant", reply)) => State::Done(reply.into()),
         _ if now - last_activity_at < SILENT_MS => State::Working,
         _ => State::Failed(
             "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。".into(),
@@ -100,10 +106,36 @@ fn is_silent_since(said: &[Message], at: i64) -> bool {
         .any(|m| m.role == "assistant" && m.at.is_some_and(|t| t as i64 >= at))
 }
 
-/// The last `max` characters of a reply, and whether it is longer: what it comes to is at its end.
-fn end_of(reply: &str, max: usize) -> (String, bool) {
-    let over = reply.chars().count().saturating_sub(max);
-    (reply.chars().skip(over).collect(), over > 0)
+/// What is told at once of a reply of the session `id`, `max` characters of it, and how the rest of it is read, if it is
+/// longer: its beginning and its end, or what comes after its first `from` characters.
+fn part_of(reply: &str, from: Option<usize>, max: usize, id: &str) -> (String, Option<String>) {
+    let all = reply.chars().count();
+    let part = |from: usize, max: usize| -> String { reply.chars().skip(from).take(max).collect() };
+    let read_on = |from: usize| {
+        let call = json!({ "sessions": [id], "replyFrom": from });
+        format!("続きは、{COLLECT} に {call} を渡すと読めます。")
+    };
+    match from {
+        None if all <= max => (reply.into(), None),
+        None => {
+            let (begins, ends, left) = (max / 2, max - max / 2, all - max);
+            let told = format!(
+                "{}\n\n（…ここで {left} 文字を省いています…）\n\n{}",
+                part(0, begins),
+                part(all - ends, ends)
+            );
+            let cut = format!(
+                "長いので、全 {all} 文字のうち、途中の {left} 文字を省いています。{}",
+                read_on(begins)
+            );
+            (told, Some(cut))
+        }
+        Some(from) => {
+            let to = from.saturating_add(max);
+            let cut = (to < all).then(|| format!("全 {all} 文字のうち、{to} 文字目までです。{}", read_on(to)));
+            (part(from, max), cut)
+        }
+    }
 }
 
 impl Daemon {
@@ -158,18 +190,51 @@ impl Daemon {
         is_silent_since(&self.said_in(id, REPLIES).await.unwrap_or_default(), at)
     }
 
+    /// Whether the session `id` of Claude Code has yet to end the turn of the input sent to it last. Its status, as last
+    /// read, is that from before the turn while the input is typed and for a moment after: what was said last is then the
+    /// reply of the turn before, or something said on the way (4rtofl/Gasho.Daemon#622).
+    async fn is_yet_to_end(self: &Arc<Self>, id: &str) -> bool {
+        let (pid, sent_at) = {
+            let m = self.managed();
+            if m.is_typing(id) {
+                return true;
+            }
+            let (Some(s), Some(at)) = (m.get(id), m.sent_at(id)) else {
+                return false;
+            };
+            (s.pid, at)
+        };
+        if !is_alive(pid.0) {
+            return false;
+        }
+        let Some(reg) = read_registry(&self.cfg.claude_dir, pid).await else {
+            return false;
+        };
+        match session_status(None, Some(&reg)) {
+            SessionStatus::Busy | SessionStatus::Waiting => true,
+            // Not for longer: some begin no turn, such as /rename.
+            _ => reg.status_at.is_some_and(|at| (at as i64) < sent_at) && now_ms() - sent_at < SILENT_MS,
+        }
+    }
+
     /// How the session goes whose status says nothing (state_of): how its last turn ended, or that it goes on after a
     /// usage limit or has yet to begin.
     pub(super) async fn state_at_end(self: &Arc<Self>, info: &SessionInfo) -> State {
         let id = &info.session_id;
+        if self.is_yet_to_end(id).await {
+            return State::Working;
+        }
         if let Some(s) = self.after_limit(id).await {
             return s;
         }
-        let mut said = match self.said_in(id, REPLIES).await {
+        let said = match self.each_said_in(id, REPLIES).await {
             Ok(said) => said,
             Err(e) => return State::Failed(e),
         };
-        let mut until_then = || said.pop().filter(|m| m.role == "assistant").map(|m| m.text);
+        let until_then = || {
+            let last = joined(said.iter().cloned()).pop();
+            last.filter(|m| m.role == "assistant").map(|m| m.text)
+        };
         if self.was_refused(id).await {
             return State::Cut(REFUSED.into(), until_then());
         }
@@ -189,9 +254,12 @@ impl Daemon {
         state_by(&said, since, now_ms())
     }
 
-    /// Waits until each of the subtasks asked for has ended, one waits for the person, or the time is up, and says how
-    /// each goes.
+    /// Waits until each of the subtasks asked for has ended (or one, by Collect::wait_for), one waits for the person, or
+    /// the time is up, and says how each goes.
     pub(super) async fn collect(self: &Arc<Self>, me: &str, call: Collect) -> Result<Value, String> {
+        if call.reply_from.is_some() && call.sessions.as_ref().is_none_or(|ids| ids.len() != 1) {
+            return Err("replyFrom は、sessions に ID を 1 つだけ渡したときに使えます。".into());
+        }
         let longest = self.longest_wait(me);
         let wait = call
             .wait_seconds
@@ -200,7 +268,14 @@ impl Daemon {
         let me = self.parent_at(me).map_or_else(|| me.to_string(), |p| p.session_id);
         // What each that has ended answered: read once.
         let mut ended: HashMap<String, State> = HashMap::new();
+        // Those that did not start, and those still starting, have no session to ask for.
+        let all = call.sessions.is_none();
+        let givers = [Some(me.clone()), self.handoffs.sending(&me)];
+        let givers = || givers.iter().flatten();
         loop {
+            // Before the sessions: one that starts meanwhile is looked for once more.
+            let starting = all && givers().any(|by| self.subtasks.starting(by));
+            let trusts = if all { self.trusts_of(&me, false) } else { Vec::new() };
             let mut found = self.subtasks_of(&me);
             if let Some(ids) = &call.sessions {
                 let ids: Vec<String> = ids.iter().map(|id| self.reroutes.now(id)).collect();
@@ -229,32 +304,42 @@ impl Daemon {
                 };
                 states.push(state);
             }
-            // Those that did not start, and those still starting, have no session to ask for.
-            let givers = [Some(me.clone()), self.handoffs.sending(&me)];
-            let givers = givers.iter().flatten();
-            let starting = call.sessions.is_none() && givers.clone().any(|by| self.subtasks.starting(by));
-            let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
-            let working = starting || states.contains(&State::Working);
-            if waits || !working || Instant::now() >= until {
-                let unstarted = match &call.sessions {
-                    None => givers.flat_map(|by| self.subtasks.take_unstarted(by)).collect(),
-                    Some(_) => Vec::new(),
-                };
-                return Ok(told(&found, states, unstarted).await);
+            let failed = all && givers().any(|by| self.subtasks.failed(by));
+            let every = || states.iter().chain(trusts.iter().map(|(_, s)| s));
+            let waits = every().any(|s| matches!(s, State::Waiting(_)));
+            let working = starting || every().any(|s| *s == State::Working);
+            let one_ended = failed || every().any(|s| *s != State::Working);
+            let over = !working || (call.wait_for == WaitFor::Any && one_ended);
+            if waits || over || Instant::now() >= until {
+                let mut unstarted = Vec::new();
+                if all {
+                    for (name, error) in givers().flat_map(|by| self.subtasks.take_unstarted(by)) {
+                        unstarted.push((name, error.map_or(State::Working, State::Failed)));
+                    }
+                    unstarted.extend(self.trusts_of(&me, true));
+                }
+                return Ok(told(&found, states, unstarted, call.reply_from).await);
             }
             tokio::time::sleep_until(until.min(Instant::now() + LOOK_EVERY)).await;
         }
     }
 }
 
-/// orchestration_collect's answer. `unstarted`: the subtasks without a session, with why (none: still starting).
-async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: Vec<(String, Option<String>)>) -> Value {
+/// orchestration_collect's answer. `unstarted`: the subtasks without a session, which are never State::Done nor
+/// State::Cut. `from`: how much of the reply was read before (Collect::reply_from).
+async fn told(
+    found: &[(SessionInfo, Subtask)],
+    states: Vec<State>,
+    unstarted: Vec<(String, State)>,
+    from: Option<usize>,
+) -> Value {
     let replies = states
         .iter()
         .filter(|s| matches!(s, State::Done(_) | State::Cut(_, Some(_))))
         .count();
     let each = REPLY_AT_LEAST.max(REPLIES / replies.max(1));
-    let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
+    let mut all = states.iter().chain(unstarted.iter().map(|(_, s)| s));
+    let waits = all.any(|s| matches!(s, State::Waiting(_)));
     let one = async |(info, kept): &(SessionInfo, Subtask), state: State| {
         let mut o = json!({
             "session": info.session_id,
@@ -288,11 +373,10 @@ async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: V
             }
         }
         if let Some(reply) = reply {
-            let (reply, cut) = end_of(&reply, each);
+            let (reply, cut) = part_of(&reply, from, each, &info.session_id);
             o["reply"] = json!(reply);
-            if cut {
-                o["replyCut"] =
-                    json!("長いので、はじめを省いています。このセッションの ID だけを渡すと、長く読めます。");
+            if let Some(cut) = cut {
+                o["replyCut"] = json!(cut);
             }
         }
         if let Some(base) = kept.base.as_deref().filter(|_| ended) {
@@ -304,9 +388,10 @@ async fn told(found: &[(SessionInfo, Subtask)], states: Vec<State>, unstarted: V
         o
     };
     let mut subtasks: Vec<Value> = join_all(found.iter().zip(states).map(|(f, s)| one(f, s))).await;
-    subtasks.extend(unstarted.into_iter().map(|(name, error)| match error {
-        None => json!({ "name": name, "status": "working" }),
-        Some(e) => json!({ "name": name, "status": "failed", "error": e }),
+    subtasks.extend(unstarted.into_iter().map(|(name, state)| match state {
+        State::Waiting(reason) => json!({ "name": name, "status": "waiting", "reason": reason }),
+        State::Failed(e) => json!({ "name": name, "status": "failed", "error": e }),
+        _ => json!({ "name": name, "status": "working" }),
     }));
     let mut answer = json!({ "subtasks": subtasks });
     if waits {

@@ -31,7 +31,7 @@ use crate::orchestration::handoff::{Given, Story};
 use crate::orchestration::limits::called;
 use crate::orchestration::profiles::Guide;
 use crate::terminal::replace_private;
-use crate::util::{clip, now_ms};
+use crate::util::{aside, clip, json_error, now_ms};
 
 const FILE: &str = "handoffs.json";
 /// The roles whose candidates can take the work on, after the model that the person starts such sessions with.
@@ -52,6 +52,15 @@ impl Asked {
         let own = &self.handoff.limit;
         (own.agent, &own.account, &own.window) == (limit.agent, &limit.account, &limit.window)
     }
+}
+
+/// Has a limit of Claude Code's account `gone` be that of `into`; whether it was one.
+pub(super) fn rename_in(limit: &mut OrchestrationLimit, gone: &str, into: &str) -> bool {
+    let its = limit.agent == AgentKind::Claude && limit.account.as_deref() == Some(gone);
+    if its {
+        limit.account = Some(into.into());
+    }
+    its
 }
 
 /// By the session's id.
@@ -100,7 +109,11 @@ impl Handoffs {
         let file = state_dir.join(FILE);
         let kept = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                log!("could not read {}; it is asked again {e}", file.display());
+                log!(
+                    "could not read {}; it is asked again {}",
+                    file.display(),
+                    json_error(&e)
+                );
                 Kept::default()
             }),
             Err(_) => Kept::default(),
@@ -124,6 +137,17 @@ impl Handoffs {
             }
         }
         changed
+    }
+
+    /// The account `gone` of Claude Code is `into` now: what was asked and answered of its limits holds for that one.
+    pub(in crate::daemon) fn rename_account(&self, gone: &str, into: &str) {
+        self.change(|k| {
+            let mut changed = false;
+            for a in k.asked.values_mut().chain(k.answered.values_mut().flatten()) {
+                changed |= rename_in(&mut a.handoff.limit, gone, into);
+            }
+            changed
+        });
     }
 
     /// The session that went on with the work of `id`, if one did.
@@ -261,13 +285,13 @@ impl Daemon {
     }
 
     /// The model that the person starts the sessions with the orchestration tools with, among those `offered`. None when
-    /// they chose an account that is not on this machine: the settings are the same for every working server, and the
-    /// usual account is not the one they chose.
+    /// it is not there, or they chose an account that is not on this machine: the settings are the same for every
+    /// working server, and the usual account is not the one they chose.
     fn started_with<'a>(&self, guide: &Guide, offered: &'a [Offer]) -> Option<&'a Offer> {
-        let c = guide.commander.as_ref()?;
+        let c = &guide.commander;
         if let (Some(account), Some(agent)) = (&c.account, Agent::of(c.agent))
             && !self.accounts.has(agent, account)
-            && !(agent == Agent::Claude && self.accounts.is_api(account))
+            && !(agent == Agent::Claude && self.accounts.has(agent, &self.accounts.kept(account)))
         {
             return None;
         }
@@ -344,7 +368,7 @@ impl Daemon {
         };
         self.handoffs.going.lock().unwrap().remove(id);
         r.unwrap_or_else(|e| {
-            log!("the work of {id} was not handed on: {e}");
+            log!("the work of {id} was not handed on: {e}", e = aside(&e));
             error(e)
         })
     }
@@ -392,7 +416,10 @@ impl Daemon {
             steps: self.steps_in(id).await,
             subtasks: self.told_subtasks(&before.at.session_id).await,
             said: self.said_in(id, SAID).await.unwrap_or_else(|e| {
-                log!("the work of {id} is handed on without what was said last: {e}");
+                log!(
+                    "the work of {id} is handed on without what was said last: {e}",
+                    e = aside(&e)
+                );
                 Vec::new()
             }),
         };
@@ -401,7 +428,7 @@ impl Daemon {
                 &before.at.cwd,
                 Some(&handoff_name(&name)),
                 // Claude Code trusts the folder of a session of its own already.
-                before.agent == AgentKind::Claude,
+                (before.agent == AgentKind::Claude).into(),
                 Some(offer.agent),
                 false,
                 None,
@@ -516,6 +543,7 @@ impl Daemon {
     /// Makes `to` the session that gave all the subtasks of `from`, those still being started too.
     async fn give_all_to(&self, from: &str, to: &str) {
         self.subtasks.hand_on(from, to);
+        self.hand_on_trusts(from, to);
         // Again for one that started meanwhile. One that starts later is given to it by what starts it.
         for _ in 0..2 {
             let ids: Vec<String> = self.given_by(from).into_iter().map(|(i, _)| i.session_id).collect();

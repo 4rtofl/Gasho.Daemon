@@ -18,9 +18,10 @@
 // (antigravity.rs keeps it), and the Gasho server may add an API connection (account.api.add), its key passed on from
 // the screen without being kept or logged on the way.
 //
-// The person may say which accounts of Claude Code are in the Cyber Verification Program (account.cvp.set,
-// 4rtofl/Gasho.Epic#1069): the sessions Gasho started with them show it (SessionInfo.cvp, see session_cvp). Reading
-// the program's status from a refusal of the API in the transcript is left to 4rtofl/Gasho.Epic#1080.
+// Which accounts of Claude Code are in the Cyber Verification Program is judged by the models it offers them
+// (Accounts::refresh_catalogs, 4rtofl/Gasho.Epic#1442): the sessions Gasho started with them show it (SessionInfo.cvp,
+// see session_cvp). Reading the program's status from a refusal of the API in the transcript is left to
+// 4rtofl/Gasho.Epic#1080.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, CvpSource, DaemonToHub, HubToDaemon, Int, SessionCvp};
@@ -37,7 +38,6 @@ const NO_AGENT: &str = "この種類のエージェントのアカウントは�
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
-const NO_CVP: &str = "この種類のエージェントのアカウントでは、CVP を扱えません。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -108,6 +108,8 @@ impl Daemon {
                     Some(Agent::Antigravity) => d.log_agy_out(&account).await,
                     Some(agent) => match d.accounts.logout(agent, &account).await {
                         Ok(default_changed) => {
+                            // Its sessions no longer show the Cyber Verification Program.
+                            d.emit_sessions();
                             let stopped = d.default_changed(agent, default_changed).await;
                             if !default_changed {
                                 d.after_login(agent);
@@ -139,28 +141,6 @@ impl Daemon {
                         }
                         Err(e) => error(e),
                     },
-                };
-                reply(&d, request_id, r);
-            }),
-            H::AccountCvpSet {
-                request_id,
-                agent,
-                account,
-                enabled,
-            } => spawn(self, move |d| async move {
-                let r = if agent != AgentKind::Claude {
-                    error(NO_CVP)
-                } else {
-                    match d.accounts.set_cvp(&account, enabled).await {
-                        Ok(changed) => {
-                            // Its sessions show the setting at once.
-                            if changed {
-                                d.emit_sessions();
-                            }
-                            result(true)
-                        }
-                        Err(e) => error(e),
-                    }
                 };
                 reply(&d, request_id, r);
             }),
@@ -199,9 +179,9 @@ impl Daemon {
         None
     }
 
-    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): the setting of the
-    /// account it runs with (`account`; none for a session started outside Gasho). Absent unless the setting says it
-    /// is in the program; the tier and the status read from a refusal (source "refusal") come with
+    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): that of the
+    /// account it runs with (`account`; none for a session started outside Gasho), as last judged by the models it is
+    /// offered (Accounts::cvp). Absent unless it is in the program; the tier and the status read from a refusal (source "refusal") come with
     /// 4rtofl/Gasho.Epic#1080.
     pub(crate) fn session_cvp(&self, account: Option<&str>) -> Option<SessionCvp> {
         account.filter(|a| self.accounts.cvp(a)).map(|_| SessionCvp {
@@ -332,6 +312,11 @@ impl Daemon {
         if let Some(api) = own.as_ref().filter(|a| self.accounts.is_api(a)) {
             return Some(api.clone());
         }
+        // Its account may be another's row by now (accounts/merge.rs).
+        let own = own.map(|a| match self.accounts.has(Agent::Claude, &a) {
+            true => a,
+            false => self.accounts.kept(&a),
+        });
         Some(
             own.filter(|a| self.accounts.has(Agent::Claude, a))
                 .unwrap_or_else(|| self.accounts.default_id(Agent::Claude)),
@@ -352,8 +337,13 @@ impl Daemon {
             Some(AgentKind::Antigravity) => Agent::Antigravity,
             _ => Agent::Claude,
         };
+        // Of two rows of one account, the one kept (accounts/merge.rs).
+        let kept = |id: String| match of {
+            Agent::Claude => self.accounts.kept(&id),
+            _ => id,
+        };
         let Some(asked) = asked else {
-            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
+            return Ok(kept(otherwise.unwrap_or_else(|| self.accounts.default_id(of))));
         };
         if !matches!(
             agent,
@@ -361,10 +351,29 @@ impl Daemon {
         ) {
             return Err(NO_PICK_HERE.into());
         }
-        if !self.accounts.has(of, asked) {
+        let asked = kept(asked.to_string());
+        if !self.accounts.has(of, &asked) {
             return Err(UNKNOWN_ACCOUNT.into());
         }
-        Ok(asked.to_string())
+        Ok(asked)
+    }
+
+    /// The account `gone` of Claude Code is `into` now (accounts/merge.rs): what is kept by its id goes by that.
+    pub(crate) fn account_renamed(&self, gone: &str, into: &str) {
+        self.limits.rename(Agent::Claude, gone, into);
+        self.handoffs.rename_account(gone, into);
+        self.reroutes.rename_account(gone, into);
+        self.trusts.rename_account(gone, into);
+    }
+
+    /// Whether no copy of a session is asked, nor waits to be (ask_copy.rs).
+    pub(crate) fn copies_idle(&self) -> bool {
+        self.ask_copies.is_idle()
+    }
+
+    /// Whether this version was just started by an update, and may still be taken back (trial.rs).
+    pub(crate) fn is_on_trial(&self) -> bool {
+        self.updater.get().is_some_and(|u| u.on_trial())
     }
 
     /// What `claude agents` runs with besides gasho-daemon's environment: the account `account` (while saved, else the
@@ -425,7 +434,10 @@ impl Daemon {
                 log!("account.remove of {id} from the control socket");
                 let in_use = self.sessions_with_account(id);
                 if !in_use.is_empty() {
-                    let named: Vec<String> = in_use.iter().map(|i| format!("  {}", self.session_label(i))).collect();
+                    let named: Vec<String> = in_use
+                        .iter()
+                        .map(|i| format!("  {}", crate::util::shown(&self.session_label(i))))
+                        .collect();
                     let sessions: Vec<Value> = in_use
                         .iter()
                         .map(|i| {
@@ -473,7 +485,7 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
 

@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::log;
 use crate::session_args::GashoMcp;
 use crate::terminal::replace_private;
+use crate::util::json_error;
 
 /// The tools a chat of Claude Code has: web search and fetching, allowed without asking. The words are given with "=":
 /// these options take a list, and would take the next argument for one of their tools.
@@ -75,10 +76,10 @@ pub const CANNOT_READ_FILES: &str = "このチャットには、ファイルを�
 pub const AGY_IMAGES_ONLY: &str = "Antigravity のチャットに添付できるのは、画像（PNG・JPEG・GIF・WebP）だけです。";
 
 /// The text typed into a chat of Claude Code for a message (`body`, trimmed), and into any session of its for an
-/// automation's (InputFrom::Automation): one that starts with "!" is pasted after a space. A paste that starts with "!"
-/// puts Claude Code's prompt box in shell mode, and Enter runs the rest in the session's folder; "!" alone leaves the
-/// box in shell mode, and the next input runs. After a space, Claude Code 2.1.339 sends it as a message, as it does
-/// while Claude works, and records it with the space (" !ls"). Other texts are typed as they are.
+/// automation's or one from the control socket (InputFrom): one that starts with "!" is pasted after a space. A paste
+/// that starts with "!" puts Claude Code's prompt box in shell mode, and Enter runs the rest in the session's folder;
+/// "!" alone leaves the box in shell mode, and the next input runs. After a space, Claude Code 2.1.339 sends it as a
+/// message, as it does while Claude works, and records it with the space (" !ls"). Other texts are typed as they are.
 pub fn claude_chat_text(body: &str) -> String {
     if body.starts_with('!') {
         format!(" {body}")
@@ -202,8 +203,9 @@ impl ChatFolders {
                 Ok(list) => list.into_iter().collect(),
                 Err(e) => {
                     log!(
-                        "cannot read {}; starting without the chats' folders {e}",
-                        file.display()
+                        "cannot read {}; starting without the chats' folders {}",
+                        file.display(),
+                        json_error(&e)
                     );
                     BTreeSet::new()
                 }
@@ -253,11 +255,11 @@ impl ChatFolders {
 
 /// `folder` with its symbolic links followed, when that is another name for it.
 fn real(folder: &str) -> Option<String> {
-    let r = std::fs::canonicalize(folder).ok()?.to_string_lossy().into_owned();
+    let r = gasho_os::fs::real_path(folder).ok()?.to_string_lossy().into_owned();
     (r != folder).then_some(r)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Barrier;
 

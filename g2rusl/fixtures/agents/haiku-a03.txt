@@ -1,0 +1,5 @@
+merge と rebase
+［絵：main と feature の枝。今は merge の形］ 文字：A、B、C、D、E、F、M、main、feature
+見せ方：はじめ ［merge］ rebase
+merge：feature の E・F はそのまま残り、M が D と F をつなぐ。枝が分かれて合流した形
+出どころ：枝の形は見せるための図

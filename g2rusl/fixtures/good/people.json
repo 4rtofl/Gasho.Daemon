@@ -1,0 +1,50 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "世界の人口",
+      "期間：［1800 年から］ 1950 年から",
+      "形：線 ［棒］ 横棒",
+      "［図：世界の人口（10 億人）］",
+      "  系列 1：1800=0.99、1850=1.26、1900=1.65、1950=2.49、1975=4.07、2000=6.17、2025=8.23（10 億人）",
+      "2025 年：82 億人",
+      "1800 年から：8.3 倍",
+      "出どころ：国連などの推計をもとにした、おおよその値"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"segment","val":{"name":"from","label":"期間","options":[{"value":"1800","label":"1800 年から"},{"value":"1950","label":"1950 年から"}],"value":"1800","takesOther":false,"assumed":false}},"key":"from"},
+      {"part":{"tag":"segment","val":{"name":"look","label":"形","options":[{"value":"line","label":"線"},{"value":"bar","label":"棒"},{"value":"row","label":"横棒"}],"value":"bar","takesOther":false,"assumed":false}},"key":"look"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":true,"children":[0,1]}}},
+      {"part":{"tag":"plot","val":{"height":200,"min":0,"max":9,"unit":"10 億人","label":"世界の人口（10 億人）","series":[{"kind":"bar","color":"ink","dash":false,"points":[{"x":"1800","y":0.99},{"x":"1850","y":1.26},{"x":"1900","y":1.65},{"x":"1950","y":2.49},{"x":"1975","y":4.07},{"x":"2000","y":6.17},{"x":"2025","y":8.23}]}]}}},
+      {"part":{"tag":"value","val":{"label":"2025 年","text":"82 億人","pieces":[{"text":"82","unit":false},{"text":" 億人","unit":true}],"number":82.3,"format":{"style":"number","digits":0,"unit":"億人"},"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"1800 年から","text":"8.3 倍","pieces":[{"text":"8.3","unit":false},{"text":" 倍","unit":true}],"number":8.31313131313,"format":{"style":"number","digits":1,"unit":"倍"},"tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[4,5]}}},
+      {"part":{"tag":"card","val":{"title":"世界の人口","source":"国連などの推計をもとにした、おおよその値","theme":"violet","children":[2,3,6]}}}
+    ]}
+  },
+  {
+    "state": {"from":"1950","look":"line"},
+    "now": {},
+    "text": [
+      "世界の人口",
+      "期間：1800 年から ［1950 年から］",
+      "形：［線］ 棒 横棒",
+      "［図：世界の人口（10 億人）］",
+      "  系列 1：1950=2.49、1975=4.07、2000=6.17、2025=8.23（10 億人）",
+      "2025 年：82 億人",
+      "1950 年から：3.3 倍",
+      "出どころ：国連などの推計をもとにした、おおよその値"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"segment","val":{"name":"from","label":"期間","options":[{"value":"1800","label":"1800 年から"},{"value":"1950","label":"1950 年から"}],"value":"1950","takesOther":false,"assumed":false}},"key":"from"},
+      {"part":{"tag":"segment","val":{"name":"look","label":"形","options":[{"value":"line","label":"線"},{"value":"bar","label":"棒"},{"value":"row","label":"横棒"}],"value":"line","takesOther":false,"assumed":false}},"key":"look"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":true,"children":[0,1]}}},
+      {"part":{"tag":"plot","val":{"height":200,"min":0,"max":9,"unit":"10 億人","label":"世界の人口（10 億人）","series":[{"kind":"line","color":"ink","dash":false,"points":[{"x":"1950","y":2.49},{"x":"1975","y":4.07},{"x":"2000","y":6.17},{"x":"2025","y":8.23}]}]}}},
+      {"part":{"tag":"value","val":{"label":"2025 年","text":"82 億人","pieces":[{"text":"82","unit":false},{"text":" 億人","unit":true}],"number":82.3,"format":{"style":"number","digits":0,"unit":"億人"},"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"1950 年から","text":"3.3 倍","pieces":[{"text":"3.3","unit":false},{"text":" 倍","unit":true}],"number":3.30522088353,"format":{"style":"number","digits":1,"unit":"倍"},"tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[4,5]}}},
+      {"part":{"tag":"card","val":{"title":"世界の人口","source":"国連などの推計をもとにした、おおよその値","theme":"violet","children":[2,3,6]}}}
+    ]}
+  }
+]

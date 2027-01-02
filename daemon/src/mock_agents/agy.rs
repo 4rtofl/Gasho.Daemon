@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::limits;
 use super::login::{self, Account, Cli};
-use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
+use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Switches, Turn};
 use crate::managed::random_uuid;
 use crate::reply_html::tools::HTML_SHOW;
 use crate::util::{iso_time, now_ms};
@@ -40,6 +40,14 @@ pub const QWEN_VERSION: &str = "0.30.0";
 const QWEN_MODEL: &str = "qwen4-mock";
 /// Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
 const QWEN_LEVELS: [&str; 4] = ["none", "low", "high", "xhigh"];
+/// Qwen Code's modes, as 0.30.0 offers them.
+const QWEN_MODES: [(&str, &str); 5] = [
+    ("plan", "Plan"),
+    ("default", "Default"),
+    ("auto-edit", "Auto Edit"),
+    ("auto", "Auto"),
+    ("yolo", "YOLO"),
+];
 
 /// Where the mock keeps its conversations.
 pub fn store() -> Option<Store> {
@@ -80,10 +88,7 @@ fn run_stdio(store: Store, qwen: bool) -> i32 {
             return 1;
         }
     };
-    use std::os::fd::FromRawFd;
-    // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
-    // reads or writes them.
-    let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+    let (input, output) = gasho_os::process::stdio();
     let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
     rt.block_on(serve(input, output, store, qwen));
     rt.shutdown_timeout(Duration::from_millis(100));
@@ -258,8 +263,10 @@ const OVERTAKEN: u8 = 2;
 struct Session {
     model: String,
     level: String,
-    /// agy's mode: "default" each time the conversation opens, as agy's (not kept with it).
+    /// Its mode: "default" each time the conversation opens, as agy's (not kept with it).
     mode: String,
+    /// The goal /goal gave it last, while the agent runs.
+    goal: Option<String>,
     running: Option<Arc<AtomicU8>>,
     /// What gasho-daemon gave it for the screen tools (mcpServers of session/new, load, resume), when it did.
     screen: Option<super::screen::ScreenEnv>,
@@ -385,14 +392,19 @@ impl Agent {
             .get(session)
             .map(|s| (s.model.clone(), s.level.clone(), s.mode.clone()))
             .unwrap_or_else(|| (self.model().into(), self.default_level().into(), "default".into()));
+        let modes: Vec<Value> = self
+            .modes()
+            .iter()
+            .map(|(v, n)| json!({ "value": v, "name": n }))
+            .collect();
         if self.qwen {
             let levels: Vec<Value> = QWEN_LEVELS
                 .iter()
                 .map(|l| json!({ "value": l, "name": if *l == "none" { "Thinking off".to_string() } else { l.to_string() } }))
                 .collect();
             return json!([
-                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
-                  "options": [{ "value": "default", "name": "Default" }] },
+                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode,
+                  "options": modes },
                 { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
                   "options": [{ "value": QWEN_MODEL, "name": "Qwen4 (mock)" }] },
                 { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
@@ -403,7 +415,6 @@ impl Agent {
             .iter()
             .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
             .collect();
-        let modes: Vec<Value> = MODES.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
         json!([
             { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
               "options": [{ "value": MODEL, "name": "Gemini 4 (mock)" }] },
@@ -418,6 +429,10 @@ impl Agent {
         if self.qwen { QWEN_MODEL } else { MODEL }
     }
 
+    fn modes(&self) -> &'static [(&'static str, &'static str)] {
+        if self.qwen { &QWEN_MODES } else { &MODES }
+    }
+
     fn default_level(&self) -> &'static str {
         if self.qwen { "high" } else { "medium" }
     }
@@ -430,10 +445,25 @@ impl Agent {
                 model: c.model.clone().unwrap_or_else(|| self.model().into()),
                 level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
                 mode: "default".into(),
+                goal: None,
                 running: None,
                 screen: super::screen::of_acp(p),
             },
         );
+    }
+
+    /// What is switched on in the session.
+    fn switches(&self, session: &str) -> Switches {
+        let sessions = self.sessions.lock().unwrap();
+        let Some(s) = sessions.get(session) else {
+            return Switches::default();
+        };
+        Switches {
+            plan: s.mode == "plan",
+            fast: None,
+            goal: s.goal.clone(),
+            orchestration: s.screen.as_ref().is_some_and(|e| e.orchestration),
+        }
     }
 
     fn commands(&self, session: &str) {
@@ -523,9 +553,7 @@ impl Agent {
                     match s("configId") {
                         Some("model") => sess.model = value.clone(),
                         Some("thought_level" | "reasoning_effort") => sess.level = value.clone(),
-                        Some("mode") if !self.qwen && MODES.iter().any(|(m, _)| *m == value) => {
-                            sess.mode = value.clone()
-                        }
+                        Some("mode") if self.modes().iter().any(|(m, _)| *m == value) => sess.mode = value.clone(),
                         _ => return Err((-32602, "no such option".into())),
                     }
                 }
@@ -569,20 +597,21 @@ impl Agent {
             }
             "session/prompt" => {
                 let id = session()?;
-                let prompt: String = p
-                    .get("prompt")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|b| b.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
+                let blocks = p.get("prompt").and_then(Value::as_array);
+                let texts: Vec<&str> = blocks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect();
+                let prompt = texts.join("\n");
                 let run = Arc::new(AtomicU8::new(RUN));
                 {
                     let mut sessions = self.sessions.lock().unwrap();
                     let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
+                    // The first block is what the person wrote: what gasho-daemon tells with it comes after.
+                    if let Some(goal) = texts.first().and_then(|t| scenario::goal_of(t)) {
+                        sess.goal = Some(goal);
+                    }
                     if let Some(before) = sess.running.replace(run.clone()) {
                         before.store(OVERTAKEN, Ordering::SeqCst);
                     }
@@ -701,8 +730,8 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
-                    let text = giving.told(&text);
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref(), html.as_deref()));
+                    let text = self.switches(session).told(&text);
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -784,7 +813,8 @@ impl Agent {
                 | Step::Background(_)
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_) => {}
+                | Step::OlderPageError(_)
+                | Step::AutoMode => {}
                 Step::Image(rel) => {
                     let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
                     let _ = scenario::write_image(&cwd, &rel);
@@ -883,6 +913,16 @@ impl Agent {
                         break;
                     }
                 }
+                Step::PlanMode(on) => {
+                    let mode = if on { "plan" } else { "default" };
+                    if let Some(s) = self.sessions.lock().unwrap().get_mut(session) {
+                        s.mode = mode.into();
+                    }
+                    self.update(
+                        session,
+                        json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+                    );
+                }
                 Step::Limit(l) => {
                     // The mocks' folder: the store is <home>/agy/sessions (store_in).
                     let home = self.store.dir.ancestors().nth(2);
@@ -941,13 +981,19 @@ fn screen_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Val
     call
 }
 
-/// A call of a tool of Gasho's MCP server, pending until it has `output`. agy's own shape of it is not known (no call
-/// was seen): it is named as agy's binary names MCP tools (mcp_<server>_<tool>), with the tool's name as its title.
+/// A call of a tool of Gasho's MCP server, pending until it has `output`. It is named as agy's binary names MCP tools
+/// (mcp_<server>_<tool>), with the tool's name as its title. agy 1.6.2 gives what a tool was given within what its own
+/// tool for MCP was: only g2_check's is written so here, as gasho-daemon reads it (antigravity::checked_card).
 fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
+    let raw = if tool == crate::g2::CHECK {
+        json!({ "ServerName": crate::mcp::SERVER_NAME, "ToolName": tool, "Arguments": input })
+    } else {
+        input.clone()
+    };
     let mut call = json!({
         "sessionUpdate": if output.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": id,
         "name": format!("mcp_{}_{tool}", crate::mcp::SERVER_NAME), "title": tool, "kind": "other",
-        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": input,
+        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": raw,
     });
     if let Some(o) = output {
         call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": o } }]);
@@ -1408,7 +1454,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 29);
+        assert_eq!(names.len(), 1 + 38);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
@@ -1432,6 +1478,54 @@ mod tests {
             .map(|(_, p)| p["update"]["content"]["text"].as_str().unwrap())
             .collect();
         (id, written)
+    }
+
+    // 4rtofl/Gasho.Daemon#585
+    #[tokio::test]
+    async fn plan_and_a_goal_are_switched_as_agys_and_qwen_codes_and_told_and_plan_is_left_by_itself() {
+        for qwen in [false, true] {
+            let (_dir, rpc, heard) = connected_to(qwen, |_, _| Value::Null);
+            let (id, written) = prompted(&rpc, &heard, "/mock:switches").await;
+            assert!(
+                written.contains("- Plan：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし"),
+                "{written}"
+            );
+            let set = json!({ "sessionId": id, "configId": "mode", "value": "plan" });
+            let r = rpc.request("session/set_config_option", set, T).await.unwrap();
+            let options = r["configOptions"].as_array().unwrap();
+            assert_eq!(
+                options.iter().find(|o| o["id"] == "mode").unwrap()["currentValue"],
+                "plan"
+            );
+            let next = async |text: &str| {
+                heard.lock().unwrap().clear();
+                let prompt = json!([{ "type": "text", "text": text }, { "type": "text", "text": "<規則>" }]);
+                rpc.request("session/prompt", json!({ "sessionId": id, "prompt": prompt }), T)
+                    .await
+                    .unwrap();
+                let h = heard.lock().unwrap().clone();
+                let of = |kind: &str, at: &str| -> Vec<String> {
+                    h.iter()
+                        .filter(|(_, p)| p["update"]["sessionUpdate"] == kind)
+                        .map(|(_, p)| p["update"].pointer(at).unwrap().as_str().unwrap().to_string())
+                        .collect()
+                };
+                (
+                    of("agent_message_chunk", "/content/text").concat(),
+                    of("current_mode_update", "/currentModeId"),
+                )
+            };
+            next("/goal 試験をすべて通す").await;
+            let (written, left) = next("/mock:switches").await;
+            assert!(
+                written.contains("- Plan：オン\n- ゴール：試験をすべて通す\n"),
+                "{written}"
+            );
+            assert!(left.is_empty());
+            let (written, left) = next("/mock:leave-plan").await;
+            assert!(written.contains("- Plan：オフ"), "{written}");
+            assert_eq!(left, ["default"]);
+        }
     }
 
     // The question is ask_question and its form (elicitation/create): gasho-daemon shows it as Gasho's card of a

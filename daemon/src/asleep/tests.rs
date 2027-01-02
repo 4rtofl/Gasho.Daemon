@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent};
+use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent, SwitchField};
 use serde_json::{Value, json};
 
 use super::*;
@@ -18,6 +18,8 @@ use crate::launch::{Launched, Switches};
 use crate::machine::{ClaudeInfo, Models};
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
+use crate::orchestration::{RULE_TEXT, Switched};
 use crate::screen::{Screen, plain_screen};
 use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
 
@@ -94,6 +96,11 @@ struct Term {
     live: IndexMap<String, i64>,
     /// What the screen shows in place of the prompt box drawn from the rest.
     screen: Option<String>,
+    /// The Claude Codes started ask whether to trust the folder, and are listed once that is answered with "Yes": whether
+    /// the cursor is there.
+    asks_trust: Option<bool>,
+    /// How `claude agents` lists the one that asks, once it is answered.
+    listed_then: Option<Value>,
     /// A file read as a terminal starts, and what it held then.
     read_at_start: Option<PathBuf>,
     read: Vec<String>,
@@ -149,9 +156,14 @@ impl SessionTerminal for FakeTerm {
             }
             t.started.push(o);
             t.procs.push(c);
-            drop(t);
             let id = self.listed_as.lock().unwrap().clone();
-            self.agents(json!([row(pid, &id, &self.folder)]));
+            let listed = json!([row(pid, &id, &self.folder)]);
+            if t.asks_trust.is_some() {
+                t.listed_then = Some(listed);
+                self.agents(json!([]));
+            } else {
+                self.agents(listed);
+            }
             Ok(pid)
         };
         Box::pin(async move { r })
@@ -160,6 +172,10 @@ impl SessionTerminal for FakeTerm {
     fn screen<'a>(&'a self, _: &'a str) -> TBoxFuture<'a, Result<Screen, String>> {
         let t = self.t();
         if let Some(text) = t.screen.clone() {
+            return Box::pin(async move { Ok(plain_screen(&text)) });
+        }
+        if let Some(on_yes) = t.asks_trust.filter(|_| t.listed_then.is_some()) {
+            let text = crate::screen::tests::trust_screen(on_yes, &[]);
             return Box::pin(async move { Ok(plain_screen(&text)) });
         }
         let rule = "─".repeat(50);
@@ -185,6 +201,13 @@ impl SessionTerminal for FakeTerm {
         let mut hold = None;
         for k in keys {
             match *k {
+                "Up" | "Down" if t.asks_trust.is_some() => t.asks_trust = Some(true),
+                "Enter" if t.asks_trust == Some(true) => {
+                    t.asks_trust = None;
+                    if let Some(listed) = t.listed_then.take() {
+                        self.agents(listed);
+                    }
+                }
                 "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
                 "Esc" if t.esc == Esc::Taken && t.footer == AT_LIMIT => t.footer = "  ? for shortcuts".into(),
                 "Ctrl u" | "Backspace" => t.typed.clear(),
@@ -293,11 +316,25 @@ fn make(
     end_wait: Duration,
     mcp_program: Option<PathBuf>,
 ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    make_hibernating(dir, claude_dir, claude, term, end_wait, mcp_program, Some(HOUR))
+}
+
+/// `make`, with how long the sessions are left alone before they hibernate (none: they never do by themselves).
+fn make_hibernating(
+    dir: &Path,
+    claude_dir: &Path,
+    claude: &str,
+    term: &Arc<FakeTerm>,
+    end_wait: Duration,
+    mcp_program: Option<PathBuf>,
+    hibernate_after_ms: Option<i64>,
+) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
         machine_id: "m".into(),
         token: "t".into(),
+        direct: false,
         hook_port: 0,
         hook_secret: None,
         claude_dir: claude_dir.to_path_buf(),
@@ -320,8 +357,9 @@ fn make(
         gh_bin: "gh".into(),
         attachments_dir: dir.join("attachments"),
         claude_tmp_dir: dir.join("claude-tmp"),
-        hibernate_after_ms: Some(HOUR),
-        mock_home: None,
+        hibernate_after_ms,
+        // The .claude.json of "home" is in `claude_dir`: not the one of who runs the tests.
+        mock_home: Some(dir.join("mocks")),
     };
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
@@ -423,7 +461,22 @@ async fn setup() -> Setup {
     m.launched_at = Int(now_ms() - 5 * HOUR);
     s.d.managed().add(m);
     s.d.refresh_wait().await;
+    settings(&s, json!({ "roles": roles() }));
     s
+}
+
+/// The candidates of the roles whose work goes on in another model here, whichever Gasho has for them.
+fn roles() -> Value {
+    let role = |name: &str, models: [&str; 2]| {
+        let candidates = models.map(|m| json!({ "agent": "claude", "model": m }));
+        json!({ "name": name, "candidates": candidates })
+    };
+    json!([role("設計", ["fable", "opus"]), role("実装", ["opus", "sonnet"])])
+}
+
+fn settings(s: &Setup, settings: Value) {
+    let m = json!({ "type": "orchestration.settings", "settings": settings });
+    s.d.on_hub_message(serde_json::from_value(m).unwrap());
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
@@ -898,7 +951,34 @@ fn the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear() {
 
 // ---- forks and conversations opened again (launch.test.ts) ----
 
+/// The rows of one account made one (4rtofl/Gasho.Epic#2156).
+mod merge;
+
 const FORK: &str = "33333333-2222-3333-4444-777777777777";
+
+// 4rtofl/Gasho.Daemon#637: stdout has the sentences it had before the files of the log were kept, and the files an id
+// in place of a name.
+#[test]
+fn a_fork_is_told_on_stdout_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let s = setup().await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, Some("確かめるコピー"), None, None).await;
+        assert!(r.ok, "{r:?}");
+        crate::util::assert_logged(
+            &format!("forked 眠るセッション ({SID}) as \"確かめるコピー\" ({FORK})"),
+            &format!("forked … ({SID}) as \"…\" ({FORK})"),
+        );
+
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, Some("始まらないコピー"), None, None).await.ok);
+        let shown = "could not start a terminal for \"始まらないコピー\" no terminal";
+        assert_eq!(crate::util::shown_with("始まらないコピー\" no"), [shown]);
+        // Its terminal, whose name has no name of a session in it but for what is put aside.
+        let kept = crate::util::kept_with("could not start a terminal for \"…\" (gasho-…-");
+        assert!(kept.iter().any(|l| l.ends_with(") no terminal")), "{kept:?}");
+    });
+}
 
 #[test]
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
@@ -959,6 +1039,26 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
 }
 
 // 4rtofl/Gasho.Daemon#500
+// 4rtofl/Gasho.Daemon#651
+#[test]
+fn a_session_in_the_gassho_mode_is_in_it_still_when_it_comes_back_and_so_is_its_fork() {
+    rt().block_on(async {
+        for on in [true, false] {
+            let s = setup().await;
+            s.d.managed().get_mut(SID).unwrap().gassho_mode = on;
+            *s.term.listed_as.lock().unwrap() = FORK.into();
+            assert!(s.d.fork(SID, None, None, None).await.ok);
+            assert_eq!(s.d.managed().get(FORK).unwrap().gassho_mode, on);
+            let of = |id: &str| s.saved().into_iter().find(|m| m.session_id == id).unwrap().gassho_mode;
+            assert_eq!((of(SID), of(FORK)), (on, on));
+        }
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().gassho_mode = true;
+        typed(&s, "続き", Switches::default()).await;
+        assert_eq!(told(&s.d).as_deref(), Some(crate::gassho_mode::ON_RULE));
+    });
+}
+
 #[test]
 fn a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_in_its_fork() {
     rt().block_on(async {
@@ -1138,6 +1238,53 @@ fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what
             let says = t["error"].as_str().or(t["reply"].as_str()).unwrap();
             assert!(says.contains(told), "{refusal:?}: {t}");
         }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: what was sent to it just now has it told as at work only until the turn of that ends.
+#[test]
+fn a_subtask_of_claude_code_refused_right_after_it_was_sent_its_work_is_told_as_refused_and_not_as_at_work() {
+    rt().block_on(async {
+        let s = setup().await;
+        write_transcript(&s, FORK, &[line("user", json!("a を作る"), now_ms())]);
+        let pid = given_to_claude(&s).await;
+        // As Claude Code writes it: with when it came to be in that state.
+        let wrote = async |status: &str, at: i64| {
+            let state = json!({ "pid": pid, "sessionId": FORK, "cwd": s.folder, "status": status, "statusUpdatedAt": at });
+            let file = s.claude_dir.join("sessions").join(format!("{pid}.json"));
+            std::fs::write(file, state.to_string()).unwrap();
+            s.d.refresh_wait().await;
+        };
+        let told = async || {
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            r["subtasks"][0].clone()
+        };
+        wrote("idle", now_ms() - HOUR).await;
+        assert_eq!(told().await["status"], "working", "before its turn begins");
+
+        wrote("busy", now_ms()).await;
+        let input = json!({ "command": "touch a" });
+        let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
+        write_transcript(&s, FORK, &[line("assistant", call, now_ms() - 1_000)]);
+        let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
+                           "tool_name": "Bash", "tool_input": input });
+        let hold = s.d.hold_hook(&hook).unwrap();
+        assert_eq!(told().await["status"], "waiting");
+
+        let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK).unwrap();
+        let answer = json!({ "type": "permission.answer", "requestId": "r1", "sessionId": FORK, "decision": "deny",
+                             "permissionId": info.permission_requests.unwrap()[0].id });
+        s.d.on_hub_message(serde_json::from_value(answer).unwrap());
+        assert!(hold.reply.await.unwrap().is_some());
+        let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
+        let end = line("user", json!("[Request interrupted by user for tool use]"), now_ms());
+        write_transcript(&s, FORK, &[line("user", failed, now_ms()), end]);
+        wrote("idle", now_ms()).await;
+        let t = told().await;
+        assert_eq!(t["status"], "failed", "{t}");
+        assert!(t["error"].as_str().unwrap().contains("断り"), "{t}");
     });
 }
 
@@ -1663,8 +1810,7 @@ fn an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one() {
             if !account.is_null() {
                 commander["account"] = account.clone();
             }
-            let m = json!({ "type": "orchestration.settings", "settings": { "commander": commander } });
-            s.d.on_hub_message(serde_json::from_value(m).unwrap());
+            settings(&s, json!({ "commander": commander, "roles": roles() }));
             let h = asked_at_opus(&s).await;
             let offered: Vec<&str> = h.candidates.iter().map(|c| c.model.as_str()).collect();
             assert_eq!(offered, models, "{account}");
@@ -1799,6 +1945,10 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
         assert_eq!(
             s.term.t().started[0].args[..3],
             ["--remote-control=前の作業の題", "--resume", old]
+        );
+        crate::util::assert_logged(
+            &format!("resumed {old} as \"前の作業の題\" ({old})"),
+            &format!("resumed {old} as \"…\" ({old})"),
         );
         let (name, auto) = {
             let mg = s.d.managed();
@@ -2022,6 +2172,35 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
         assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
         s.d.probe_models_when_stale(&HashSet::new()).await;
         assert_eq!(s.term.entered(), ["/model"]);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_picker_that_could_not_be_read_is_told_by_the_name_of_the_session_on_stdout_and_by_its_id_in_the_files_of_the_log()
+{
+    rt().block_on(async {
+        let tries = [
+            (
+                "Adatum との合併",
+                Esc::Taken,
+                "; trying again in a day",
+                "; trying again in a day",
+            ),
+            ("Adatum の買収", Esc::Fails, " no terminal", " …"),
+        ];
+        for (name, esc, shown, kept) in tries {
+            let s = setup().await;
+            s.d.state.lock().unwrap().models = None;
+            s.d.managed().get_mut(SID).unwrap().name = name.into();
+            s.term.t().esc = esc;
+            s.d.probe_models_when_stale(&HashSet::new()).await;
+            crate::util::assert_logged(
+                &format!("could not read the model names in {name}{shown}"),
+                &format!("could not read the model names in … ({SID}){kept}"),
+            );
+        }
+        assert_eq!(crate::util::kept_with("Adatum"), Vec::<String>::new());
     });
 }
 
@@ -3359,6 +3538,201 @@ fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
     });
 }
 
+// ---- an account logged out while a session has it (4rtofl/Gasho.Epic#2155) ----
+
+/// An account no longer saved, which a session may still have.
+const GONE: &str = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+
+/// The account ACCOUNT is logged out, as account.logout with `force` does while a session has it.
+async fn logged_out(s: &Setup) {
+    s.d.accounts
+        .logout(crate::accounts::Agent::Claude, ACCOUNT)
+        .await
+        .unwrap();
+    assert!(!s.d.accounts.has(crate::accounts::Agent::Claude, ACCOUNT));
+    assert_eq!(s.d.accounts.default_id(crate::accounts::Agent::Claude), "home");
+}
+
+#[test]
+fn a_hibernated_session_whose_account_was_logged_out_goes_to_the_default_account_and_goes_on_with_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        logged_out(&s).await;
+        // An input would wake it, and it says why it does not.
+        assert!(input(&s.d, SID, "続きをお願いします").await.ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert!(shown["resumeError"].as_str().unwrap().contains("ログアウト"), "{shown}");
+        // It still tells the account that is gone: the screen lets the default one be picked by that.
+        assert_eq!(shown["account"], ACCOUNT);
+
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+        assert_eq!(s.shown().unwrap()["account"], "home");
+
+        // Resumed, the same conversation goes on with it as the same session, and takes the input.
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_hibernated_session_whose_account_is_gone_goes_on_with_one_that_is_not_the_default() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(GONE.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_was_logged_out_goes_on_with_the_default_account() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["account"], ACCOUNT);
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_is_gone_stays_hibernated_and_says_why_when_the_one_picked_cannot_start() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.term.t().fail_once = true;
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(!r.ok, "{r:?}");
+        let said = r.error.unwrap_or_default();
+        assert!(said.contains("端末を用意できませんでした"), "{said}");
+        assert!(said.contains("元のアカウントはログアウトされている"), "{said}");
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        // The session shows why the one picked did not start.
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした"),
+            "{shown}"
+        );
+
+        // It can be picked again.
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+    });
+}
+
+#[test]
+fn a_switch_to_the_account_a_session_runs_with_is_refused_running_or_hibernated() {
+    // The session's own account, the default, and the one asked for. Without its own, it runs with the default.
+    for (own, default, asked) in [
+        (Some(ACCOUNT), "home", ACCOUNT),
+        (Some("home"), "home", "home"),
+        (None, "home", "home"),
+        (None, ACCOUNT, ACCOUNT),
+    ] {
+        rt().block_on(async {
+            let s = setup().await;
+            switching(&s);
+            s.d.managed().get_mut(SID).unwrap().account = own.map(String::from);
+            if default != "home" {
+                s.d.accounts
+                    .set_default(crate::accounts::Agent::Claude, default)
+                    .await
+                    .unwrap();
+            }
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert!(!signalled(&s.first.1));
+            s.d.hibernate(SID, "auto").await;
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert_eq!(account_of(&s).as_deref(), own);
+        });
+    }
+}
+
+#[test]
+fn a_session_of_an_api_connection_never_leaves_it_though_the_connection_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let api = api_account(&s.d).await;
+        let r = s.d.switch_account(SID, &api).await;
+        assert!(r.ok, "{r:?}");
+        s.d.accounts.remove_api(&api).await.unwrap();
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "running, {other}");
+        }
+        // Saving the sessions does not forget it; nor does a restart.
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "hibernated, {other}");
+        }
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.save_managed().await;
+        for other in ["home", ACCOUNT] {
+            let r = d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "restarted, {other}");
+        }
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some(api.as_str()));
+    });
+}
+
 /// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
 fn memory_dir(s: &Setup, n: usize) -> Option<String> {
     let args = s.term.t().started[n].args.clone();
@@ -3482,5 +3856,226 @@ fn the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another
         assert!(told_as_starting(&s, || s.d.is_waking(SID)).await);
         assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
         assert_eq!(in_use(&s).await, None);
+    });
+}
+
+// ---- the orchestration tools switched with an input (4rtofl/Gasho.Daemon#585) ----
+
+/// The session of `s` runs on under a daemon that knows the program of Gasho's MCP server.
+async fn with_mcp(s: &mut Setup) {
+    let m = s.d.managed().get(SID).cloned().unwrap();
+    s.d.managed().remove(SID);
+    let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+    (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+    s.d.managed().add(m);
+    s.d.refresh_wait().await;
+}
+
+fn orchestration(on: bool) -> Switches {
+    Switches {
+        orchestration: Some(on),
+        ..Switches::default()
+    }
+}
+
+/// Sends `text` with `switches`, and waits until it is typed.
+async fn typed(s: &Setup, text: &str, switches: Switches) -> CommandResult {
+    let r = s.d.input("r1", SID, text, switches, Vec::new()).await;
+    until("the input was typed", || s.term.entered().iter().any(|e| e == text)).await;
+    until("nothing is typed", || s.d.launched.flushing.lock().unwrap().is_empty()).await;
+    r
+}
+
+/// What Claude is told with a message now.
+fn told(d: &Arc<Daemon>) -> Option<String> {
+    let told = d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }))?;
+    Some(told["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+/// Whether the `n`th Claude Code started has the orchestration tools.
+fn has_tools(s: &Setup, n: usize) -> bool {
+    let t = s.term.t();
+    let config = t.started[n].args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
+    config.unwrap().contains(r#""visuals,steps,orchestration""#)
+}
+
+#[test]
+fn a_session_started_without_the_orchestration_tools_comes_back_with_them_before_the_message_that_asks() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        let both = Switches {
+            simplify: Some(true),
+            ..orchestration(true)
+        };
+        went(&typed(&s, "任せて", both).await);
+        // The same conversation, in the mode it was in.
+        assert!(signalled(&s.first.1));
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--resume", SID]);
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(has_tools(&s, 0));
+        assert_eq!(s.term.entered(), ["任せて"]);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.shown().unwrap()["orchestration"], true);
+        // A conversation gone on with keeps the instructions of its start: the rule goes with the message, once.
+        let first = told(&s.d).unwrap();
+        assert!(first.contains(RULE_TEXT) && first.contains(crate::g2::simplify::TOLD));
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+
+        went(&typed(&s, "続けて", orchestration(true)).await);
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+        let saved = s.saved().remove(0);
+        assert!(saved.orchestration && saved.switched == Switched::default());
+    });
+}
+
+// Claude Code has no conversation to go on with before the first message.
+#[test]
+fn a_session_nothing_was_said_in_is_started_again_under_its_id_with_the_orchestration_tools_and_the_rule() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        std::fs::remove_file(s.claude_dir.join("projects/p").join(format!("{SID}.jsonl"))).unwrap();
+        with_mcp(&mut s).await;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--session-id", SID]);
+        assert!(has_tools(&s, 0) && args.iter().any(|a| a.ends_with(RULE_TEXT)));
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = typed(&s, "任せて", orchestration(true)).await;
+        assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(has_tools(&s, 0));
+        assert!(told(&s.d).unwrap().contains(RULE_TEXT));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[test]
+fn a_session_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.join("\n");
+        assert!(args.contains(r#""visuals,steps,browser,orchestration""#), "{args}");
+        assert!(s.d.has_browser(SID));
+    });
+}
+
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+#[test]
+fn an_input_sent_while_the_session_ends_to_be_given_the_orchestration_tools_does_not_bring_it_back_without_them() {
+    rt().block_on(async {
+        for (switches, on) in [(Switches::default(), true), (orchestration(false), false)] {
+            let mut s = setup().await;
+            with_mcp(&mut s).await;
+            let d = s.d.clone();
+            let first =
+                tokio::spawn(async move { d.input("r1", SID, "任せて", orchestration(true), Vec::new()).await });
+            until("it is being ended", || {
+                s.d.managed().get(SID).unwrap().hibernated.is_some()
+            })
+            .await;
+            let r = s.d.input("r2", SID, "続けて", switches, Vec::new()).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+            went(&first.await.unwrap());
+            assert_eq!(s.term.entered()[0], "任せて");
+            assert_eq!(s.term.t().started.len(), 1);
+            assert!(has_tools(&s, 0));
+            assert_eq!(s.d.orchestration(SID), Some(on));
+        }
+    });
+}
+
+#[test]
+fn orchestration_switched_off_stays_so_when_the_session_wakes_after_a_restart_and_on_again_is_told_once() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        with_mcp(&mut s).await;
+        assert_eq!(s.d.orchestration(SID), Some(true));
+        went(&typed(&s, "やめて", orchestration(false)).await);
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        assert_eq!(s.shown().unwrap().get("orchestration"), None);
+        // Only its calls are refused: nothing is started again, nor told.
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        assert_eq!(told(&s.d), None);
+
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+        (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+        s.d.load_managed().await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        typed(&s, "続き", Switches::default()).await;
+        assert!(has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (Some(false), None));
+
+        went(&typed(&s, "また任せて", orchestration(true)).await);
+        assert_eq!((s.d.orchestration(SID), s.term.t().started.len()), (Some(true), 1));
+        let again = told(&s.d).unwrap();
+        assert!(!again.contains(RULE_TEXT), "{again}");
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_session_that_cannot_come_back_with_the_orchestration_tools_goes_on_without_them_and_the_text_goes() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        // Its work in the background would end with its Claude Code: it is left as it is.
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background =
+            Some(vec![gasho_protocol::BackgroundTask {
+                command: None,
+                id: "b1".into(),
+                kind: gasho_protocol::BackgroundTaskKind::Shell,
+                started_at: None,
+                title: "npm run dev".into(),
+            }]);
+        let r = typed(&s, "一つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "バックグラウンド");
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background = None;
+
+        s.term.t().fail_once = true;
+        let r = typed(&s, "二つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(!has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (None, None));
+
+        // Not even without them: the text waits, and the session says why.
+        s.term.t().fail_start = true;
+        let r = s.d.input("r3", SID, "三つめ", orchestration(true), Vec::new()).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(r.queued, Some(true));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした")
+        );
+        s.term.t().fail_start = false;
+        assert!(s.d.wake_asked(SID).ok);
+        until("the input was typed", || s.term.entered().iter().any(|e| e == "三つめ")).await;
+        assert!(!has_tools(&s, 1));
     });
 }

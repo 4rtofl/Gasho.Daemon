@@ -168,6 +168,38 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 
 `scale`、座標（BrowserRect、x・y・dx・dy）、`cssWidth`・`cssHeight` は小数になるので、印を付けない。
 
+## gasho-hub が画面に送るもの（4rtofl/Gasho.Epic#2037）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| HubToClient snapshot.sentAt | `events` の INTEGER 列（`now()`。int64 の ms） | Gasho.Hub go/internal/store の SentTimes |
+| DbWriteFailure.since・at | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/writes.go |
+
+## ソフトの導入（4rtofl/Gasho.Epic#2163）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| SetupInstall.startedAt | `now_ms()` | daemon/src/daemon/tools.rs |
+
+## 未信頼のフォルダーの確認（4rtofl/Gasho.Epic#2185）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| TrustRequest.at | `now_ms()` | daemon/src/daemon/orchestration/trust.rs |
+
+## ハードウェアモニタ（4rtofl/Gasho.Epic#2234）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| MonitorSample.at | `now_ms()` | daemon/src/daemon/monitor.rs |
+| MonitorSample.memory の total・used・swapTotal・swapUsed | sysinfo の返すバイト数（u64） | daemon/src/monitor.rs |
+| MonitorGpu.memoryUsed・memoryTotal | sysfs の整数（AMD）、`nvidia-smi` の MiB を整数にして × 1024 × 1024 したもの | daemon/src/monitor/gpu.rs |
+| MonitorGpu.clockMhz・clockMaxMhz | sysfs の整数 | 同上 |
+| MonitorDisk.total・used | `statvfs`（macOS は `getfsstat`）の整数どうしの積と差 | daemon/src/monitor/disks.rs・macos.rs |
+| diskIo・net・MonitorNet の毎秒のバイト | 数え上げの差を時間で割り、四捨五入した値 | daemon/src/monitor.rs |
+
+`usage`・`cores`・`load1` は小数になるので、印を付けない。
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。

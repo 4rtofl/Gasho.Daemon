@@ -24,6 +24,7 @@ use crate::js;
 use crate::log;
 use crate::plan_usage::{Ask, run_claude};
 use crate::turns::head;
+use crate::util::aside;
 
 /// How long a title is: about 20 characters, which a line of the list shows whole; more is cut.
 const TITLE_CHARS: usize = 40;
@@ -187,7 +188,8 @@ impl TurnTitles {
                 "Haiku gave no title for a turn (killed {}, code {:?}, {}) {why}",
                 asked.killed,
                 asked.code,
-                asked.spawn_error.as_deref().unwrap_or("started")
+                asked.spawn_error.as_deref().unwrap_or("started"),
+                why = aside(why)
             );
         }
         title
@@ -314,7 +316,7 @@ fn without_bold(title: &str) -> &str {
     if inner.contains("**") { title } else { js::trim(inner) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use gasho_protocol::{TurnTitle, TurnTitleBy, TurnTitleState};
 
@@ -487,6 +489,25 @@ mod tests {
             ),
         );
         script.to_string_lossy().into()
+    }
+
+    // 4rtofl/Gasho.Daemon#637: a failure of Claude Code may say what it was asked.
+    #[tokio::test]
+    async fn what_claude_code_says_of_a_title_it_did_not_give_is_on_stdout_and_not_in_the_files_of_the_log() {
+        const REPLY: &str = "Merger with Tailspin, to be titled";
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let program = format!("#!/bin/sh\ngrep Tailspin >&2\n{}\nexit 41\n", crate::util::UNTIL_READ);
+        crate::util::write_program(&claude, &program);
+        let titles = TurnTitles::new(
+            claude.to_string_lossy().into(),
+            dir.path().join("titles"),
+            dir.path().join("plugin-data/_titles"),
+        );
+        assert_eq!(titles.make(SESSION, "u1", "a", REPLY, &[]).await, None);
+        let line = "Haiku gave no title for a turn (killed false, code Some(41), started) ";
+        crate::util::assert_logged(&format!("{line}{REPLY}"), &format!("{line}…"));
+        assert_eq!(crate::util::kept_with(REPLY), Vec::<String>::new());
     }
 
     #[tokio::test]

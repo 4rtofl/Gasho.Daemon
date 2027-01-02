@@ -179,6 +179,15 @@ impl Rig {
         Some(rig)
     }
 
+    /// Has the Chromium that is started from now on run with `switch` too.
+    fn run_with(&self, switch: &str) {
+        let mut find = self.find.lock().unwrap();
+        let chromium = find.as_ref().unwrap().display();
+        let program = self.dir.path().join("chromium-with");
+        write_program(&program, &format!("#!/bin/sh\nexec '{chromium}' {switch} \"$@\"\n"));
+        *find = Some(program);
+    }
+
     fn message(&self, v: Value) {
         let m: HubToDaemon = serde_json::from_value(v).unwrap();
         assert_eq!(self.browsers.on_message(m), None);
@@ -1507,9 +1516,13 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
         </script>"#
     );
     let s = site(&[("/", &page)]);
-    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
-        return;
-    };
+    let Some(mut rig) = Rig::new().await else { return };
+    // Without the animation of a scroll (150 ms), in which Chromium itself loses keys on a busy machine: one that comes
+    // as the animation before it ends (chromium's 0d2942acfb24 mends that), and one whose own is first drawn when it
+    // would already be over.
+    rig.run_with("--disable-smooth-scrolling");
+    rig.open("v", "s", Some(format!("{}/", s.url))).await;
+    rig.loaded("v").await;
     let whole = "one two\nthree four five";
     let mut n = 0;
     for (key, held, caret, to, text) in [

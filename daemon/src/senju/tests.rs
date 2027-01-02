@@ -22,6 +22,7 @@ fn senju(id: &str, policy: SenjuPolicy) -> SenjuInfo {
     SenjuInfo {
         commands: None,
         connected: true,
+        host: None,
         id: id.into(),
         last_seen: None,
         name: format!("{id}-pc"),
@@ -31,6 +32,7 @@ fn senju(id: &str, policy: SenjuPolicy) -> SenjuInfo {
         policy,
         screens: Vec::new(),
         stopped: None,
+        update: None,
         version: None,
     }
 }

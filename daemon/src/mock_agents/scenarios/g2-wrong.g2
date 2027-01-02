@@ -1,0 +1,6 @@
+state n = 3
+
+<Card title="検査を通らないカード">
+  <Slider bind={n} label="数" min={0} max={10} />
+  <Value label="2 倍" value={m * 2} />
+</Card>

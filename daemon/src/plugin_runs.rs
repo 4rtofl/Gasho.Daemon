@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, FutureExt as _};
+use gasho_os::process::{self, group_alive, signal_group};
 use gasho_protocol::{Int, ToHost, ToHostStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -189,7 +190,7 @@ impl Runs {
     }
 
     /// How many run now.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn running(&self) -> usize {
         *self.count.borrow()
     }
@@ -215,16 +216,15 @@ impl Runs {
         if *stopped.borrow() {
             return Err(STOPPED.into());
         }
-        let mut cmd = tokio::process::Command::new(&spec.program);
+        let mut cmd = tokio::process::Command::new(process::program(&spec.program));
         cmd.args(&ask.args)
             .current_dir(&cwd)
             .env_clear()
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .stdin(if ask.stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let mut child = cmd.spawn().map_err(|e| not_started(&spec.program, &e))?;
+            .stderr(Stdio::piped());
+        let mut child = process::spawn_group_async(&mut cmd).map_err(|e| not_started(&spec.program, &e))?;
         let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) else {
             return Err(not_started(&spec.program, &std::io::Error::other("no pid")));
         };
@@ -283,9 +283,9 @@ impl Runs {
                 tokio::time::sleep(POLL).await;
             }
         };
-        signal_group(pid, libc::SIGTERM);
+        signal_group(pid, process::SIGTERM);
         if tokio::time::timeout(STOP, gone).await.is_err() {
-            signal_group(pid, libc::SIGKILL);
+            signal_group(pid, process::SIGKILL);
             if tokio::time::timeout(STOP, read_all.clone()).await.is_err() {
                 log!(
                     "plugin {}: the output of {pid} is still open; not read any longer",
@@ -355,33 +355,14 @@ fn display_name(program: &str) -> String {
         .map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Sends `sig` to the process group `pgid` (that of a process started with process_group(0)): gone already is fine.
-pub fn signal_group(pgid: i32, sig: i32) {
-    if pgid > 0 {
-        // SAFETY: kill(2) with a negative pid only sends a signal to that process group, which is the one this
-        // process started (its leader's pid); it touches no memory of ours.
-        unsafe { libc::kill(-pgid, sig) };
-    }
-}
-
-/// Whether something of the process group `pgid` is left.
-pub fn group_alive(pgid: i32) -> bool {
-    // SAFETY: kill(2) with no signal only asks whether the group is there.
-    pgid > 0 && unsafe { libc::kill(-pgid, 0) == 0 }
-}
-
 /// Ends the group of `child` (its leader `pgid`): SIGTERM, then SIGKILL after STOP; the leader's status.
 async fn end_group(pgid: i32, child: &mut tokio::process::Child) -> std::process::ExitStatus {
-    use std::os::unix::process::ExitStatusExt;
-    signal_group(pgid, libc::SIGTERM);
+    signal_group(pgid, process::SIGTERM);
     if let Ok(Ok(s)) = tokio::time::timeout(STOP, child.wait()).await {
         return s;
     }
-    signal_group(pgid, libc::SIGKILL);
-    child
-        .wait()
-        .await
-        .unwrap_or_else(|_| std::process::ExitStatus::from_raw(libc::SIGKILL))
+    signal_group(pgid, process::SIGKILL);
+    child.wait().await.unwrap_or_else(|_| process::killed())
 }
 
 /// Bytes read in pieces, as text: a character cut between two pieces waits for the rest of it, and bytes that are no
@@ -427,5 +408,5 @@ impl Utf8Text {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

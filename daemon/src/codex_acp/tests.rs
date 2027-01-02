@@ -49,11 +49,14 @@ struct Setup {
 impl Setup {
     fn new() -> Setup {
         // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
-        let dir = tempfile::Builder::new().prefix("gc").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("gc")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
-            cwd: std::fs::canonicalize(&cwd).unwrap().to_string_lossy().into_owned(),
+            cwd: gasho_os::fs::real_path(&cwd).unwrap().to_string_lossy().into_owned(),
             file: dir.path().join("codex-acp-sessions.json"),
             _dir: dir,
             acp: FakeCodexAcp::new(),
@@ -130,13 +133,14 @@ impl Setup {
             screen_keys: self
                 .keyed
                 .then(|| Arc::new(crate::session_args::tests::OneKey::default()) as Arc<dyn ScreenKeys>),
-            start: Arc::new(move |cwd, _chat, account, instructions, handler| {
+            start: Arc::new(move |cwd, _chat, account, instructions, _read_only, handler| {
                 starts
                     .lock()
                     .unwrap()
                     .push((cwd.into(), account.map(String::from), instructions.into()));
                 Ok(acp.connect(handler))
             }),
+            hook_on: Arc::new(|| false),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
@@ -150,7 +154,7 @@ impl Setup {
                 relays: Arc::new(self.relay_set()),
                 on: Arc::new(|| true),
                 // As gasho-daemon starts codex-acp: with the account's CODEX_HOME, and a chat's config in a chat's.
-                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str| {
+                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str, _: bool| {
                     let home = vec![(
                         "CODEX_HOME".to_string(),
                         format!("/state/accounts/codex/{}", account.unwrap_or("home")),
@@ -164,10 +168,12 @@ impl Setup {
                             Vec::new(),
                             &home,
                             chat,
+                            false,
                         ),
                     })
                 }),
             }),
+            resolve_account: None,
         })
     }
 
@@ -261,7 +267,8 @@ fn blank() -> AgyOptions {
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
         screen_keys: None,
-        start: Arc::new(|_, _, _, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _, _, _| Err("none".into())),
+        hook_on: Arc::new(|| false),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
@@ -272,6 +279,7 @@ fn blank() -> AgyOptions {
         logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
         relay: None,
+        resolve_account: None,
     }
 }
 
@@ -332,7 +340,7 @@ async fn the_model_and_effort_picked_for_an_input_go_to_codex_acp_as_its_config_
     let switch = AgySwitch {
         model: Some("gpt-5.1-mini".into()),
         agent_effort: Some("high".into()),
-        effort: None,
+        ..AgySwitch::default()
     };
     let r = s.sessions.input(&id, input("切り替えて"), &switch).await;
     assert!(r.ok && r.warning.is_none(), "{r:?}");
@@ -467,12 +475,14 @@ async fn codex_acps_models_are_read_before_any_session_and_named_as_the_app_serv
             name: "gpt-5.2-codex".into(),
             efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
         AgentModel {
             id: "gpt-5.1-mini".into(),
             name: "GPT-5.1-Mini".into(),
             efforts: vec!["medium".into(), "high".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
     ];
     let merged = merge_models(Some(models), Some(server.clone())).unwrap();
@@ -764,7 +774,11 @@ async fn an_image_goes_as_an_image_and_a_file_as_a_resource_link() {
     assert_eq!(prompt[1]["type"], json!("resource_link"));
     assert_eq!(
         prompt[1]["uri"],
-        json!(format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd))
+        json!(if cfg!(windows) {
+            format!("file:///{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd.replace('\\', "/"))
+        } else {
+            format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd)
+        })
     );
     assert_eq!(prompt[1]["name"], json!("メモ 1.txt"));
     assert_eq!(prompt[2], json!({ "type": "text", "text": "見て" }));
@@ -963,8 +977,13 @@ async fn the_sessions_kept_come_back_hibernated_after_a_restart_and_open_again_w
 async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_the_next_message() {
     let s = Setup::new();
     let id = s.launch().await;
+    let line = if cfg!(windows) {
+        "(Get-Location).Path; echo おわり"
+    } else {
+        "pwd; echo おわり"
+    };
     let bang = AgyInput {
-        text: "!pwd; echo おわり".into(),
+        text: format!("!{line}"),
         shell: true,
         ..AgyInput::default()
     };
@@ -972,12 +991,10 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("<bash-stdout>"))).await;
     s.idle(&id).await;
     let texts = s.texts(&id);
-    assert!(texts.contains(&(
-        TranscriptEntryRole::User,
-        "<bash-input>pwd; echo おわり</bash-input>".into()
-    )));
+    assert!(texts.contains(&(TranscriptEntryRole::User, format!("<bash-input>{line}</bash-input>"))));
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
     let out = format!(
-        "<bash-stdout>{}\nおわり\n</bash-stdout><bash-stderr></bash-stderr>",
+        "<bash-stdout>{}{end}おわり{end}</bash-stdout><bash-stderr></bash-stderr>",
         s.cwd
     );
     assert!(texts.contains(&(TranscriptEntryRole::User, out.clone())), "{texts:?}");
@@ -989,7 +1006,7 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     let prompt = last_prompt(&s.acp);
     let text = prompt[0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("<bash-input>pwd; echo おわり</bash-input>\n"),
+        text.starts_with(&format!("<bash-input>{line}</bash-input>\n")),
         "{text}"
     );
     assert!(text.contains(&out), "{text}");
@@ -1221,6 +1238,7 @@ const INSIDE: &str = "019a0000-0000-7000-8000-000000000003";
 fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
     TranscriptEntry {
         blocks: vec![TranscriptBlock::Text {
+            cards: None,
             html: None,
             text: text.into(),
         }],
@@ -1238,7 +1256,7 @@ fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
 impl Setup {
     /// A folder inside the session's.
     fn inside(&self) -> String {
-        let sub = format!("{}/sub", self.cwd);
+        let sub = format!("{}{}sub", self.cwd, std::path::MAIN_SEPARATOR);
         std::fs::create_dir_all(&sub).unwrap();
         sub
     }
@@ -1511,6 +1529,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         page[0].blocks,
         vec![TranscriptBlock::Text {
+            cards: None,
             html: None,
             text: "一つめ".into()
         }]
@@ -1533,6 +1552,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         latest.last().unwrap().blocks,
         vec![TranscriptBlock::Text {
+            cards: None,
             html: None,
             text: format!("答え{}", max - 1)
         }]
@@ -1544,10 +1564,12 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
         texts,
         vec![
             TranscriptBlock::Text {
+                cards: None,
                 html: None,
                 text: "質問0".into()
             },
             TranscriptBlock::Text {
+                cards: None,
                 html: None,
                 text: "答え0".into()
             },
@@ -1582,6 +1604,7 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
             (
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
+                    cards: None,
                     html: None,
                     text: "一つめ".into()
                 }]
@@ -1589,6 +1612,7 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
             (
                 TranscriptEntryRole::Assistant,
                 vec![TranscriptBlock::Text {
+                    cards: None,
                     html: None,
                     text: "応答：一つめ（text）".into()
                 }]
@@ -1777,6 +1801,94 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     s.idle(&id).await;
     let stops = s.events().iter().filter(|(e, _)| e == "Stop").count();
     assert_eq!(stops, 1);
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+#[tokio::test]
+async fn the_cards_of_a_conversation_are_read_from_what_codex_acp_plays_back_and_its_fork_has_them() {
+    use crate::g2::tests::{BIKE, CHOOSE, cards_of, reply};
+    let s = Setup::new();
+    let checked = |id: &str, server: &str, source: &str| {
+        json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "g2_check", "kind": "other", "status": "completed",
+            "rawInput": { "server": server, "tool": "g2_check", "arguments": { "source": source } } })
+        .to_string()
+    };
+    let (own, other) = (checked("k1", "gasho", BIKE), checked("k2", "other", CHOOSE));
+    let (placed, foreign) = (reply(BIKE), reply(CHOOSE));
+    let first = format!("一つめ\n\n{}", crate::g2::simplify::note());
+    s.acp.add_thread(
+        OLD,
+        &s.cwd,
+        Some("前の会話"),
+        "2026-12-19T10:00:00Z",
+        &[
+            ("user", &first),
+            ("update", &own),
+            ("update", &other),
+            ("agent", &placed),
+            ("user", "二つめ"),
+            ("agent", &foreign),
+        ],
+    );
+    s.sessions.history_as(&s.cwd, false, None).await;
+    let id = s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+    let sources = |id: &str| -> Vec<String> { s.entries(id).iter().flat_map(cards_of).map(|c| c.0).collect() };
+    assert_eq!(sources(&id), [BIKE]);
+    // What was told with a message is not shown as the person's.
+    let by_person: Vec<String> = s
+        .said_by(&id, TranscriptEntryRole::User)
+        .into_iter()
+        .filter(|t| !t.starts_with("tool_result"))
+        .collect();
+    assert_eq!(by_person, ["一つめ", "二つめ"]);
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(sources(&fork), [BIKE]);
+}
+
+#[tokio::test]
+async fn while_replies_are_to_be_simple_a_note_goes_to_codex_acp_after_the_message() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let simply = AgyInput {
+        simplify: Some(true),
+        ..input("一つめ")
+    };
+    assert!(s.sessions.input(&id, simply, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    s.idle(&id).await;
+    let sent = last_prompt(&s.acp);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["text"], json!(crate::g2::simplify::note()));
+    assert_eq!(s.said_by(&id, TranscriptEntryRole::User), ["一つめ"]);
+    let off = AgyInput {
+        simplify: Some(false),
+        ..input("二つめ")
+    };
+    assert!(s.sessions.input(&id, off, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(last_prompt(&s.acp).len(), 1);
+}
+
+// 4rtofl/Gasho.Daemon#651
+#[tokio::test]
+async fn the_fork_of_a_session_over_codex_acp_in_the_gassho_mode_is_in_it_too() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let on = AgyInput {
+        gassho_mode: Some(true),
+        ..input("一つめ")
+    };
+    let note = json!(crate::gassho_mode::note_on());
+    assert!(s.sessions.input(&id, on, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    s.idle(&id).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(s.said_by(&fork, TranscriptEntryRole::User), ["一つめ"]);
+    s.send(&fork, "二つめ").await;
+    until(|| s.texts(&fork).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
 }
 
 // 4rtofl/Gasho.Daemon#530.

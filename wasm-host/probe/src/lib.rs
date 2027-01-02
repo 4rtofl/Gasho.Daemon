@@ -477,6 +477,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             json!({})
         }
         "fail" => return Err(user("probe: failed")),
+        "fail-inside" => return Err(PluginError::Internal(format!("probe: no {}", s(&p, "what")))),
         "panic" => panic!("probe: panic"),
         _ => return call_2_1(method, p).await,
     })

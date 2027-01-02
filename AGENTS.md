@@ -6,13 +6,14 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントへの決まり
 
-Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 11 のリポジトリで、リポジトリ名のほかは同じ文面にしています。
+Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 10 のリポジトリで、リポジトリ名のほかは同じ文面にしています。
 
 貢献の決まりは [Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) に、このリポジトリの必須のチェックと手元で確かめるコマンドは [CONTRIBUTING.md](CONTRIBUTING.md) にあり、エージェントもそれに従います。ここには、エージェントが作業の中で必ず守ることを抜き出します。
 
 ## Issue
 
 - Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには、Gasho.Epic の Issue につながない Issue を立てません。各リポジトリでの作業は、取りかかる人（エージェントも含む）が、そのリポジトリに sub-issue を立て、Gasho.Epic の親の Issue につなぎます。作業は、その sub-issue で行います
+- 内容が、Gasho.Epic の親の Issue を 2 つ以上に分けて進める大きさなら、それらを束ねる親も立てます。束ねる親は、題の先頭に `[EpicGames]` を付け、ラベル `EpicGames` と `board` を付けます。sub-issue が多くても、親の Issue 1 つで済むなら付けません。分け方は、立てる前に利用者に確かめます
 - 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）と、それを束ねる `[EpicGames]` の Issue にも、まだ入っていなければ自分を Assign します。2 人目以降が、同じ親の別の sub-issue に取りかかるときも同じです。親の Issue の Status は、最初の sub-issue に取りかかる人が「In progress」にします
 
 ```sh

@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# How cargo-nextest runs the tests on Windows (the job windows-x64 of .github/workflows/ci.yml).
+[profile.default]
+test-threads = 8
+fail-fast = false
+# Each test is named with how it ended, and what a failed one said follows at once.
+status-level = "all"
+failure-output = "immediate"
+final-status-level = "fail"
+# A test that takes a minute is named as slow; after three, it is ended and has failed.
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "0s" }

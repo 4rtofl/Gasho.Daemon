@@ -7,9 +7,9 @@
 // passes a call to gasho-daemon over the control socket (op screen.call), naming its session by the key it was started
 // with (KEY_ENV). gasho-daemon decides whether the call may go (senju.rs) and sends it to the Gasho server.
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use gasho_os::ipc::blocking::LocalStream;
 use gasho_protocol::{ScreenCommand, ScreenResult};
 use serde_json::{Map, Value, json};
 
@@ -298,7 +298,7 @@ pub fn call_daemon(op: &str, name: &str, args: &Value, var: impl Fn(&str) -> Opt
 }
 
 fn request(socket: &str, req: &Value) -> std::io::Result<Value> {
-    let mut c = UnixStream::connect(socket)?;
+    let mut c = LocalStream::connect(socket)?;
     c.set_read_timeout(Some(TOOL_TIMEOUT))?;
     c.write_all(format!("{req}\n").as_bytes())?;
     let mut line = String::new();
@@ -306,5 +306,5 @@ fn request(socket: &str, req: &Value) -> std::io::Result<Value> {
     serde_json::from_str(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -25,7 +25,7 @@ use crate::automations::{Event, Kind, check_emoji, check_name, definition, of_se
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_hex;
-use crate::util::now_ms;
+use crate::util::{aside, by_name, now_ms};
 
 pub(super) const DRAFT_NOT_RUN: &str =
     "作りかけの Reaction は、いつ何をするかが決まるまで動かせません。会話で決めてください。";
@@ -60,7 +60,7 @@ impl Daemon {
         let dir = crate::util::resolve(Path::new(dir));
         let parent = dir.parent()?;
         let inside = |root: &Path| {
-            parent == crate::util::resolve(root) || std::fs::canonicalize(root).is_ok_and(|r| r == parent)
+            parent == crate::util::resolve(root) || gasho_os::fs::real_path(root).is_ok_and(|r| r == parent)
         };
         let id = dir.file_name()?.to_str()?;
         ((inside(&self.cfg.reactions_dir) || inside(&self.cfg.old_reactions_dir())) && is_id(id))
@@ -131,7 +131,10 @@ impl Daemon {
                 .or_else(|| mine.last())
                 .map(|(_, now, _)| now.clone());
             if let Some(now) = now {
-                log!("automation {}: its conversation is the session {now} now", a.name);
+                log!(
+                    "automation {}: its conversation is the session {now} now",
+                    by_name(&a.name, &a.id)
+                );
                 a.chat_session_id = Some(now);
                 changed = true;
             }
@@ -220,7 +223,11 @@ impl Daemon {
         let session_id = match started {
             Ok(s) => s,
             Err(why) => {
-                log!("automation {name}: its conversation did not start ({why}); nothing was made");
+                log!(
+                    "automation {}: its conversation did not start ({why}); nothing was made",
+                    aside(name),
+                    why = aside(&why)
+                );
                 let _ = std::fs::remove_dir_all(self.cfg.reactions_dir.join(&id));
                 return error(why);
             }
@@ -247,7 +254,10 @@ impl Daemon {
             s.automations.push(a);
             s.save_automations();
         }
-        log!("automation {name} made as a draft, its conversation the session {session_id}");
+        log!(
+            "automation {} made as a draft, its conversation the session {session_id}",
+            by_name(name, &id)
+        );
         self.emit_automations();
         self.emit_sessions();
         CommandResult {
@@ -282,7 +292,7 @@ impl Daemon {
             if let Some(emoji) = emoji {
                 a.emoji = emoji;
             }
-            log!("automation {} renamed or given another emoji", a.name);
+            log!("automation {} renamed or given another emoji", by_name(&a.name, &a.id));
             s.save_automations();
         }
         self.emit_automations();
@@ -299,7 +309,7 @@ impl Daemon {
             st.save_automations();
             a
         };
-        log!("automation {} removed", a.name);
+        log!("automation {} removed", by_name(&a.name, &a.id));
         self.emit_automations();
         let mut sessions = self.sessions_of_reaction(&a.id);
         if let Some(chat) = &a.chat_session_id
@@ -339,7 +349,7 @@ impl Daemon {
         if !r.ok {
             log!(
                 "could not remove the session {session_id} of a Reaction's conversation: {}",
-                r.error.unwrap_or_default()
+                aside(r.error.unwrap_or_default())
             );
         }
     }
@@ -367,7 +377,7 @@ impl Daemon {
             at: now,
             ..Event::default()
         };
-        log!("automation {} run from a screen", a.name);
+        log!("automation {} run from a screen", by_name(&a.name, &a.id));
         let run = self.start_run(&a, &event).await;
         match run.session_id {
             Some(session_id) => CommandResult {
@@ -412,7 +422,7 @@ impl Daemon {
             Ok(session_id) => {
                 log!(
                     "automation {}: its conversation {} as the session {session_id}",
-                    a.name,
+                    by_name(&a.name, &a.id),
                     if resume_from.is_some() {
                         "opened again"
                     } else {
@@ -457,12 +467,8 @@ impl Daemon {
     async fn start_chat(self: &Arc<Self>, id: &str, name: &str, resume_from: Option<&str>) -> Result<String, String> {
         let dir = self.cfg.reactions_dir.join(id);
         {
-            use std::os::unix::fs::DirBuilderExt;
             let make = |d: &Path| {
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(d)
+                gasho_os::fs::create_private_dir_all(d)
                     .map_err(|e| format!("会話のフォルダーを作れませんでした（{}）：{e}", d.display()))
             };
             make(&self.cfg.reactions_dir)?;

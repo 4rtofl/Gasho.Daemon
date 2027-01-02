@@ -113,7 +113,7 @@ pub fn set(state_dir: &Path, name: &str, on: bool) -> Result<bool, String> {
     Ok(before != on)
 }
 
-fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -124,8 +124,8 @@ fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
         o.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
+            use gasho_os::fs::OpenPrivate;
+            o.private();
         }
         let mut f = o.open(&tmp)?;
         f.write_all(text.as_bytes())?;
@@ -133,8 +133,7 @@ fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        gasho_os::fs::make_private(&tmp)?;
     }
     std::fs::rename(&tmp, file)
 }
@@ -181,5 +180,5 @@ pub fn command(state_dir: &Path, args: &[String]) -> Result<String, String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

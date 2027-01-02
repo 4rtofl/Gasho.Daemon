@@ -57,6 +57,34 @@ fn load(file: &Path, keep: impl Fn(&ManagedSession) -> bool) -> ManagedSessions 
     b
 }
 
+/// On Windows, no program works without some of the system's own, and the names are written in any case.
+#[cfg(windows)]
+#[test]
+fn clean_env_keeps_what_windows_and_its_programs_need() {
+    let env = clean_env(
+        &[
+            ("Path", r"C:\Windows"),
+            ("SYSTEMROOT", r"C:\Windows"),
+            ("USERPROFILE", r"C:\Users\rg"),
+            ("TEMP", r"C:\Users\rg\AppData\Local\Temp"),
+            ("ANTHROPIC_API_KEY", "x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    assert_eq!(env["PATH"], r"C:\Windows");
+    assert_eq!(env["SystemRoot"], r"C:\Windows");
+    assert_eq!(env["USERPROFILE"], r"C:\Users\rg");
+    assert!(env.contains_key("TEMP") && !env.contains_key("ANTHROPIC_API_KEY"));
+    let own = own_clean_env();
+    for k in gasho_os::process::SYSTEM_VARIABLES {
+        assert_eq!(
+            own.get(k).cloned(),
+            std::env::var(k).ok().filter(|v| !v.is_empty()),
+            "{k}"
+        );
+    }
+}
+
 #[test]
 fn clean_env_keeps_only_what_claude_code_and_zellij_need() {
     let env: Vec<(String, String)> = [
@@ -218,6 +246,11 @@ fn the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none() {
         assert_eq!(read_saved(&file), None);
         assert!(saved_of(&file).is_err(), "{broken}");
     }
+    // 4rtofl/Gasho.Daemon#637: a value that does not fit is quoted in why, and not in the files of the log.
+    std::fs::write(&file, r#"[{"sessionId": "s1", "pid": "Munson の買収"}]"#).unwrap();
+    let why = saved_of(&file).unwrap_err();
+    assert!(crate::util::shown(&why).contains("Munson の買収"), "{why}");
+    assert_eq!(crate::util::kept(&why), "… (a value that does not fit)");
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read_saved(&file), None);
     assert_eq!(saved_of(&file), Ok(None));
@@ -410,7 +443,7 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     assert_eq!(
         unstamped(saved),
         serde_json::json!([{
-            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1,
+            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "promptHook": true, "forkedAt": 1,
             "inputs": [{ "text": "最初の指示" }, { "text": "/rename b", "entered": true, "enteredAt": 5 }]
         }])
     );

@@ -41,8 +41,16 @@ pub fn is_process_tmp_name(s: &str) -> bool {
 
 /// This process's user id.
 pub fn uid() -> u32 {
-    // SAFETY: getuid(2) cannot fail.
-    unsafe { libc::getuid() }
+    gasho_os::machine::uid()
+}
+
+/// The folder Claude Code makes in its CLAUDE_CODE_TMPDIR for the user `uid`: Windows gives its users no numbers.
+pub fn own_dir(root: &Path, uid: u32) -> PathBuf {
+    if cfg!(windows) {
+        root.join("claude")
+    } else {
+        root.join(format!("claude-{uid}"))
+    }
 }
 
 /// What Claude Code is given as CLAUDE_CODE_TMPDIR: a folder of this daemon's own, in GASHO_CLAUDE_TMPDIR when that is
@@ -66,9 +74,8 @@ pub fn claude_tmp_root(state_dir: &Path, chosen: Option<&str>, cache_home: Optio
 /// Makes the folder Claude Code puts its own in, and tries making one there, as it will. It ends right after it starts
 /// when it cannot, and a folder that is already there can be read-only. Fails when the folder cannot be used.
 pub fn prepare_claude_tmp(root: &Path, uid: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    let own = root.join(format!("claude-{uid}"));
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&own)?;
+    let own = own_dir(root, uid);
+    gasho_os::fs::create_private_dir_all(&own)?;
     let try_dir = own.join(format!(".gasho-try-{}", crate::managed::random_hex(4)));
     std::fs::create_dir(&try_dir)?;
     std::fs::remove_dir(&try_dir)
@@ -96,7 +103,7 @@ fn real_dirs_in(dir: &Path) -> Vec<String> {
 /// The `<folder>` level of Claude Code's layout, as it is on disk, but `s`. Nothing when `claude-<uid>` is not a real
 /// folder.
 fn project_dirs(root: &Path, uid: u32) -> Vec<PathBuf> {
-    let own = root.join(format!("claude-{uid}"));
+    let own = own_dir(root, uid);
     if !is_real_dir(&own) {
         return Vec::new();
     }
@@ -110,7 +117,7 @@ fn project_dirs(root: &Path, uid: u32) -> Vec<PathBuf> {
 /// The processes' folders in `claude-<uid>/s`, by name, as they are on disk. Nothing when `claude-<uid>` or `s` is not
 /// a real folder.
 fn process_dirs(root: &Path, uid: u32) -> Vec<String> {
-    let own = root.join(format!("claude-{uid}"));
+    let own = own_dir(root, uid);
     let s = own.join(PROCESS_TMP_DIR);
     if !is_real_dir(&own) || !is_real_dir(&s) {
         return Vec::new();
@@ -132,7 +139,7 @@ fn removable_as(root: &Path, dir: &Path, named: fn(&str) -> bool) -> bool {
     if !dir.file_name().and_then(|n| n.to_str()).is_some_and(named) || !is_real_dir(dir) {
         return false;
     }
-    match (std::fs::canonicalize(root), std::fs::canonicalize(dir)) {
+    match (gasho_os::fs::real_path(root), gasho_os::fs::real_path(dir)) {
         (Ok(real_root), Ok(real_dir)) => real_dir != real_root && is_inside(&real_dir, &real_root),
         _ => false,
     }
@@ -142,8 +149,9 @@ fn removable_as(root: &Path, dir: &Path, named: fn(&str) -> bool) -> bool {
 /// the process's folder, as `s/<12 digits>`, in the later one (`claude-<uid>/s/<12 digits>/…`): the names sweep_claude_tmp
 /// asks to keep. A fork's conversation still names the files of the one it was forked from.
 pub fn session_of_tmp_file(file: &str, uid: u32) -> Option<&str> {
-    let parts: Vec<&str> = file.split('/').collect();
-    let own = format!("claude-{uid}");
+    let parts: Vec<&str> = file.split(std::path::is_separator).collect();
+    let own = own_dir(Path::new(""), uid);
+    let own = own.to_str()?;
     let at = parts.iter().position(|p| *p == own)?;
     if parts.get(at + 1) == Some(&PROCESS_TMP_DIR) && parts.get(at + 2).is_some_and(|n| is_process_tmp_name(n)) {
         if parts.len() <= at + 3 {
@@ -319,12 +327,12 @@ pub fn sweep_claude_tmp(
         let _ = std::fs::remove_dir(&project);
     }
     // `s` itself stays: the Claude Codes that start next make their folders in it.
-    let s = root.join(format!("claude-{uid}")).join(PROCESS_TMP_DIR);
+    let s = own_dir(root, uid).join(PROCESS_TMP_DIR);
     for name in process_dirs(root, uid) {
         sweep(&format!("{PROCESS_TMP_DIR}/{name}"), s.join(&name), is_process_tmp_name);
     }
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

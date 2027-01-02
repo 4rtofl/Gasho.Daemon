@@ -26,8 +26,8 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::time::Instant;
 
 use crate::claude_tmp::{
-    CLAUDE_TMP_MAX_AGE, PROCESS_TMP_DIR, is_process_tmp_name, is_session_id, made_for_running, prepare_claude_tmp,
-    remove_session_tmp, sweep_claude_tmp, uid,
+    CLAUDE_TMP_MAX_AGE, PROCESS_TMP_DIR, is_process_tmp_name, is_session_id, made_for_running, own_dir,
+    prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
@@ -40,21 +40,22 @@ use crate::managed::{
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
 use crate::mcp::StartOptions;
+use crate::orchestration::not_given;
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    home_trust_question, idle_resume_question, mcp_question_open, model_picker_options, notice_key,
+    home_trust_question, idle_resume_question, mcp_question_open, mode_shown, model_picker_options, notice_key,
     permission_prompt_re, prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds,
     prompt_in_shell_mode, prompt_rule_ultracode, question_dialog, resume_question_open, resume_question_shown,
     screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, prompt_hooks, question_hooks, session_commands,
     status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
 use crate::tool_hold::HeldTools;
-use crate::util::{is_inside, js_len, now_ms};
+use crate::util::{aside, by_name, filed, is_inside, js_len, named, now_ms, shown, terminal_label};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -118,6 +119,10 @@ fn resume_waiting_for(terminal: &str) -> String {
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
+/// 「回答を簡略化」 asked of a session whose Claude Code an older gasho-daemon started (ManagedSession::prompt_hook).
+const NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。";
+/// The same, of the Gassho mode.
+const GASSHO_NOT_TOLD: &str = "このセッションは前の gasho-daemon が起動したため、合掌モードをまだ Claude に伝えられません。休止から再開すると効きます。";
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 pub(crate) const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
@@ -239,6 +244,8 @@ pub fn result(ok: bool) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
+        gone: None,
         conflict: None,
         ended: None,
         error: None,
@@ -253,6 +260,7 @@ pub fn result(ok: bool) -> CommandResult {
         queued: None,
         scheduled_id: None,
         session_id: None,
+        setup_tools: None,
         skills: None,
         trust_warnings: None,
         unapplied: None,
@@ -261,10 +269,42 @@ pub fn result(ok: bool) -> CommandResult {
     }
 }
 
+/// A command that failed with `e`, which may be as a line of the log has it (`util::aside`): the person is shown all.
 pub fn error(e: impl Into<String>) -> CommandResult {
+    let e: String = e.into();
     CommandResult {
-        error: Some(e.into()),
+        error: Some(shown(&e)),
         ..result(false)
+    }
+}
+
+/// What an input asked to switch that was not, each with why.
+pub type Left = Vec<(SwitchField, String)>;
+
+/// `r`, of an input that went without the switches `left`.
+pub fn without(mut r: CommandResult, left: Left) -> CommandResult {
+    for (field, why) in left {
+        r.unapplied.get_or_insert_default().push(field);
+        r.warning = Some(match r.warning {
+            Some(w) => format!("{w} {why}"),
+            None => why,
+        });
+    }
+    r
+}
+
+/// The most characters an agent takes as a goal: Codex's `thread/goal/set` and Claude Code's /goal, which takes a longer
+/// one for no message either.
+const MAX_GOAL: usize = 4000;
+
+/// Why `body` is sent as it is and not made the session's goal, if it is not.
+fn no_goal(body: &str) -> Option<&'static str> {
+    if body.is_empty() {
+        Some("文が無いため、ゴールにしませんでした。")
+    } else if body.starts_with(['/', '!']) {
+        Some("コマンドはゴールにできないため、そのまま送りました。")
+    } else {
+        (js_len(body) > MAX_GOAL).then_some("ゴールは 4,000 文字までのため、メッセージとして送りました。")
     }
 }
 
@@ -290,7 +330,7 @@ fn other_question_open(screen: &str) -> bool {
 
 const UNKNOWN_PROFILE: &str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。";
 const HANDED_ON: &str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
-const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
+pub(crate) const CHAT_NO_ORCHESTRATION: &str = "チャットのセッションでは、オーケストレーションを使えません。";
 
 /// Antigravity's, or Qwen Code's.
 fn flavor_of(kind: AgentKind) -> &'static crate::antigravity::Flavor {
@@ -318,6 +358,8 @@ pub struct InputOutcome {
     pub id: Option<String>,
     pub warnings: Vec<String>,
     pub unapplied: Vec<SwitchField>,
+    /// Nothing was typed: the next input asks for the orchestration tools, which the session does not have.
+    pub(crate) asks_for_tools: bool,
 }
 
 /// See type_input.
@@ -354,6 +396,27 @@ impl From<String> for StartFailed {
     }
 }
 
+/// What a Claude Code that is starting is answered when it asks whether to trust its folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Trust {
+    /// Nothing: it is stopped, and StartFailed::needs_trust has what it pointed out.
+    #[default]
+    No,
+    /// The same, for the person to be asked with all that it pointed out. It just fails when that cannot be read, or
+    /// when it asked to trust the home folder too: no answer of theirs would start it.
+    Ask,
+    /// That the folder is trusted, as long as it points out just this, which the person was asked with.
+    Shown(Vec<String>),
+    /// That it is trusted.
+    Yes,
+}
+
+impl From<bool> for Trust {
+    fn from(trust: bool) -> Trust {
+        if trust { Trust::Yes } else { Trust::No }
+    }
+}
+
 /// Which session ids a Claude Code that is starting is taken as started with (see ClaudeStart::accept).
 pub type Accept = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -362,7 +425,7 @@ pub type Accept = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct ClaudeStart {
     pub claude_args: Vec<String>,
     pub resuming: bool,
-    pub trust: bool,
+    pub trust: Trust,
     /// Start it with `--chrome` (Claude in Chrome); its first explanation of it is closed with Enter.
     pub chrome: bool,
     /// Start it as a chat (chat::claude_chat_args), without the plugin and the rule about worktrees.
@@ -373,6 +436,16 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// What else it is given (ManagedSession::start_options).
     pub options: StartOptions,
+}
+
+/// A session that is starting, in a line of the log: its name in quotes, and in the files its terminal, as it has no id
+/// yet.
+fn quoted(name: &str, terminal: &str) -> String {
+    format!(
+        "\"{}\"{}",
+        aside(name),
+        filed(format!(" ({})", terminal_label(terminal)))
+    )
 }
 
 async fn sleep(d: Duration) {
@@ -415,9 +488,8 @@ impl Daemon {
         };
         self.accounts.note_conversations(ran);
         let write = || -> std::io::Result<()> {
-            use std::os::unix::fs::DirBuilderExt;
             if let Some(dir) = file.parent() {
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+                gasho_os::fs::create_private_dir_all(dir)?;
             }
             let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
             crate::terminal::write_private(&tmp, &text)?;
@@ -482,9 +554,8 @@ impl Daemon {
             } else if m.inputs_read() > 0 {
                 // As when a session ends while gasho-daemon runs: what waited for it goes with it.
                 log!(
-                    "{} ({}) no longer runs; dropping the {} input(s) that waited for it",
-                    m.name,
-                    m.session_id,
+                    "{} no longer runs; dropping the {} input(s) that waited for it",
+                    named(&m.name, &m.session_id),
                     m.inputs_read()
                 );
             }
@@ -514,7 +585,8 @@ impl Daemon {
         for (name, h) in &live {
             if !kept.contains(name) {
                 log!(
-                    "terminal {name} (pid {}, {}) is not one of the sessions Gasho keeps; it is left as it is",
+                    "terminal {} (pid {}, {}) is not one of the sessions Gasho keeps; it is left as it is",
+                    terminal_label(name),
                     h.pid,
                     h.cwd
                 );
@@ -615,6 +687,10 @@ impl Daemon {
                 self.guide_by(settings);
                 return None;
             }
+            H::AppFeatures { features } => {
+                self.apps_take(&features);
+                return None;
+            }
             H::WorktreeNameResult { request_id, result } => {
                 if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
                     let _ = tx.send(result);
@@ -634,14 +710,18 @@ impl Daemon {
                 tables,
                 browser,
                 html,
+                g2rusl,
                 orchestration,
+                gassho_mode,
             } => {
                 let d = self.clone();
                 let options = StartOptions {
                     tables: tables == Some(true),
                     browser: browser == Some(true),
                     html: html == Some(true),
+                    g2rusl: g2rusl == Some(true),
                     orchestration: orchestration == Some(true),
+                    gassho_mode: gassho_mode == Some(true),
                     ..StartOptions::default()
                 };
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -662,7 +742,7 @@ impl Daemon {
                         d.launch_with_profile(
                             &cwd,
                             name.as_deref(),
-                            trust == Some(true),
+                            (trust == Some(true)).into(),
                             agent,
                             false,
                             effort.as_deref(),
@@ -689,6 +769,18 @@ impl Daemon {
                     Box::pin(async move { d.answer_handoff(&session_id, &handoff, to).await }),
                 )
             }
+            H::SessionTrustFolder {
+                request_id,
+                session_id,
+                trust_request,
+                trust,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.answer_trust_request(&session_id, &trust_request, trust).await }),
+                )
+            }
             H::SessionInput {
                 request_id,
                 session_id,
@@ -700,6 +792,11 @@ impl Daemon {
                 agent_model,
                 agent_effort,
                 files,
+                simplify,
+                gassho_mode,
+                plan,
+                goal,
+                orchestration,
                 ..
             } => {
                 let d = self.clone();
@@ -711,6 +808,11 @@ impl Daemon {
                     fast,
                     agent_model,
                     agent_effort,
+                    simplify,
+                    gassho_mode,
+                    plan,
+                    goal: goal == Some(true),
+                    orchestration,
                 };
                 (
                     request_id,
@@ -757,7 +859,7 @@ impl Daemon {
                 text,
                 send_at,
             } => {
-                let r = self.schedule_create(&session_id, &text, *send_at);
+                let r = self.schedule_create(&session_id, &text, *send_at, InputFrom::Scheduled);
                 (request_id, Box::pin(async move { r }))
             }
             H::ScheduleEdit {
@@ -822,12 +924,13 @@ impl Daemon {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
         *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
         self.guide_by(OrchestrationSettings::default());
+        self.apps_take(&[]);
     }
 
     // ---- starting a session ----
 
     /// An ordinary session with the default account (launch_with_profile without a profile or an account).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -843,7 +946,7 @@ impl Daemon {
         self.launch_with_profile(
             cwd,
             name,
-            trust,
+            trust.into(),
             agent,
             chrome,
             effort,
@@ -892,6 +995,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(Some(kind), account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -942,16 +1046,17 @@ impl Daemon {
     /// agent's by the id it lists it under: with one it does not list, nothing starts.
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
-    /// `options`: what else it is given, kept with the session. One launched from a session with the tables of a reply
-    /// (`launched_by`) has them too; the orchestration, the browser and the HTML's tools are only given when asked for, not to a
-    /// chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon answers.
+    /// `options`: what else it is given, kept with the session. One launched from a session with the tables or the
+    /// interactive cards of a reply (`launched_by`) has them too; the orchestration, the browser and the HTML's tools are only
+    /// given when asked for, not to a chat, and not to Qwen Code, whose sessions are given no tool that gasho-daemon
+    /// answers.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
-        trust: bool,
+        trust: Trust,
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
@@ -994,6 +1099,7 @@ impl Daemon {
         }
         let _starting = self.l().starting.begin(cwd);
         options.tables |= launched_by.is_some_and(|id| self.has_tables(id));
+        options.g2rusl |= launched_by.is_some_and(|id| self.has_g2rusl(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -1127,6 +1233,14 @@ impl Daemon {
             || self.codex_acp.has_html(id)
     }
 
+    /// Whether it was started with the interactive cards of a reply, as has_tables.
+    fn has_g2rusl(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.g2rusl)
+            || self.codex.has_g2rusl(id)
+            || self.antigravity.has_g2rusl(id)
+            || self.qwen.has_g2rusl(id)
+    }
+
     /// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to: one
     /// that goes on with its work starts with the same.
     pub(crate) fn start_options_of(&self, id: &str) -> StartOptions {
@@ -1138,13 +1252,14 @@ impl Daemon {
             tables: self.has_tables(id) || acp.is_some_and(|a| a.has_tables(id)),
             browser: self.has_browser(id),
             html: self.has_html(id),
+            g2rusl: self.has_g2rusl(id) || acp.is_some_and(|a| a.has_g2rusl(id)),
             ..StartOptions::default()
         }
     }
 
     /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
-    /// tools while there is a Senju (screen_ready). Never the tables of a reply, the orchestration, the browser nor
-    /// the HTML's tools: only a start that asks for them gives them (Tools::asked).
+    /// tools while there is a Senju (screen_ready). Never the tables nor the interactive cards of a reply, the
+    /// orchestration, the browser nor the HTML's tools: only a start that asks for them gives them (Tools::asked).
     pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
         crate::mcp::Tools {
             screen: self.screen_ready(),
@@ -1187,7 +1302,7 @@ impl Daemon {
 
     /// Starts `claude --remote-control=<rc_name> [claude_args…]` in `dir` in a new terminal, and waits until Claude
     /// Code's file (or `claude agents`) has it with a session id. Claude Code's question whether to trust the folder is
-    /// answered with yes only when `trust` is given; otherwise nothing is started, and `needs_trust` says why. Its
+    /// answered with yes only as `trust` says; otherwise nothing is started, and `needs_trust` says why. Its
     /// question about the folder's new MCP servers is answered with Esc. On failure, the terminal is closed.
     pub async fn start_claude(
         self: &Arc<Self>,
@@ -1272,6 +1387,7 @@ impl Daemon {
         };
         let hook_socket = self.hook_socket();
         hooks.extend(question_hooks(&commands.question, &hook_socket));
+        hooks.extend(prompt_hooks(&commands.prompt, &hook_socket));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
         more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
@@ -1340,7 +1456,7 @@ impl Daemon {
         {
             Ok(pid) => pid,
             Err(e) => {
-                log!("could not start a terminal for \"{rc_name}\" {e}");
+                log!("could not start a terminal for {} {e}", quoted(rc_name, &terminal));
                 return Err("Claude Code を起動できませんでした（端末を用意できませんでした）。"
                     .to_string()
                     .into());
@@ -1348,7 +1464,9 @@ impl Daemon {
         };
         self.l().own_pids.lock().unwrap().insert(pid);
         log!(
-            "launching \"{rc_name}\" in {dir} (terminal {terminal}){}{}",
+            "launching \"{}\" in {dir} (terminal {}){}{}",
+            aside(rc_name),
+            terminal_label(&terminal),
             if o.chat { " as a chat" } else { "" },
             if claude_args.is_empty() {
                 String::new()
@@ -1374,6 +1492,7 @@ impl Daemon {
         o: &ClaudeStart,
     ) -> Result<ClaudeStarted, StartFailed> {
         let terminals = &self.l().terminals;
+        let label = quoted(rc_name, terminal);
         let begun = Instant::now();
         let deadline = begun + LAUNCH_TIMEOUT;
         let mut mcp_declined = false;
@@ -1410,19 +1529,37 @@ impl Daemon {
                 || home.is_some()
                 || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15))
             {
-                if !o.trust {
+                let untrusted = |warnings| StartFailed {
+                    error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
+                    needs_trust: Some(warnings),
+                };
+                if o.trust == Trust::No {
                     terminals.kill(terminal).await;
-                    return Err(StartFailed {
-                        error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
-                        needs_trust: Some(question.or(home).map(|q| q.warnings).unwrap_or_default()),
-                    });
+                    return Err(untrusted(question.or(home).map(|q| q.warnings).unwrap_or_default()));
                 }
                 if home.is_some() {
                     terminals.kill(terminal).await;
-                    log!("\"{rc_name}\": did not trust {dir}, as Claude Code asked to trust the home folder with it");
+                    log!("{label}: did not trust {dir}, as Claude Code asked to trust the home folder with it");
                     return Err(fail(
                         "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
                     ));
+                }
+                let said = question.as_ref().and_then(|q| q.said.as_ref());
+                let asked_with = match &o.trust {
+                    Trust::Shown(shown) => said == Some(shown),
+                    trust => *trust == Trust::Yes,
+                };
+                if !asked_with {
+                    terminals.kill(terminal).await;
+                    log!(
+                        "{label}: did not trust {dir}: the person is yet to be asked with what Claude Code says of it"
+                    );
+                    return Err(match said {
+                        Some(said) => untrusted(said.clone()),
+                        None => fail(
+                            "このフォルダーは、まだ Claude Code に信頼されていません。Claude Code の確認の文をすべては読み取れなかったので、Gasho の画面では確かめられません。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
+                        ),
+                    });
                 }
                 if question.is_none() || self.answer_trust(terminal).await.is_err() {
                     terminals.kill(terminal).await;
@@ -1430,7 +1567,7 @@ impl Daemon {
                         "Claude Code の「このフォルダーを信頼するか」の確認に答えられませんでした。端末で一度 claude を起動して信頼してから、もう一度試してください。",
                     ));
                 }
-                log!("\"{rc_name}\": trusted {dir} in Claude Code, as asked from Gasho");
+                log!("{label}: trusted {dir} in Claude Code, as asked from Gasho");
                 continue;
             }
             if mcp_question_open(&screen) {
@@ -1445,7 +1582,7 @@ impl Daemon {
                     ));
                 }
                 mcp_declined = true;
-                log!("\"{rc_name}\": started without the new MCP servers of {dir}");
+                log!("{label}: started without the new MCP servers of {dir}");
                 continue;
             }
             if o.chrome && chrome_onboarding_open(&screen) {
@@ -1459,7 +1596,7 @@ impl Daemon {
                         "Claude Code が Claude in Chrome の説明を出したまま、Enter を受け付けませんでした。",
                     ));
                 }
-                log!("\"{rc_name}\": closed the explanation of Claude in Chrome");
+                log!("{label}: closed the explanation of Claude in Chrome");
                 continue;
             }
             if o.resuming && resume_question_shown(&screen) {
@@ -1524,14 +1661,14 @@ impl Daemon {
                     list_failed.clone(),
                 );
                 let env = self.claude_list_env(o.account.as_deref());
-                let rc = rc_name.to_string();
+                let label = label.clone();
                 tokio::spawn(async move {
                     match list_agents(&bin, &env).await {
                         Ok(rows) => *listed.lock().unwrap() = rows,
                         Err(e) => {
                             if !list_failed.swap(true, Ordering::SeqCst) {
                                 log!(
-                                    "\"{rc}\": could not read Claude Code's list of sessions, reading its file only {e}"
+                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}"
                                 );
                             }
                         }
@@ -1542,8 +1679,8 @@ impl Daemon {
         }
         if let Ok(last) = terminals.screen(terminal).await {
             log!(
-                "\"{rc_name}\" did not start; the end of its screen:\n{}",
-                bottom_lines(&last.plain, 8).join("\n")
+                "{label} did not start; the end of its screen:\n{}",
+                aside(bottom_lines(&last.plain, 8).join("\n"))
             );
         }
         terminals.kill(terminal).await;
@@ -1729,8 +1866,8 @@ impl Daemon {
             .await
     }
 
-    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone, and an
-    /// automation's text is a message for the agent, whatever it starts with.
+    /// `input`, saying where the input came from: a command for the shell is taken from Gasho's screen alone (for Claude
+    /// Code, also at the time picked there).
     pub async fn input_from(
         self: &Arc<Self>,
         request_id: &str,
@@ -1744,6 +1881,35 @@ impl Daemon {
         if from != InputFrom::Screen && self.handed_to(session_id).is_some() {
             return error(HANDED_ON);
         }
+        let mut switches = switches;
+        let mut left = Left::new();
+        if switches.goal
+            && let Some(why) = no_goal(crate::js::trim(text))
+        {
+            switches.goal = false;
+            left.push((SwitchField::Goal, why.into()));
+        }
+        if switches.orchestration == Some(true)
+            && let Some(why) = self.orchestration_refused(session_id)
+        {
+            switches.orchestration = None;
+            left.push((SwitchField::Orchestration, not_given(why)));
+        }
+        let r = self
+            .send_input(request_id, session_id, text, switches, files, from)
+            .await;
+        if r.ok { without(r, left) } else { r }
+    }
+
+    async fn send_input(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        text: &str,
+        switches: Switches,
+        files: Vec<InputFile>,
+        from: InputFrom,
+    ) -> CommandResult {
         if self.codex.has(session_id) {
             return self
                 .input_to_codex(request_id, session_id, text, &switches, &files, from)
@@ -1756,15 +1922,19 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat, reads)) = self.managed().find(session_id).map(|m| {
-            (
-                m.session_id.clone(),
-                m.terminal.clone(),
-                m.hibernated.is_some(),
-                m.is_chat(),
-                m.reads_attachments,
-            )
-        }) else {
+        let Some((id, terminal, hibernated, chat, reads, hooked, gassho_mode)) =
+            self.managed().find(session_id).map(|m| {
+                (
+                    m.session_id.clone(),
+                    m.terminal.clone(),
+                    m.hibernated.is_some(),
+                    m.is_chat(),
+                    m.reads_attachments,
+                    m.prompt_hook,
+                    m.gassho_mode,
+                )
+            })
+        else {
             return error(
                 "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
             );
@@ -1779,10 +1949,11 @@ impl Daemon {
         if js_len(body) > MAX_INPUT {
             return error(TOO_LONG);
         }
-        // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
-        // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
-        let automation = from == InputFrom::Automation;
-        let message_only = chat || automation;
+        // A chat has no shell (4rtofl/Gasho.Epic#208), an automation's text is for the agent (4rtofl/Gasho.Epic#1424),
+        // and a model in another session may have sent what the control socket was sent (4rtofl/Gasho.Daemon#622): a
+        // text that starts with "!" goes to the model as a message.
+        let as_message = matches!(from, InputFrom::Automation | InputFrom::Control);
+        let message_only = chat || as_message;
         let shell = (!message_only)
             .then(|| shell_input_problem(body, files.len()))
             .flatten();
@@ -1794,7 +1965,9 @@ impl Daemon {
         if chat && !files.is_empty() && !reads {
             return error(crate::chat::CANNOT_READ_FILES);
         }
-        let body = if message_only {
+        let body = if switches.goal {
+            format!("/goal {body}")
+        } else if message_only {
             crate::chat::claude_chat_text(body)
         } else {
             body.to_string()
@@ -1820,8 +1993,11 @@ impl Daemon {
             // it.
             message.push(' ');
         }
+        let orchestration = switches
+            .orchestration
+            .is_some_and(|on| self.switch_orchestration(&id, on));
         // A text, with files or not, may be typed while Claude works; a switch or a command waits for the turn to end.
-        let plain = switches.fields().is_empty() && !message.starts_with(['/', '!']);
+        let plain = switches.fields().is_empty() && !orchestration && !message.starts_with(['/', '!']);
         self.managed().enqueue(
             &id,
             QueuedInput {
@@ -1831,14 +2007,24 @@ impl Daemon {
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
                 fast: switches.fast,
+                simplify: switches.simplify,
+                gassho_mode: switches.gassho_mode,
+                plan: switches.plan,
+                orchestration,
                 while_busy: plain,
-                as_message: automation,
+                as_message,
                 ..QueuedInput::default()
             },
         );
         // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
         self.save_managed().await;
         let expired = self.expired_warning(&id);
+        // One that comes back is started with the hook.
+        let hookless = !hibernated && !hooked;
+        let untold = (switches.simplify == Some(true) && hookless).then(|| NOT_TOLD.to_string());
+        // The screen says the mode with every input: told of only as it is turned on.
+        let gassho_untold =
+            (switches.gassho_mode == Some(true) && !gassho_mode && hookless).then(|| GASSHO_NOT_TOLD.to_string());
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
@@ -1858,7 +2044,7 @@ impl Daemon {
             Err(e) => {
                 // The input is back on the queue and is sent later: saying that it failed would invite sending it
                 // again.
-                log!("could not send the input to {id} yet {e}");
+                log!("could not send the input to {id} yet {e}", e = aside(&e));
                 failed =
                     Some("Claude Code の画面を操作できませんでした。入力は待たせてあり、あとで送ります。".to_string());
             }
@@ -1877,6 +2063,8 @@ impl Daemon {
         let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
         warnings.extend(expired);
+        warnings.extend(untold);
+        warnings.extend(gassho_untold);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1890,6 +2078,61 @@ impl Daemon {
             unapplied: (!unapplied.is_empty()).then_some(unapplied),
             ..result(true)
         }
+    }
+
+    /// Switches the orchestration tools that the session has, at once: only what their calls answer changes, also while
+    /// it works. One without them that sleeps wakes with them; else, whether it is to be given them before the input is
+    /// typed.
+    fn switch_orchestration(&self, id: &str, on: bool) -> bool {
+        let mut mg = self.managed();
+        let Some(m) = mg.get_mut(id) else { return false };
+        if m.orchestration {
+            m.switched.set(on);
+        } else if !on {
+            mg.ask_no_orchestration(id);
+        } else if m.hibernated.is_some() && !self.is_waking(id) {
+            m.give_orchestration();
+        } else {
+            return true;
+        }
+        false
+    }
+
+    /// What Claude is told with a message that reaches it (Received::Prompt): the hook's answer, once with what the
+    /// person switched the orchestration tools to, and while they want simpler replies or are in the Gassho mode.
+    pub(crate) fn told_with_prompt(self: &Arc<Self>, payload: &Value) -> Option<Value> {
+        let text = |key| payload.get(key).and_then(Value::as_str);
+        let mut told = Vec::new();
+        {
+            let mut mg = self.managed();
+            let id = mg.find(text("session_id")?)?.session_id.clone();
+            let m = mg.get_mut(&id)?;
+            // Not with the /plan that Gasho types before the message: it does not reach Claude.
+            if text("prompt").is_none_or(|p| p.trim() != "/plan")
+                && let Some(due) = m.switched.due()
+            {
+                m.switched.tell = None;
+                told.push(due.text());
+            }
+            if !told.is_empty() {
+                let d = self.clone();
+                tokio::spawn(async move { d.save_managed().await });
+            }
+            if m.simplify {
+                told.push(crate::g2::simplify::TOLD.to_string());
+            }
+            if m.gassho_mode {
+                told.push(crate::gassho_mode::ON_RULE.to_string());
+            }
+        }
+        (!told.is_empty()).then(|| {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": told.join("\n\n"),
+                }
+            })
+        })
     }
 
     /// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started (see
@@ -1911,14 +2154,10 @@ impl Daemon {
 
     /// Saves files sent with an input into the session's attachment folder; returns their paths.
     pub(crate) fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
+        use gasho_os::fs::OpenPrivate;
         use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = self.attachments_of(session_id);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| e.to_string())?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| e.to_string())?;
         // 20261112T130512
         let iso = crate::util::iso_time(now_ms()).replace(['-', ':'], "");
         let stamp: String = iso.chars().take(15).collect();
@@ -1936,7 +2175,7 @@ impl Daemon {
             let mut out = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
+                .private()
                 .open(&file)
                 .map_err(|e| e.to_string())?;
             out.write_all(&data).map_err(|e| e.to_string())?;
@@ -1977,14 +2216,18 @@ impl Daemon {
             .map(|m| (m.session_id.clone(), m.name.clone()))
             .collect();
         for (id, name) in ids {
-            if self.managed().pending(&id) == 0 {
+            if self.managed().pending(&id) == 0 || self.l().asleep.reopening.lock().unwrap().contains(&id) {
                 continue;
             }
             // A failure leaves the input on the queue for the next try.
             let d = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = d.flush_input(&id).await {
-                    log!("could not send the waiting input to {name} {e}");
+                    log!(
+                        "could not send the waiting input to {} {e}",
+                        by_name(&name, &id),
+                        e = aside(&e)
+                    );
                 }
             });
         }
@@ -1992,8 +2235,30 @@ impl Daemon {
 
     /// Types the next waiting input if the session is idle and no dialog is open. One message per idle period. Returns
     /// what happened (None when nothing was tried). Fails when a /model picker cannot be closed, or the terminal cannot
-    /// be used; the input is then back on the queue.
+    /// be used; the input is then back on the queue. A session without the orchestration tools that the input asks for
+    /// is given them first.
     pub async fn flush_input(self: &Arc<Self>, session_id: &str) -> Result<Option<InputOutcome>, String> {
+        let r = self.flush_next(session_id).await;
+        if !matches!(&r, Ok(Some(o)) if o.asks_for_tools) {
+            return r;
+        }
+        let reopening = &self.l().asleep.reopening;
+        if !reopening.lock().unwrap().insert(session_id.to_string()) {
+            return Ok(None);
+        }
+        let given = self.give_orchestration(session_id).await;
+        reopening.lock().unwrap().remove(session_id);
+        // In the terminal it runs in now, if it runs.
+        let typed = self.flush_next(session_id).await?;
+        let Err(why) = given else { return Ok(typed) };
+        let mut out = typed.or(r?).unwrap_or_default();
+        out.asks_for_tools = false;
+        out.unapplied.push(SwitchField::Orchestration);
+        out.warnings.push(not_given(&why));
+        Ok(Some(out))
+    }
+
+    async fn flush_next(self: &Arc<Self>, session_id: &str) -> Result<Option<InputOutcome>, String> {
         let Some(terminal) = self.managed().get(session_id).map(|m| m.terminal.clone()) else {
             return Ok(None);
         };
@@ -2015,11 +2280,12 @@ impl Daemon {
         r
     }
 
-    /// The session in `terminal` now: its id (which /clear changes), PID and name.
+    /// The session in `terminal` now: its id (which /clear changes), PID and name as the log has it.
     fn session_in(&self, terminal: &str) -> Option<(String, i64, String, bool)> {
-        self.managed()
-            .by_terminal(terminal)
-            .map(|m| (m.session_id.clone(), m.pid.0, m.name.clone(), m.hibernated.is_some()))
+        self.managed().by_terminal(terminal).map(|m| {
+            let label = by_name(&m.name, &m.session_id);
+            (m.session_id.clone(), m.pid.0, label, m.hibernated.is_some())
+        })
     }
 
     async fn flush_in(self: &Arc<Self>, terminal: &str) -> Result<Option<InputOutcome>, String> {
@@ -2114,7 +2380,10 @@ impl Daemon {
                 }
                 answered => {
                     match answered {
-                        Err(e) => log!("{name}: could not answer Claude Code's question about resuming {e}"),
+                        Err(e) => log!(
+                            "{name}: could not answer Claude Code's question about resuming {e}",
+                            e = aside(&e)
+                        ),
                         _ => log!("{name}: Claude Code asks about resuming in a form gasho-daemon does not answer"),
                     }
                     // Tried again later, not at every look: each try presses keys.
@@ -2214,6 +2483,18 @@ impl Daemon {
         } else if dialog_open(&screen) || (busy && notice_key(&screen) == Some("Esc")) {
             return Ok(None);
         }
+        if !busy {
+            let mg = self.managed();
+            if let Some(next) = mg.waiting(id).first().filter(|i| i.orchestration)
+                && mg.get(id).is_some_and(|m| !m.orchestration)
+            {
+                return Ok(Some(InputOutcome {
+                    id: next.id.clone(),
+                    asks_for_tools: true,
+                    ..InputOutcome::default()
+                }));
+            }
+        }
         let Some(mut item) = self.managed().next(id, busy) else {
             return Ok(None);
         };
@@ -2278,6 +2559,16 @@ impl Daemon {
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
                 let needed = self.switches_needed(id, &item);
+                if let Some(on) = item.simplify
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.simplify = on;
+                }
+                if let Some(on) = item.gassho_mode
+                    && let Some(m) = self.managed().get_mut(id)
+                {
+                    m.gassho_mode = on;
+                }
                 if needed.model.is_some() || needed.effort.is_some() {
                     self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
                         .await?;
@@ -2289,6 +2580,10 @@ impl Daemon {
                 if let Some(on) = needed.fast {
                     let switched = needed.model.filter(|_| !out.unapplied.contains(&SwitchField::Model));
                     self.set_fast(terminal, id, on, switched, &mut out).await?;
+                }
+                // Last: turning fast mode on can leave the permission mode it was in.
+                if let Some(on) = item.plan {
+                    self.set_plan(terminal, id, on, &mut out).await?;
                 }
             }
             Ok(self
@@ -2328,8 +2623,8 @@ impl Daemon {
                 return Ok(Some(out));
             }
         };
-        // Kept on a retry: the item and its Enter stay as they were. Model, effort, ultracode and fast mode are switched
-        // already; only the text waits for the next try.
+        // Kept on a retry: the item and its Enter stay as they were. What it asked to switch is switched already; only
+        // the text waits for the next try.
         let base = QueuedInput {
             id: item.id.clone(),
             text: item.text.clone(),
@@ -2400,13 +2695,13 @@ impl Daemon {
                             .insert(terminal.to_string(), Instant::now());
                         match self.panel_after_command(terminal, pid).await {
                             Some(true) => {
-                                log!("{name}: closed the panel that {command} opened");
+                                log!("{name}: closed the panel that {} opened", aside(command));
                                 self.l().command_typed.lock().unwrap().remove(terminal);
                                 out.warnings
                                     .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
-                                log!("{name}: could not close the panel that {command} opened");
+                                log!("{name}: could not close the panel that {} opened", aside(command));
                                 out.warnings.push(format!(
                                     "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
@@ -2575,7 +2870,7 @@ impl Daemon {
         let enter = || async {
             if let Err(e) = t.keys(terminal, &["Enter"]).await {
                 // The key may have reached the pane before the call failed.
-                log!("pressing Enter failed {e}");
+                log!("pressing Enter failed {e}", e = aside(&e));
                 return TypeResult::Unsure;
             }
             // Taken: the box lets go of the text (or a picker, such as /model's, takes its place).
@@ -2732,7 +3027,10 @@ impl Daemon {
                 return;
             }
         }
-        log!("could not close the list of background tasks in {terminal}");
+        log!(
+            "could not close the list of background tasks in {}",
+            terminal_label(terminal)
+        );
     }
 
     // ---- renaming, ending and removing ----
@@ -2769,7 +3067,7 @@ impl Daemon {
                 }
             }
             self.save_managed().await;
-            log!("renaming hibernated {id} to \"{checked}\"");
+            log!("renaming hibernated {id} to \"{}\"", aside(&checked));
             self.emit_sessions();
             return CommandResult {
                 queued: Some(false),
@@ -2797,7 +3095,7 @@ impl Daemon {
         );
         // Saved with the name, before the /rename is typed (see `input`).
         self.save_managed().await;
-        log!("renaming {id} to \"{checked}\"");
+        log!("renaming {id} to \"{}\"", aside(&checked));
         self.emit_sessions();
         let expired = self.expired_warning(&id);
         if ahead {
@@ -2813,7 +3111,7 @@ impl Daemon {
             Ok(Some(o)) if o.id.as_deref() == Some(request_id) => warnings.extend(o.warnings),
             Ok(_) => {}
             Err(e) => {
-                log!("could not send /rename to {id} yet {e}");
+                log!("could not send /rename to {id} yet {e}", e = aside(&e));
                 warnings.push(
                     "Claude Code の画面を操作できませんでした。名前の変更は待たせてあり、あとで送ります。".into(),
                 );
@@ -2882,7 +3180,7 @@ impl Daemon {
             }
         }
         for (_, pid) in &signalled {
-            signal(*pid, libc::SIGTERM);
+            signal(*pid, gasho_os::process::SIGTERM);
         }
         let mut waited = Duration::ZERO;
         while waited < self.l().end_wait && signalled.iter().any(|(_, p)| is_alive(*p)) {
@@ -2901,7 +3199,7 @@ impl Daemon {
             .collect();
         ended.extend(newly);
         if !ended.is_empty() {
-            let labels: Vec<String> = ended.iter().map(|id| label(id)).collect();
+            let labels: Vec<String> = ended.iter().map(|id| by_name(&label(id), id)).collect();
             log!("ended Claude Code outside Gasho: {}", labels.join(", "));
         }
         let mut problems = Vec::new();
@@ -2994,9 +3292,9 @@ impl Daemon {
         }
         self.count_removed(session_id).await;
         log!(
-            "removed session {} ({session_id}); closed its terminal {}",
-            m.name,
-            m.terminal
+            "removed session {}; closed its terminal {}",
+            named(&m.name, session_id),
+            terminal_label(&m.terminal)
         );
         // Not waited for: a large folder takes a while, and the session is removed whether or not this works.
         let d = self.clone();
@@ -3018,7 +3316,7 @@ impl Daemon {
             self.l().own_pids.lock().unwrap().remove(&m.pid.0);
         }
         if ours {
-            signal(m.pid.0, libc::SIGTERM);
+            signal(m.pid.0, gasho_os::process::SIGTERM);
             let mut waited = Duration::ZERO;
             while waited < REMOVE_WAIT && is_alive(m.pid.0) {
                 sleep(Duration::from_millis(250)).await;
@@ -3027,8 +3325,8 @@ impl Daemon {
         }
         self.l().terminals.kill(&m.terminal).await;
         if ours && is_alive(m.pid.0) {
-            log!("{} did not end; stopping it", m.name);
-            signal(m.pid.0, libc::SIGKILL);
+            log!("{} did not end; stopping it", by_name(&m.name, session_id));
+            signal(m.pid.0, gasho_os::process::SIGKILL);
         }
     }
 
@@ -3088,14 +3386,14 @@ impl Daemon {
                 let scratchpads = self.tmp_of_tracked_scratchpads().await;
                 let d = self.clone();
                 let swept = tokio::task::spawn_blocking(move || {
-                    let own = d.cfg.claude_tmp_dir.join(format!("claude-{}", uid()));
+                    let own = own_dir(&d.cfg.claude_tmp_dir, uid());
                     let keep = |id: &str| {
                         if running.contains(id) || scratchpads.contains(id) {
                             return true;
                         }
                         if id
                             .strip_prefix(PROCESS_TMP_DIR)
-                            .and_then(|n| n.strip_prefix('/'))
+                            .and_then(|n| n.strip_prefix(std::path::is_separator))
                             .is_some_and(is_process_tmp_name)
                             && made_for_running(&own.join(id), &started)
                         {
@@ -3172,7 +3470,10 @@ impl Daemon {
                 }
             }
             self.move_late_picker(&from, &to);
-            log!("{name}: Claude Code went on with another conversation ({to}) in place of {from}");
+            log!(
+                "{}: Claude Code went on with another conversation ({to}) in place of {from}",
+                aside(&name)
+            );
             changed = true;
         }
         if changed {
@@ -3209,7 +3510,7 @@ impl Daemon {
     ///
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn read_managed_screens(self: &Arc<Self>) {
         self.read_managed_screens_of(None).await;
     }
@@ -3226,10 +3527,11 @@ impl Daemon {
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
         };
-        {
+        let planning: Vec<Option<bool>> = {
             let s = self.state.lock().unwrap();
             sessions.retain(|(id, _)| s.tracked.contains_key(id));
-        }
+            sessions.iter().map(|(id, _)| s.tracked[id].plan).collect()
+        };
         let terminals = &self.l().terminals;
         let screens = futures_util::future::join_all(sessions.iter().map(|(_, terminal)| async move {
             tokio::time::timeout(REFRESH_SCREEN_WAIT, terminals.screen(terminal))
@@ -3239,7 +3541,7 @@ impl Daemon {
         }))
         .await;
         let mut unanswered = HashSet::new();
-        for ((id, terminal), screen) in sessions.into_iter().zip(screens) {
+        for (((id, terminal), planned), screen) in sessions.into_iter().zip(planning).zip(screens) {
             let Some(screen) = screen.map(|s| s.plain) else {
                 unanswered.insert(terminal);
                 continue;
@@ -3258,6 +3560,13 @@ impl Daemon {
                 banner_model(&screen),
             )
             .await;
+            // Not when an input switches it since the screen was read.
+            let switching = self.l().flushing.lock().unwrap().contains(&terminal);
+            if let Some(mode) = mode_shown(&screen).filter(|_| !switching)
+                && self.tracked_info(&id).is_some_and(|i| i.plan == planned)
+            {
+                self.note_plan(&id, mode, self.mode_in_hooks(&id).as_deref());
+            }
             if let Some((effort, _)) = state {
                 self.remember_effort(&id, effort).await;
             }
@@ -3295,7 +3604,11 @@ impl Daemon {
             for dir in self.attachments_of_session(&m) {
                 let _ = std::fs::remove_dir_all(dir);
             }
-            log!("session {} ended; closed its terminal {}", m.name, m.terminal);
+            log!(
+                "session {} ended; closed its terminal {}",
+                by_name(&m.name, &m.session_id),
+                terminal_label(&m.terminal)
+            );
             changed = true;
         }
         if changed {
@@ -3320,9 +3633,8 @@ impl Daemon {
         self.l().terminals.kill(&m.terminal).await;
         self.track_hibernated(&m.session_id).await;
         log!(
-            "{} ({}) ended before the inputs kept for it were typed; it is hibernated again",
-            m.name,
-            m.session_id
+            "{} ended before the inputs kept for it were typed; it is hibernated again",
+            named(&m.name, &m.session_id)
         );
     }
 
@@ -3355,6 +3667,8 @@ impl Daemon {
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
+                i.simplify = m.simplify.then_some(true);
+                i.orchestration = (m.orchestration && !m.switched.off).then_some(true);
                 i.account.clone_from(&m.account);
                 i.cvp = self.session_cvp(m.account.as_deref());
                 // A Reaction's conversation (reactions.rs): known by its folder.
@@ -3535,7 +3849,7 @@ impl Daemon {
             }
         );
         if let Some(w) = &warning {
-            log!("{w}");
+            log!("{w}", w = aside(w));
         }
         self.forget_folder(&w.path);
         // A worktree made later in the same folder is another one: it does not get this one's name.
@@ -3547,6 +3861,8 @@ impl Daemon {
             });
         }
         self.refresh_repos().await;
+        // After the repositories without it: a screen asks worktree.check only about the worktrees no repository has.
+        self.hub.send(DaemonToHub::WorktreeRemoved);
         let d = self.clone();
         tokio::spawn(async move { d.refresh_folders().await });
         Ok(CommandResult {
@@ -3622,7 +3938,7 @@ impl Daemon {
                     self.launch_with_profile(
                         &cwd,
                         s("name").as_deref(),
-                        flag("trust"),
+                        flag("trust").into(),
                         agent,
                         flag("chrome"),
                         effort.as_deref(),
@@ -3635,6 +3951,7 @@ impl Daemon {
                         StartOptions {
                             no_screen: flag("noScreen"),
                             tables: flag("tables"),
+                            g2rusl: flag("g2rusl"),
                             ..StartOptions::default()
                         },
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
@@ -3692,11 +4009,12 @@ impl Daemon {
                     .await
             }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
-            // `gasho-daemon session send --at`, as from a screen.
+            // `gasho-daemon session send --at`.
             "schedule.create" => answer(self.schedule_create(
                 &s("sessionId").unwrap_or_default(),
                 &s("text").unwrap_or_default(),
                 req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
+                InputFrom::Control,
             )),
             "schedule.list" => json!({ "ok": true, "messages": self.scheduled_messages() }),
             "schedule.cancel" => answer(self.schedule_cancel(&s("id").unwrap_or_default())),
@@ -3715,6 +4033,7 @@ impl Daemon {
                 self.control_remove_worktree(&path, force).await
             }
             "daemon.status" => self.control_status(),
+            "direct.enable" | "direct.disable" | "direct.status" => self.control_direct(&op).await,
             crate::senju::tools::CALL_OP => self.screen_call(&req).await,
             crate::orchestration::CALL_OP => self.orchestration_call(&req).await,
             "daemon.update" => {
@@ -3791,7 +4110,7 @@ impl Daemon {
         if !Path::new(dir).is_absolute() {
             return failure("フォルダーを絶対パスで指定してください。");
         }
-        let Ok(real) = tokio::fs::canonicalize(dir).await else {
+        let Ok(real) = gasho_os::fs::real_path_async(dir).await else {
             return failure(&format!("フォルダーがありません：{dir}"));
         };
         let top = match worktree_of(&real).await {
@@ -3962,6 +4281,13 @@ impl Daemon {
     fn control_sessions_with(&self, files: &HashMap<String, FileSays>) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
         let tracked = self.state.lock().unwrap().tracked.clone();
+        let now = tracked.values().cloned().map(|mut i| {
+            if let Some(status) = files.get(&i.session_id).and_then(|f| f.status) {
+                i.status = status;
+            }
+            i
+        });
+        let mut asked = self.requests_in(now.collect());
         let mg = self.managed();
         mg.all()
             .map(|m| {
@@ -4017,6 +4343,10 @@ impl Daemon {
                 if let Some(a) = self.awaiting_of(&m.session_id) {
                     o.insert("awaiting".into(), json!(a));
                 }
+                let requests = asked.remove(&m.session_id).unwrap_or_default();
+                if let Some(a) = self.listed_asks(&m.session_id, &requests) {
+                    o.insert("asks".into(), json!(a));
+                }
                 Value::Object(o)
             })
             .chain(
@@ -4062,6 +4392,13 @@ impl Daemon {
                         if let Some(a) = self.awaiting_of(&s.session_id) {
                             o.insert("awaiting".into(), json!(a));
                         }
+                        let requests = match self.acp_of(&s.session_id) {
+                            Some(a) => a.asked(&s.session_id),
+                            None => s.permission_requests.unwrap_or_default(),
+                        };
+                        if let Some(a) = self.listed_asks(&s.session_id, &requests) {
+                            o.insert("asks".into(), json!(a));
+                        }
                         Value::Object(o)
                     }),
             )
@@ -4078,12 +4415,14 @@ pub(crate) fn launch_model(model: Option<SessionModel>) -> Option<String> {
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))
 }
 
-/// Where an input came from: Gasho's screen (through the Gasho server), the control socket (`gasho-daemon session
-/// send`, `session launch --prompt`), which a model working in a session can reach too, or a run of an automation
-/// (daemon/automations.rs), whose text is always a message for the agent.
+/// Where an input came from: Gasho's screen (through the Gasho server), at once or at the time picked there
+/// (daemon/scheduled.rs); the control socket (`gasho-daemon session send`, `session launch --prompt`), which a model
+/// working in a session can reach too; or a run of an automation (daemon/automations.rs). The text of the last two is
+/// always a message for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFrom {
     Screen,
+    Scheduled,
     Control,
     Automation,
 }
@@ -4098,6 +4437,16 @@ pub struct Switches {
     pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
+    /// 「回答を簡略化」 (session.input's `simplify`), for any agent: nothing to switch, only what it is told from this
+    /// message on.
+    pub simplify: Option<bool>,
+    /// The Gassho mode (session.input's `gasshoMode`), likewise.
+    pub gassho_mode: Option<bool>,
+    /// Plan, the text as the session's goal, and whether the orchestration tools answer (session.input's `plan`, `goal`
+    /// and `orchestration`), for any agent that has them.
+    pub plan: Option<bool>,
+    pub goal: bool,
+    pub orchestration: Option<bool>,
 }
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
@@ -4139,7 +4488,7 @@ pub(crate) fn attachment_name(path: &str) -> String {
 pub(crate) const WAITING_TEXT: usize = 500;
 
 impl Switches {
-    /// The fields asked for.
+    /// The fields asked for that Claude Code is switched to by commands and keys of their own.
     fn fields(&self) -> Vec<SwitchField> {
         let mut f = Vec::new();
         if self.model.is_some() {
@@ -4154,9 +4503,12 @@ impl Switches {
         if self.fast.is_some() {
             f.push(SwitchField::Fast);
         }
+        if self.plan.is_some() {
+            f.push(SwitchField::Plan);
+        }
         f
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

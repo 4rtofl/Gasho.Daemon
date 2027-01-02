@@ -29,11 +29,13 @@ use crate::log;
 mod blocked;
 mod run;
 mod store;
+// Some of it is for what is read of a folder (store/read.rs).
+#[cfg_attr(windows, allow(dead_code))]
 mod text;
 pub mod tools;
 mod wall;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use run::Layout;

@@ -28,7 +28,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{aside, js_len, shown};
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
@@ -124,7 +124,7 @@ pub(super) fn codex_parts(
                         let scope = format!("{scope}.scope");
                         let o = crate::util::Run::default();
                         if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
-                            log!("could not stop {scope} {}", e.message);
+                            log!("could not stop {scope} {}", e.logged());
                         }
                     }
                 })
@@ -459,7 +459,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of Codex over codex-acp {e}");
-                if e == crate::codex_acp::LOGIN {
+                if shown(&e) == crate::codex_acp::LOGIN {
                     spawn(self, |d| async move { d.refresh_codex().await });
                     return error(e);
                 }
@@ -530,7 +530,10 @@ impl Daemon {
         };
         match self.codex.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's thread {session_id} as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 self.reply_htmls.fork(session_id, &fork_id);
                 CommandResult {
                     session_id: Some(fork_id),
@@ -571,7 +574,10 @@ impl Daemon {
         };
         match self.codex_acp.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's session {session_id} over codex-acp as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's session {session_id} over codex-acp as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 self.reply_htmls.fork(session_id, &fork_id);
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
@@ -657,7 +663,10 @@ impl Daemon {
                     }
                 }
                 Err(e) => {
-                    log!("could not open Codex's thread {thread_id} again over codex-acp {e}");
+                    log!(
+                        "could not open Codex's thread {thread_id} again over codex-acp {e}",
+                        e = aside(&e)
+                    );
                     error(e)
                 }
             };
@@ -684,7 +693,7 @@ impl Daemon {
     }
 
     /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact"), and
-    /// with one of Codex's models and effort levels to switch to.
+    /// with one of Codex's models and effort levels, its Fast and its Plan to switch to.
     /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
     /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
     /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
@@ -712,7 +721,6 @@ impl Daemon {
             (switches.model.is_some(), SwitchField::Model),
             (switches.effort.is_some(), SwitchField::Effort),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
-            (switches.fast.is_some(), SwitchField::Fast),
         ]
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
@@ -723,6 +731,12 @@ impl Daemon {
             model: switches.agent_model.clone(),
             effort: switches.agent_effort.clone(),
             shell,
+            simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
+            fast: switches.fast,
+            plan: switches.plan,
+            goal: switches.goal,
+            orchestration: switches.orchestration,
             ..CodexInput::default()
         };
         if !files.is_empty() {
@@ -748,7 +762,7 @@ impl Daemon {
         let r = self.codex.input(session_id, input).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
-                unapplied: Some(unapplied),
+                unapplied: Some([unapplied, r.unapplied.unwrap_or_default()].concat()),
                 ..r
             };
         }
@@ -820,5 +834,5 @@ fn viewable_image(file: &Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

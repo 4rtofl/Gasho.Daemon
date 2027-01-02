@@ -96,6 +96,7 @@ impl Fixture {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: dir.join("claude-dir"),
@@ -194,6 +195,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -246,13 +249,17 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             agent_effort: None,
             files: None,
             via: None,
+            simplify: None,
+            gassho_mode: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
-    assert_eq!(
-        r,
-        json!({ "ok": true, "queued": false, "unapplied": ["model", "fast"] })
-    );
+    assert_eq!((&r["ok"], &r["unapplied"]), (&json!(true), &json!(["model", "fast"])));
+    // Its model is not known to have Codex's.
+    assert!(r["warning"].as_str().unwrap().contains("Fast"), "{r}");
     assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "こんにちは");
 
     d.on_hub_message(HubToDaemon::TranscriptGet {
@@ -303,7 +310,18 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         .expect("the agents told");
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "gasshoMode",
+            "plan",
+            "goal",
+            "orchestration"
+        ])
     );
     let r = ask(
         &d,
@@ -419,6 +437,11 @@ fn input(request_id: &str, text: &str) -> HubToDaemon {
         agent_effort: None,
         files: None,
         via: None,
+        simplify: None,
+        gassho_mode: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     }
 }
 
@@ -446,6 +469,8 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -598,6 +623,8 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         tables: None,
         browser: None,
         html: None,
+        g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
@@ -611,7 +638,21 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             first["agents"]["codex"]["operations"].clone(),
             first["agents"]["codex"].get("models")
         ),
-        (json!(["files", "skills", "shell", "fork", "background"]), None)
+        (
+            json!([
+                "files",
+                "skills",
+                "shell",
+                "fork",
+                "background",
+                "simplify",
+                "gasshoMode",
+                "plan",
+                "goal",
+                "orchestration"
+            ]),
+            None
+        )
     );
 
     until("the models", 5000, || {
@@ -622,7 +663,20 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
     let codex = codex_told(&seen).unwrap();
     assert_eq!(
         codex["operations"],
-        json!(["files", "skills", "shell", "fork", "background", "model", "effort"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "gasshoMode",
+            "plan",
+            "goal",
+            "orchestration",
+            "model",
+            "effort"
+        ])
     );
     assert_eq!(
         codex["models"],
@@ -643,6 +697,11 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         agent_effort: Some("high".into()),
         files: None,
         via: None,
+        simplify: None,
+        gassho_mode: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(r["error"], "このモデルは、この working server の Codex にありません。");
@@ -722,6 +781,11 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             agent_effort: None,
             files: None,
             via: None,
+            simplify: None,
+            gassho_mode: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
@@ -752,6 +816,11 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
                 data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"a"),
             }]),
             via: None,
+            simplify: None,
+            gassho_mode: None,
+            plan: None,
+            goal: None,
+            orchestration: None,
         },
     )
     .await;
@@ -797,6 +866,12 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
         r["error"],
         "Codex のセッションを起動できませんでした：Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。"
     );
+    // 4rtofl/Gasho.Daemon#637: the files of the log have what was asked for, and not what Codex said: the model of its
+    // config and the levels it offers.
+    crate::util::assert_logged(
+        "could not start a session of Codex Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。",
+        "could not start a session of Codex Codex（…）は Effort「xhigh」を受け付けません。受け付けるのは … です。",
+    );
     // From Gasho's screen, as before: its effort level is not given to Codex.
     let r = ask(
         &d,
@@ -815,6 +890,8 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -887,6 +964,8 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -984,8 +1063,17 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
             (&json!("gpt-b"), &json!({ "model_reasoning_effort": "low" })),
         ]
     );
+    // 4rtofl/Gasho.Daemon#637: the files of the log have what was asked for, and not what Codex offers.
+    let logged = |r: &Value| {
+        let error = r["error"].as_str().unwrap();
+        let why = error
+            .strip_prefix("Codex のセッションを起動できませんでした：")
+            .unwrap();
+        crate::util::assert_logged_without_offers("could not start a session of Codex", why);
+    };
     // An effort level the model asked for does not have.
     let r = control("gpt-b", Some("high")).await;
+    logged(&r);
     assert!(
         r["error"].as_str().unwrap().contains("Codex（gpt-b）は Effort「high」"),
         "{r}"
@@ -996,6 +1084,7 @@ async fn a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_co
     assert_eq!(r["ok"], false, "{r}");
     let said = r["error"].as_str().unwrap();
     assert!(said.contains("「gpt-gone」") && said.contains("gpt-a・gpt-b"), "{said}");
+    logged(&r);
     // An alias of Claude Code's is none of Codex's either (only a screen's is left: a plugin may send one with any agent).
     let r = control("opus", None).await;
     assert_eq!(r["ok"], false, "{r}");
@@ -1214,6 +1303,55 @@ async fn a_session_of_codex_launched_from_another_session_remembers_it_as_the_pa
     assert_eq!(listed.get("launchedBy"), None);
 }
 
+// 4rtofl/Gasho.Epic#2066
+#[tokio::test]
+async fn session_list_has_what_a_session_of_codex_asks_and_session_answer_says_it_is_for_claude_code_only() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "codex" }))
+        .await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let asks = || d.control_sessions()[0].get("asks").cloned();
+    assert_eq!(asks(), None);
+
+    f.server.ask(
+        json!(21),
+        "item/tool/requestUserInput",
+        json!({ "questions": [{ "id": "q1", "header": "進め方", "question": "どちらにしますか？", "isOther": true, "isSecret": false,
+            "options": [{ "label": "A", "description": "先に" }, { "label": "B", "description": "" }] }] }),
+    );
+    until("the question", 5000, || asks().is_some()).await;
+    assert_eq!(
+        asks(),
+        Some(json!([{
+            "kind": "question",
+            "summary": "どちらにしますか？",
+            "questions": [{ "question": "どちらにしますか？", "header": "進め方", "options": [{ "label": "A", "description": "先に" }, { "label": "B" }] }],
+        }]))
+    );
+    let r = d
+        .on_control(json!({ "op": "session.answer", "sessionId": THREAD }))
+        .await;
+    assert_eq!(r["ok"], json!(false));
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("Claude Code のセッションだけ"), "{why}");
+    assert!(why.contains("gasho-daemon session list --json"), "{why}");
+    assert_eq!(d.codex.answer(THREAD, "codex-21", PermissionDecision::Deny, None), None);
+    assert_eq!(asks(), None);
+
+    f.server.ask(
+        json!(22),
+        "item/commandExecution/requestApproval",
+        json!({ "command": "rm a" }),
+    );
+    until("the permission", 5000, || asks().is_some()).await;
+    assert_eq!(
+        asks(),
+        Some(json!([{ "kind": "permission", "summary": "rm a", "toolName": "Bash" }]))
+    );
+}
+
 #[tokio::test]
 async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex() {
     use base64::Engine;
@@ -1250,6 +1388,11 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         agent_effort: None,
         files: Some(files),
         via: None,
+        simplify: None,
+        gassho_mode: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     };
 
     // An image by its bytes, whatever its name says; any other file by its path only.
@@ -1341,6 +1484,8 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1357,7 +1502,18 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "gasshoMode",
+            "plan",
+            "goal",
+            "orchestration"
+        ])
     );
     // Chats of Claude Code and of Codex are started here.
     assert_eq!(capabilities["profiles"], json!(["chat"]));
@@ -1554,6 +1710,8 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -1628,6 +1786,8 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         tables: None,
         browser: None,
         html: None,
+        g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     };
 
@@ -1910,6 +2070,8 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         tables: None,
         browser: None,
         html: None,
+        g2rusl: None,
+        gassho_mode: None,
         orchestration: None,
     }
 }
@@ -1927,6 +2089,11 @@ fn typed(id: &str, session_id: &str, text: &str) -> HubToDaemon {
         agent_effort: None,
         files: None,
         via: None,
+        simplify: None,
+        gassho_mode: None,
+        plan: None,
+        goal: None,
+        orchestration: None,
     }
 }
 
@@ -2044,6 +2211,12 @@ async fn over_codex_acp_a_launch_starts_on_the_model_it_names_and_not_at_all_on_
     let r = launch("gpt-gone").await;
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("「gpt-gone」"), "{r}");
+    // 4rtofl/Gasho.Daemon#637: the files of the log have the model asked for, and not those codex-acp offers.
+    let error = r["error"].as_str().unwrap();
+    let why = error
+        .strip_prefix("Codex のセッションを起動できませんでした：")
+        .unwrap();
+    crate::util::assert_logged_without_offers("could not start a session of Codex over codex-acp", why);
     assert_eq!(acp.params("session/new").len(), 1);
     // A codex-acp that names them only once a conversation is open: the conversation is closed again.
     acp.world.lock().unwrap().without_options = true;
@@ -2677,6 +2850,8 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             tables: None,
             browser: None,
             html: None,
+            g2rusl: None,
+            gassho_mode: None,
             orchestration: None,
         },
     )
@@ -3020,12 +3195,16 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
 
     let go = held(&f, "thread/fork", answer("fork-1"));
     let at = d.clone();
-    let forked = tokio::spawn(async move { at.fork(THREAD, None, None, None).await });
+    let forked = tokio::spawn(async move { at.fork(THREAD, Some("調査の写し"), None, None).await });
     until("the fork", 10_000, || !f.server.called("thread/fork").is_empty()).await;
     assert!(starting().await);
     drop(go);
     let r = forked.await.unwrap();
     assert!(r.ok, "{r:?}");
+    crate::util::assert_logged(
+        &format!("forked Codex's thread {THREAD} as \"調査の写し\" (fork-1)"),
+        &format!("forked Codex's thread {THREAD} as \"…\" (fork-1)"),
+    );
     assert!(!starting().await);
 
     // Codex tells the folder of a thread it has kept.
@@ -3056,11 +3235,8 @@ async fn a_subtask_on_codex_whose_turn_failed_is_told_as_failed_with_the_error_a
     told_as_failed_until_it_goes_on(turn, "stream disconnected before completion").await;
 }
 
-/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
-/// once it went on.
-async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
-    let f = Fixture::new();
-    let (d, mut sent) = f.daemon();
+/// Starts THREAD as a subtask on Codex that a session of Claude Code, with the screen key "k", gave.
+async fn given_to_codex(f: &Fixture, d: &Arc<Daemon>) {
     let folder = f.folder.to_string_lossy().into_owned();
     let mut giver = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &folder, "作業");
     giver.orchestration = true;
@@ -3086,6 +3262,23 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
         .launch(&folder, None, None, None, None, Some(parent), false, &options, None)
         .await
         .unwrap();
+}
+
+/// What orchestration_collect, with `arguments`, tells the session that gave it of that subtask.
+async fn told_of_codex(d: &Arc<Daemon>, arguments: Value) -> Value {
+    let call =
+        json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": arguments });
+    let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+    let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    answer["subtasks"][0].clone()
+}
+
+/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
+/// once it went on.
+async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    given_to_codex(&f, &d).await;
     let user = |id: &str, text: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": text }] });
     let agent = |id: &str, text: &str| json!({ "type": "agentMessage", "id": id, "text": text });
     let items = json!([
@@ -3098,12 +3291,7 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
     f.server.handle("thread/turns/list", move |_, _| {
         Ok(json!({ "data": [turn], "nextCursor": null }))
     });
-    let told = async || {
-        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": {} });
-        let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
-        let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        answer["subtasks"][0].clone()
-    };
+    let told = async || told_of_codex(&d, json!({})).await;
     let cut = told().await;
     assert_eq!(
         (&cut["status"], &cut["reply"]),
@@ -3116,7 +3304,9 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
     for (method, params) in [
         ("turn/started", json!({ "turn": { "id": "turn-2" } })),
         ("item/completed", json!({ "item": user("u2", "続けて") })),
-        ("item/completed", json!({ "item": agent("m2", "調べおわりました。") })),
+        // Not of its reply (4rtofl/Gasho.Daemon#571).
+        ("item/completed", json!({ "item": agent("m2", "続きを調べます。") })),
+        ("item/completed", json!({ "item": agent("m3", "調べおわりました。") })),
         (
             "turn/completed",
             json!({ "turn": { "id": "turn-2", "status": "completed", "items": [] } }),
@@ -3136,6 +3326,72 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
         (&done["status"], &done["reply"]),
         (&json!("done"), &json!("調べおわりました。")),
         "{done}"
+    );
+}
+
+// 4rtofl/Gasho.Daemon#622
+#[tokio::test]
+async fn a_subtask_on_codex_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    given_to_codex(&f, &d).await;
+    let user = |id: &str, text: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": text }] });
+    let agent = |id: &str, text: &str| json!({ "type": "agentMessage", "id": id, "text": text });
+    let items = json!([
+        { "turnId": "turn-0", "item": user("u1", "実装して") },
+        { "turnId": "turn-0", "item": agent("m1", "実装しました。") },
+    ]);
+    f.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": items, "nextCursor": null }))
+    });
+    f.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-0", "status": "completed" }], "nextCursor": null }))
+    });
+    let first = told_of_codex(&d, json!({})).await;
+    assert_eq!(
+        (&first["status"], &first["reply"]),
+        (&json!("done"), &json!("実装しました。")),
+        "{first}"
+    );
+
+    let send = json!({ "op": "session.input", "sessionId": THREAD, "text": "指摘を直して" });
+    let r = d.on_control(send).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let started = f.server.called("turn/start");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["threadId"], THREAD);
+    let working = async |when: &str| {
+        let t = told_of_codex(&d, json!({ "waitSeconds": 0 })).await;
+        assert_eq!(
+            (&t["status"], &t["reply"]),
+            (&json!("working"), &Value::Null),
+            "{when}: {t}"
+        );
+    };
+    working("just after it was sent").await;
+    for (method, params) in [
+        ("turn/started", json!({ "turn": { "id": "turn-1" } })),
+        ("item/completed", json!({ "item": user("u2", "指摘を直して") })),
+        ("item/completed", json!({ "item": agent("m2", "直しはじめます。") })),
+    ] {
+        f.server.notify(method, params);
+    }
+    working("on the way").await;
+    for (method, params) in [
+        ("item/completed", json!({ "item": agent("m3", "直しました。") })),
+        (
+            "turn/completed",
+            json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+        ),
+        ("thread/status/changed", json!({ "status": { "type": "idle" } })),
+    ] {
+        f.server.notify(method, params);
+    }
+    let then = told_of_codex(&d, json!({})).await;
+    assert_eq!(
+        (&then["status"], &then["reply"]),
+        (&json!("done"), &json!("直しました。")),
+        "{then}"
     );
 }
 
@@ -3215,4 +3471,236 @@ async fn a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_
         ends("turn-2", "completed");
         until("the end", 10_000, || marked()["outcome"] == "done").await;
     }
+}
+
+// ---- Fast, Plan, a goal and the orchestration tools with an input (4rtofl/Gasho.Daemon#585) ----
+
+/// session.input of `text` to the thread, with the fields of `more`: its answer.
+async fn sent_with(
+    d: &Arc<Daemon>,
+    sent: &mut UnboundedReceiver<String>,
+    seen: &mut Vec<Value>,
+    text: &str,
+    more: Value,
+) -> Value {
+    let mut m = json!({ "type": "session.input", "requestId": text, "sessionId": THREAD, "text": text });
+    m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    ask(d, sent, seen, serde_json::from_value(m).unwrap()).await
+}
+
+#[tokio::test]
+async fn codexs_operations_have_fast_once_a_model_has_it_and_an_input_switches_what_they_say() {
+    let f = Fixture::new();
+    f.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "gpt-test", "model": "gpt-test", "displayName": "GPT-T",
+            "supportedReasoningEfforts": [{ "reasoningEffort": "low" }],
+            "serviceTiers": [{ "id": "priority", "name": "Fast" }] }], "nextCursor": null }),
+        )
+    });
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    until("the models", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        codex_told(&seen).is_some_and(|c| c.get("models").is_some())
+    })
+    .await;
+    let codex = codex_told(&seen).unwrap();
+    assert_eq!(codex["models"][0]["fast"], true);
+    assert_eq!(
+        codex["operations"],
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "gasshoMode",
+            "plan",
+            "goal",
+            "orchestration",
+            "model",
+            "effort",
+            "fast"
+        ])
+    );
+    let features = &seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap()["features"];
+    for f in ["fast", "plan", "goal", "orchestration"] {
+        assert!(features.as_array().unwrap().contains(&json!(f)), "{features}");
+    }
+
+    let more = json!({ "fast": true, "plan": true, "goal": true, "via": "gasho" });
+    let r = sent_with(&d, &mut sent, &mut seen, "試験が通るまで直す", more).await;
+    assert_eq!(r, json!({ "ok": true, "queued": false }));
+    assert_eq!(
+        f.server.called("turn/start")[0]["input"][0]["text"],
+        "試験が通るまで直す"
+    );
+    assert_eq!(f.server.called("thread/goal/set")[0]["objective"], "試験が通るまで直す");
+    until("the session", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        last_sessions(&seen)
+            .iter()
+            .any(|s| s["sessionId"] == THREAD && s["fast"] == true && s["plan"] == true)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_to_codex_is_no_goal_and_runs_as_it_is() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let r = sent_with(&d, &mut sent, &mut seen, "!ls", json!({ "goal": true })).await;
+    assert_eq!((&r["ok"], &r["unapplied"]), (&json!(true), &json!(["goal"])));
+    assert!(r["warning"].as_str().unwrap().contains("コマンド"), "{r}");
+    assert_eq!(f.server.called("thread/shellCommand")[0]["command"], "ls");
+    assert!(f.server.called("thread/goal/set").is_empty());
+}
+
+// ---- why Codex does not start, in the log (4rtofl/Gasho.Daemon#637) ----
+
+/// Checks that `r` failed with `error`, and that the log has `line` with why: `shown` on stdout, `kept` in its files.
+fn refused(r: &gasho_protocol::CommandResult, error: &str, line: &str, shown: &str, kept: &str) {
+    assert_eq!(r.error.as_deref(), Some(error));
+    crate::util::assert_logged(&format!("{line} {shown}"), &format!("{line} {kept}"));
+}
+
+async fn launched_in(f: &Fixture, d: &Arc<Daemon>) -> gasho_protocol::CommandResult {
+    let cwd = f.folder.to_string_lossy().into_owned();
+    let (kind, options) = (AgentKind::Codex, StartOptions::default());
+    d.launch_agent(kind, &cwd, None, None, None, None, None, None, None, options)
+        .await
+}
+
+#[tokio::test]
+async fn why_codex_does_not_start_has_in_the_files_of_the_log_what_was_asked_of_it_and_the_code_of_its_answer() {
+    const WHY: &str = "no seat for Margie";
+    const LINE: &str = "could not start a session of Codex";
+    let error = format!("Codex のセッションを起動できませんでした：{WHY}");
+    // The app-server takes no thread.
+    let f = Fixture::new();
+    f.server.handle("thread/start", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "thread/start: … (code -32600)");
+    // It takes no client.
+    let f = Fixture::new();
+    f.server.handle("initialize", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "initialize: … (code -32600)");
+    // It does not start.
+    let f = Fixture::new();
+    let codex = f.tmp.path().join("codex");
+    crate::util::write_program(
+        &codex,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '{WHY}' >&2; exit 7;;\nesac\n"
+        ),
+    );
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    let why = format!("Command failed: {} app-server daemon start\n{WHY}\n", codex.display());
+    let error = format!("Codex のセッションを起動できませんでした：{why}");
+    refused(&r, &error, LINE, &why, "codex app-server daemon start: … (exit code 7)");
+    assert_eq!(crate::util::kept_with("Margie"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_a_thread_is_not_forked_nor_opened_again_has_the_code_of_codexs_answer_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Southridge";
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    assert!(r.ok, "{r:?}");
+    f.server.handle("thread/fork", |_, _| Err(WHY.into()));
+    let r = d.fork(THREAD, Some("写し"), None, None).await;
+    let error = format!("Codex のセッションをフォークできませんでした：{WHY}");
+    let line = format!("could not fork Codex's thread {THREAD}");
+    refused(&r, &error, &line, WHY, "thread/fork: … (code -32600)");
+    f.server.handle("thread/resume", |_, _| Err(WHY.into()));
+    let r = d.resume_codex("southridge-old", None).await;
+    let line = "could not open Codex's thread southridge-old again";
+    refused(&r, WHY, line, WHY, "thread/resume: … (code -32600)");
+    assert_eq!(crate::util::kept_with("no seat for Southridge"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_codex_acp_does_not_start_a_session_has_what_was_asked_of_it_in_the_files_of_the_log() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, _sent) = f.daemon();
+    d.refresh_codex().await;
+    acp.world.lock().unwrap().logged_in = false;
+    let r = launched_in(&f, &d).await;
+    let login = crate::codex_acp::LOGIN;
+    let line = "could not start a session of Codex over codex-acp";
+    refused(&r, login, line, login, "session/new: … (code -32000)");
+}
+
+// A codex-acp that names its models only once a conversation is open is switched to the one asked for then.
+#[tokio::test]
+async fn why_codex_acp_does_not_switch_to_the_model_of_a_launch_has_its_code_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Liberty";
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    {
+        let mut w = acp.world.lock().unwrap();
+        w.without_options = true;
+        w.refuse_config = Some(crate::acp_rpc::tests::internal_error(WHY));
+    }
+    let (d, _sent) = f.daemon();
+    let cwd = f.folder.to_string_lossy().into_owned();
+    let (kind, options) = (AgentKind::Codex, StartOptions::default());
+    let r = d
+        .launch_agent(
+            kind,
+            &cwd,
+            None,
+            None,
+            Some("gpt-5.1-mini"),
+            None,
+            None,
+            None,
+            None,
+            options,
+        )
+        .await;
+    let why = "モデル「gpt-5.1-mini」に切り替えられませんでした：";
+    refused(
+        &r,
+        &format!("Codex のセッションを起動できませんでした：{why}{WHY}"),
+        "could not start a session of Codex over codex-acp",
+        &format!("{why}{WHY}"),
+        &format!("{why}session/set_config_option: … (code -32603)"),
+    );
+    assert_eq!(crate::util::kept_with("Liberty"), Vec::<String>::new());
+}
+
+// 4rtofl/Gasho.Daemon#651: from the message of the screen to Codex.
+#[tokio::test]
+async fn the_gassho_mode_asked_for_on_the_screen_reaches_codex_when_it_is_switched() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let launch =
+        json!({ "type": "session.launch", "requestId": "l", "cwd": f.folder, "agent": "codex", "gasshoMode": true });
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(launch).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let input =
+        json!({ "type": "session.input", "requestId": "i", "sessionId": THREAD, "text": "一つめ", "gasshoMode": true });
+    let r = ask(&d, &mut sent, &mut seen, serde_json::from_value(input).unwrap()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let told = f.server.called("thread/inject_items");
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        told[0]["items"][0]["content"][0]["text"],
+        crate::gassho_mode::ON_RULE_KEPT
+    );
 }

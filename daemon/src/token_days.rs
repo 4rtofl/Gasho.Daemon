@@ -199,9 +199,9 @@ impl TokenDays {
 }
 
 fn write_both(file: &Path, json: &str, forks_file: &Path, forks: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use gasho_os::fs::OpenPrivate;
     if let Some(dir) = file.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        gasho_os::fs::create_private_dir_all(dir)?;
     }
     for (file, text) in [(forks_file, forks), (file, json)] {
         let mut tmp = file.as_os_str().to_owned();
@@ -213,7 +213,7 @@ fn write_both(file: &Path, json: &str, forks_file: &Path, forks: &str) -> std::i
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                .private()
                 .open(&tmp)?;
             f.write_all(text.as_bytes())?;
         }
@@ -222,7 +222,7 @@ fn write_both(file: &Path, json: &str, forks_file: &Path, forks: &str) -> std::i
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::js::date_parse;

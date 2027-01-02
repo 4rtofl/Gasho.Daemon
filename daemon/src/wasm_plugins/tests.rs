@@ -1168,17 +1168,38 @@ async fn the_same_component_is_got_and_compiled_once() {
     off.run = false;
     h.plugins.update(vec![off]);
     crate::plugin_host::testing::until(|| h.state("cached").0 == DaemonPluginStatusState::Off).await;
-    crate::util::LOGGED.lock().unwrap().clear();
+    // Not cleared: the other tests, which run at the same time, look for their lines in it.
+    let before = crate::util::LOGGED.lock().unwrap().len();
     h.plugins.update(vec![entry("cached", &h.sha, &[], &[])]);
     h.running("cached").await;
     assert_eq!(h.fetched.load(Ordering::SeqCst), 1);
-    let logged = crate::util::LOGGED.lock().unwrap().clone();
+    let logged = crate::util::LOGGED.lock().unwrap()[before..].to_vec();
     assert!(
         !logged
             .iter()
             .any(|l| l.contains("plugin cached: compiled its component")),
         "{logged:?}"
     );
+}
+
+// 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("says", &h.sha, &[], &[])]);
+    h.running("says").await;
+    let shown = crate::util::LOGGED.lock().unwrap().clone();
+    assert!(
+        shown.iter().any(|l| l == "plugin says (info): probe: init"),
+        "{shown:?}"
+    );
+    let kept = crate::util::KEPT.lock().unwrap().clone();
+    assert!(
+        kept.iter()
+            .any(|(_, _, l)| l.starts_with("plugin says: its component "))
+    );
+    assert!(!kept.iter().any(|(_, _, l)| l.contains("probe: init")));
 }
 
 // 完了の条件 11: ui-host.refresh tells the Gasho server (plugin.view.refresh), and invalidate the view.

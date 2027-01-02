@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use gasho_os::{errno, process};
 use gasho_protocol::{Int, PlanUsage, PlanUsageModelsItem, PlanUsageWindow};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -163,21 +164,20 @@ pub struct Asked {
 
 /// The name of an error that keeps a command from starting, as Node.js names it.
 fn errno_name(e: &std::io::Error) -> String {
-    match e.raw_os_error() {
-        Some(libc::ENOENT) => "ENOENT".into(),
-        Some(libc::EACCES) => "EACCES".into(),
-        Some(libc::ENOEXEC) => "ENOEXEC".into(),
-        Some(libc::ENOTDIR) => "ENOTDIR".into(),
-        Some(libc::EISDIR) => "EISDIR".into(),
-        Some(libc::EPERM) => "EPERM".into(),
+    match errno::of(e) {
+        Some(errno::ENOENT) => "ENOENT".into(),
+        Some(errno::EACCES) => "EACCES".into(),
+        Some(errno::ENOEXEC) => "ENOEXEC".into(),
+        Some(errno::ENOTDIR) => "ENOTDIR".into(),
+        Some(errno::EISDIR) => "EISDIR".into(),
+        Some(errno::EPERM) => "EPERM".into(),
         Some(n) => format!("E{n}"),
         None => "UNKNOWN".into(),
     }
 }
 
 fn kill_group(pid: u32, sig: i32) {
-    // SAFETY: kill(2) of the process group of a child that this process started; it only sends a signal.
-    unsafe { libc::kill(-(pid as i32), sig) };
+    process::signal_group(pid as i32, sig);
 }
 
 /// Waits until the reader is stopped.
@@ -245,10 +245,9 @@ pub(crate) async fn run_claude(
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // A group of its own, so that what it starts is stopped with it.
-        .process_group(0);
-    let mut child = match c.spawn() {
+        .stderr(Stdio::piped());
+    // A group of its own, so that what it starts is stopped with it.
+    let mut child = match process::spawn_group_async(&mut c) {
         Ok(child) => child,
         Err(e) => {
             return Asked {
@@ -317,9 +316,9 @@ pub(crate) async fn run_claude(
             () = until_stopped(&mut stopped) => false,
         };
         if !ended {
-            kill_group(pid, libc::SIGTERM);
+            kill_group(pid, process::SIGTERM);
             if tokio::time::timeout(KILL, child.wait()).await.is_err() {
-                kill_group(pid, libc::SIGKILL);
+                kill_group(pid, process::SIGKILL);
                 let _ = child.wait().await;
             }
         }
@@ -448,7 +447,7 @@ impl PlanUsageReader {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::json;

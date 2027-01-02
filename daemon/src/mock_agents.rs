@@ -15,6 +15,10 @@
 // and Antigravity's once read: nothing a mock does makes the older page alone fail. With the mocks on, the daemon
 // takes a mark the mock left in its folder, and fails that read; with the real agents, it does not look for one.
 //
+// Only main.rs and daemon/ (the daemon's core) reach the mocks. The code of the sessions, of the agents, of the accounts
+// and of the rest does not use this module, or a mock would get into what the real agents do with the mocks off. The
+// tests may use the mocks as their helpers.
+//
 // What is turned on writes only under mock-agents/ in the state folder: the commands gasho-daemon runs for the agents
 // (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/, and agy-home/
 // for its home folder), agy's hooks file, and the accounts saved while the mocks are on (accounts.json, accounts/),
@@ -27,9 +31,16 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+#[cfg(unix)]
+#[path = "mock_agents/commands_unix.rs"]
+mod commands;
+#[cfg(windows)]
+#[path = "mock_agents/commands_windows.rs"]
+mod commands;
 pub mod html;
 pub mod limits;
 pub mod login;
+pub mod monitor;
 pub mod orchestration;
 pub mod reactions;
 pub mod scenario;
@@ -38,6 +49,8 @@ pub mod screen;
 pub mod senju;
 
 use std::path::{Path, PathBuf};
+
+pub use commands::args_as_command;
 
 use crate::config::DaemonConfig;
 
@@ -88,24 +101,6 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-/// `s` in single quotes, for /bin/sh.
-fn quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// The command that runs the mock `agent` with this program, its folder, the sample folder `folder` and `delay`
-/// (DELAY_ENV) set.
-fn command_text(program: &Path, home: &Path, folder: &str, delay: Option<&str>, agent: &str) -> String {
-    let delay = delay.map(|d| format!("export {DELAY_ENV}={}\n", quoted(d)));
-    format!(
-        "#!/bin/sh\n# Written by gasho-daemon for its mock agents (GASHO_MOCK_AGENTS); written again at each start.\n{HOME_ENV}={}\n{FOLDER_ENV}={}\nexport {HOME_ENV} {FOLDER_ENV}\n{}exec {} mock-agent {agent} \"$@\"\n",
-        quoted(&home.to_string_lossy()),
-        quoted(folder),
-        delay.unwrap_or_default(),
-        quoted(&program.to_string_lossy())
-    )
-}
-
 fn write_file(file: &Path, text: &str) -> Result<(), String> {
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -119,18 +114,15 @@ fn write_file(file: &Path, text: &str) -> Result<(), String> {
 pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str, delay: Option<&str>) -> Result<PathBuf, String> {
     let home = cfg.state_dir.join("mock-agents");
     let bin = home.join("bin");
-    for agent in ["claude", "codex", "agy", "qwen"] {
-        let file = bin.join(agent);
-        write_file(&file, &command_text(program, &home, folder, delay, agent))?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-    }
-    let path = |p: PathBuf| p.to_string_lossy().into_owned();
-    cfg.claude_bin = path(bin.join("claude"));
-    cfg.codex_bin = path(bin.join("codex"));
-    cfg.agy_bin = path(bin.join("agy"));
-    cfg.qwen_bin = path(bin.join("qwen"));
+    commands::write(&bin, &["claude", "codex", "agy", "qwen"], program, &home, folder, delay)?;
+    let path = |agent: &str| {
+        let file = bin.join(gasho_os::fs::program_file(agent));
+        file.to_string_lossy().into_owned()
+    };
+    cfg.claude_bin = path("claude");
+    cfg.codex_bin = path("codex");
+    cfg.agy_bin = path("agy");
+    cfg.qwen_bin = path("qwen");
     cfg.claude_dir = home.join("claude");
     // The accounts and the accounts' "home" are the mocks' own: their folders link to "home"'s entries, which must not
     // be a real CLI's (login.rs).
@@ -185,7 +177,7 @@ pub fn put_samples(home: &Path, folder: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -201,7 +193,7 @@ mod tests {
 
     #[test]
     fn the_command_of_a_mock_runs_this_program_with_its_folder_quoted_for_the_shell() {
-        let t = command_text(
+        let t = commands::command_text(
             Path::new("/opt/it's/gasho-daemon"),
             Path::new("/s/mock-agents"),
             "/w/見本",
@@ -222,6 +214,7 @@ mod tests {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: dir.join("home/.claude"),

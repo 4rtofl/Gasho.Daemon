@@ -43,6 +43,11 @@ fn embedded(folder: &str, include: &str) -> String {
 }
 
 fn main() {
+    // gasho-daemon does all of its work on its main thread, whose stack Windows makes as long as the program says: 1 MB
+    // without a word, too little to start a session. As long as on macOS and Linux.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     for (folder, include, name) in [
         (SCENARIOS, "include_str", "mock_scenarios.rs"),

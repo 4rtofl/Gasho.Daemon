@@ -59,7 +59,7 @@
           "type": "object"
         },
         "cvp": {
-          "description": "Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.",
+          "description": "Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells what the person set.",
           "type": "boolean"
         },
         "default": {
@@ -208,6 +208,10 @@
           },
           "type": "array"
         },
+        "fast": {
+          "description": "Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known.",
+          "type": "boolean"
+        },
         "id": {
           "description": "What the agent is given to switch to it.",
           "type": "string"
@@ -225,12 +229,17 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or CatalogModel's of Claude Code).",
       "enum": [
         "model",
         "effort",
         "ultracode",
         "fast",
+        "simplify",
+        "gasshoMode",
+        "plan",
+        "goal",
+        "orchestration",
         "files",
         "fork",
         "background",
@@ -299,6 +308,14 @@
         "models"
       ],
       "type": "object"
+    },
+    "AppFeature": {
+      "description": "What an app takes beyond what every one does (features): \"machine.sessions\" (only the sessions that changed, rather than the whole machine), \"session.trustFolder\" (it shows SessionInfo.trustRequests, and sends what the person answers).",
+      "enum": [
+        "machine.sessions",
+        "session.trustFolder"
+      ],
+      "type": "string"
     },
     "AskedOption": {
       "additionalProperties": false,
@@ -2426,6 +2443,13 @@
           },
           "type": "array"
         },
+        "gone": {
+          "description": "worktree.check: the paths asked about whose folder is not there, each as it was asked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "headingId": {
           "description": "heading.add: the id of the heading added.",
           "type": "string"
@@ -2446,7 +2470,7 @@
         },
         "login": {
           "$ref": "#/definitions/AccountLogin",
-          "description": "account.login.start: the login, with the URL to open."
+          "description": "account.login.start, setup.github.login: the login, with the URL to open."
         },
         "needsTrust": {
           "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
@@ -2462,13 +2486,27 @@
         "queued": {
           "type": "boolean"
         },
+        "resolvedGitHubRefs": {
+          "description": "github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown).",
+          "items": {
+            "$ref": "#/definitions/ResolvedGitHubRef"
+          },
+          "type": "array"
+        },
         "scheduledId": {
           "description": "schedule.create: the message kept (ScheduledMessage.id).",
           "type": "string"
         },
         "sessionId": {
-          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "description": "session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
+        },
+        "setupTools": {
+          "description": "setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is.",
+          "items": {
+            "$ref": "#/definitions/SetupTool"
+          },
+          "type": "array"
         },
         "skills": {
           "description": "session.skills: what can be typed after \"/\", by name.",
@@ -2538,7 +2576,7 @@
       "type": "object"
     },
     "CvpSource": {
-      "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
+      "description": "Where a session's Cyber Verification Program status comes from. account: that of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
       "enum": [
         "account",
         "refusal"
@@ -2865,6 +2903,10 @@
               "description": "Answers session.cancelInput.",
               "type": "boolean"
             },
+            "canCheckWorktrees": {
+              "description": "Answers worktree.check, and sends worktree.removed.",
+              "type": "boolean"
+            },
             "canEnd": {
               "description": "Answers session.end.",
               "type": "boolean"
@@ -2886,6 +2928,10 @@
             },
             "canLaunchBrowser": {
               "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
+              "type": "boolean"
+            },
+            "canLaunchG2rusl": {
+              "description": "Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is.",
               "type": "boolean"
             },
             "canLaunchHtml": {
@@ -2914,6 +2960,10 @@
             },
             "canManageAntigravityAccounts": {
               "description": "Answers account.* for agent \"antigravity\", and sends `accounts.antigravity`.",
+              "type": "boolean"
+            },
+            "canMonitor": {
+              "description": "Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234).",
               "type": "boolean"
             },
             "canPickAccount": {
@@ -2961,6 +3011,10 @@
               "description": "Answers worktree.remove.",
               "type": "boolean"
             },
+            "canResolveGitHubRefs": {
+              "description": "Answers github.refs.resolve.",
+              "type": "boolean"
+            },
             "canResume": {
               "description": "Answers session.history and session.resume.",
               "type": "boolean"
@@ -2973,8 +3027,8 @@
               "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
               "type": "boolean"
             },
-            "canSetAccountCvp": {
-              "description": "Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.",
+            "canSetUpTools": {
+              "description": "Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool.",
               "type": "boolean"
             },
             "canSwitchAccount": {
@@ -3009,6 +3063,10 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "host": {
+              "$ref": "#/definitions/MachineHost",
+              "description": "The machine it runs on. A Gasho server that does not know it passes it by."
             },
             "modelCatalog": {
               "description": "MachineInfo.modelCatalog.",
@@ -3091,6 +3149,36 @@
           "required": [
             "type",
             "repos"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "worktree.removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tool": {
+              "$ref": "#/definitions/SetupTool"
+            },
+            "type": {
+              "const": "setup.tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool"
           ],
           "type": "object"
         },
@@ -3603,6 +3691,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "sample": {
+              "$ref": "#/definitions/MonitorSample"
+            },
+            "type": {
+              "const": "monitor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sample"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "account": {
               "type": "string"
             },
@@ -4013,6 +4118,59 @@
       ],
       "type": "object"
     },
+    "DirectRegisterRequest": {
+      "additionalProperties": false,
+      "description": "POST /api/direct/register, answered by gasho-daemon on its direct way alone (daemon/src/direct): a screen connected directly has this working server registered with a Gasho server, by a code it made there for a working server, and what gasho-daemon kept handed to it.",
+      "properties": {
+        "allowHttp": {
+          "description": "As `register --allow-http`: also over http to a public IP address.",
+          "type": "boolean"
+        },
+        "code": {
+          "description": "Not needed when this working server is registered with `server` already: what is kept is handed over again.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The working server's name; its host name without one.",
+          "type": "string"
+        },
+        "server": {
+          "description": "The Gasho server's URL (http(s)://host:port).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "type": "object"
+    },
+    "DirectRegisterResponse": {
+      "additionalProperties": false,
+      "description": "Response of POST /api/direct/register. Once `handedOver`, gasho-daemon closes its direct way and connects to the Gasho server. Otherwise `error` says why, the direct way stays open, and it may be asked again.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "handedOver": {
+          "type": "boolean"
+        },
+        "machine": {
+          "description": "Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.",
+          "type": "string"
+        },
+        "machineBefore": {
+          "type": "string"
+        },
+        "registered": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "registered",
+        "handedOver"
+      ],
+      "type": "object"
+    },
     "EffortLevel": {
       "description": "Claude Code's effort levels, lowest first.",
       "enum": [
@@ -4057,6 +4215,23 @@
         },
         "mtime": {
           "$ref": "#/definitions/Int"
+        },
+        "otherImage": {
+          "additionalProperties": false,
+          "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mime",
+            "data"
+          ],
+          "type": "object"
         },
         "path": {
           "description": "As asked for: from the session's folder, \"/\"-separated.",
@@ -4521,6 +4696,27 @@
       ],
       "type": "object"
     },
+    "GitHubRefContextTurn": {
+      "additionalProperties": false,
+      "description": "A preceding turn of conversation context for github.refs.resolve.",
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
     "GitHubRefItem": {
       "additionalProperties": false,
       "description": "An issue or a pull request, as its card shows it (github.refs).",
@@ -4545,6 +4741,32 @@
         },
         "changedFiles": {
           "$ref": "#/definitions/Int"
+        },
+        "checks": {
+          "additionalProperties": false,
+          "description": "A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.",
+          "properties": {
+            "done": {
+              "$ref": "#/definitions/Int"
+            },
+            "state": {
+              "enum": [
+                "pending",
+                "success",
+                "failure"
+              ],
+              "type": "string"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "state",
+            "done",
+            "total"
+          ],
+          "type": "object"
         },
         "closedAt": {
           "type": "string"
@@ -4661,6 +4883,23 @@
       ],
       "type": "object"
     },
+    "GitHubRefRepo": {
+      "additionalProperties": false,
+      "description": "A GitHub repository (`owner/repo`) for github.refs.resolve.",
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "repo"
+      ],
+      "type": "object"
+    },
     "GitHubRefResult": {
       "additionalProperties": false,
       "description": "What github.refs read of a number: `item` null when the repository has no issue nor pull request of it (or the repository cannot be seen).",
@@ -4723,6 +4962,19 @@
       ],
       "type": "object"
     },
+    "GitIdentity": {
+      "additionalProperties": false,
+      "description": "Who Git says made a commit, in the working server's global configuration (`git config --global`).",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "GitRef": {
       "additionalProperties": false,
       "description": "A branch or tag that points at a commit.",
@@ -4742,6 +4994,51 @@
       "required": [
         "name",
         "kind"
+      ],
+      "type": "object"
+    },
+    "HandoverRequest": {
+      "additionalProperties": false,
+      "description": "POST /api/handover, with the registration of the working server as `Authorization: Bearer <machineId>.<token>`: what gasho-daemon kept while the screens were connected to it directly, without a Gasho server (4rtofl/Gasho.Epic#2164), handed to the Gasho server it was registered with. The Gasho server keeps all of it or none, what it has already stays as it is, and the same one taken twice changes nothing more (Gasho.Hub's docs/direct-handover.md). A Gasho server without it answers 404, and gasho-daemon keeps what it has.",
+      "properties": {
+        "headings": {
+          "description": "The headings of the sidebar's worktrees, in their order (ServerInfo.headings).",
+          "items": {
+            "$ref": "#/definitions/WorktreeHeading"
+          },
+          "type": "array"
+        },
+        "meta": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The settings, by the keys the Gasho server keeps them under (its table meta), as it writes them: a key it does not take is left out.",
+          "type": "object"
+        },
+        "sidebarItems": {
+          "$ref": "#/definitions/SidebarItemsPrefs",
+          "description": "Absent while nobody has changed them."
+        },
+        "worktreeHeadings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The heading each worktree of this working server was put under, by its folder (MachineInfo.worktreeHeadings).",
+          "type": "object"
+        },
+        "worktreeNames": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The names of its worktrees, by their folder (MachineInfo.worktreeNames).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "meta",
+        "headings",
+        "worktreeHeadings",
+        "worktreeNames"
       ],
       "type": "object"
     },
@@ -5844,6 +6141,26 @@
         {
           "additionalProperties": false,
           "properties": {
+            "features": {
+              "items": {
+                "$ref": "#/definitions/AppFeature"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "app.features",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "features"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "type": {
               "const": "sessions.get",
               "type": "string"
@@ -5851,6 +6168,23 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "on": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "monitor.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "on"
           ],
           "type": "object"
         },
@@ -6116,6 +6450,12 @@
             "effort": {
               "$ref": "#/definitions/EffortLevel"
             },
+            "g2rusl": {
+              "type": "boolean"
+            },
+            "gasshoMode": {
+              "type": "boolean"
+            },
             "html": {
               "type": "boolean"
             },
@@ -6291,6 +6631,57 @@
         {
           "additionalProperties": false,
           "properties": {
+            "context": {
+              "items": {
+                "$ref": "#/definitions/GitHubRefContextTurn"
+              },
+              "type": "array"
+            },
+            "defaultRepo": {
+              "$ref": "#/definitions/GitHubRefRepo"
+            },
+            "messageKey": {
+              "type": "string"
+            },
+            "numbers": {
+              "items": {
+                "$ref": "#/definitions/Int"
+              },
+              "type": "array"
+            },
+            "repos": {
+              "items": {
+                "$ref": "#/definitions/GitHubRefRepo"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "github.refs.resolve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "messageKey",
+            "numbers",
+            "requestId",
+            "sessionId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "agentEffort": {
               "type": "string"
             },
@@ -6309,14 +6700,29 @@
               },
               "type": "array"
             },
+            "gasshoMode": {
+              "type": "boolean"
+            },
+            "goal": {
+              "type": "boolean"
+            },
             "model": {
               "$ref": "#/definitions/SessionModel"
+            },
+            "orchestration": {
+              "type": "boolean"
+            },
+            "plan": {
+              "type": "boolean"
             },
             "requestId": {
               "type": "string"
             },
             "sessionId": {
               "type": "string"
+            },
+            "simplify": {
+              "type": "boolean"
             },
             "text": {
               "type": "string"
@@ -6512,6 +6918,35 @@
             "handoff",
             "requestId",
             "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "trust": {
+              "type": "boolean"
+            },
+            "trustRequest": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.trustFolder",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "trust",
+            "trustRequest",
             "type"
           ],
           "type": "object"
@@ -6815,6 +7250,134 @@
         {
           "additionalProperties": false,
           "properties": {
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.check",
+              "type": "string"
+            }
+          },
+          "required": [
+            "paths",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "termsAccepted": {
+              "type": "boolean"
+            },
+            "tool": {
+              "$ref": "#/definitions/SetupToolId"
+            },
+            "type": {
+              "const": "setup.install",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "tool",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.git",
+              "type": "string"
+            }
+          },
+          "required": [
+            "email",
+            "name",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.github.login",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.github.login.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loginId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "agent": {
               "$ref": "#/definitions/AgentKind"
             },
@@ -6927,35 +7490,6 @@
           "required": [
             "account",
             "agent",
-            "requestId",
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "account": {
-              "type": "string"
-            },
-            "agent": {
-              "$ref": "#/definitions/AgentKind"
-            },
-            "enabled": {
-              "type": "boolean"
-            },
-            "requestId": {
-              "type": "string"
-            },
-            "type": {
-              "const": "account.cvp.set",
-              "type": "string"
-            }
-          },
-          "required": [
-            "account",
-            "agent",
-            "enabled",
             "requestId",
             "type"
           ],
@@ -8291,6 +8825,27 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "version"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8302,9 +8857,17 @@
         {
           "const": "files",
           "type": "string"
+        },
+        {
+          "const": "simplify",
+          "type": "string"
+        },
+        {
+          "const": "gasshoMode",
+          "type": "string"
         }
       ],
-      "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files."
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's `gasshoMode`)."
     },
     "InputFile": {
       "additionalProperties": false,
@@ -8383,6 +8946,24 @@
       },
       "type": "object"
     },
+    "MachineHost": {
+      "additionalProperties": false,
+      "description": "The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by the Gasho server to the browsers and the apps, never to a gasho-daemon.",
+      "properties": {
+        "mark": {
+          "description": "The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits, random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent when it could not be kept.",
+          "type": "string"
+        },
+        "os": {
+          "$ref": "#/definitions/MachineOs"
+        },
+        "osName": {
+          "description": "What a Linux calls itself (\"Ubuntu\": NAME of its os-release).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "MachineMemory": {
       "additionalProperties": false,
       "description": "A working server's memory as a whole, in bytes. `used` leaves out what the system can take back at once (the page cache).",
@@ -8399,6 +8980,15 @@
         "used"
       ],
       "type": "object"
+    },
+    "MachineOs": {
+      "description": "The kind of a machine's OS.",
+      "enum": [
+        "macos",
+        "linux",
+        "windows"
+      ],
+      "type": "string"
     },
     "MachineWire": {
       "additionalProperties": false,
@@ -8465,6 +9055,221 @@
       ],
       "type": "object"
     },
+    "MonitorDisk": {
+      "additionalProperties": false,
+      "description": "A file system of a working server, in bytes.",
+      "properties": {
+        "fs": {
+          "description": "Its kind (\"ext4\", \"apfs\").",
+          "type": "string"
+        },
+        "mount": {
+          "description": "Where it is mounted (\"/\"). Up to 100 characters.",
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/definitions/Int"
+        },
+        "used": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "mount",
+        "total",
+        "used"
+      ],
+      "type": "object"
+    },
+    "MonitorGpu": {
+      "additionalProperties": false,
+      "description": "A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is here: gasho-daemon never repeats an earlier value.",
+      "properties": {
+        "clockMaxMhz": {
+          "$ref": "#/definitions/Int"
+        },
+        "clockMhz": {
+          "$ref": "#/definitions/Int",
+          "description": "The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read."
+        },
+        "id": {
+          "description": "The same GPU's in every sample: its PCI address on Linux (\"0000:01:00.0\", lowercase), \"apple\" on Apple silicon.",
+          "type": "string"
+        },
+        "memoryTotal": {
+          "$ref": "#/definitions/Int"
+        },
+        "memoryUsed": {
+          "$ref": "#/definitions/Int",
+          "description": "Its own memory, in bytes."
+        },
+        "name": {
+          "description": "Up to 100 characters.",
+          "type": "string"
+        },
+        "unreadable": {
+          "description": "Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.",
+          "enum": [
+            "driver",
+            "permission",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        "usage": {
+          "description": "How busy it is, 0 to 100.",
+          "type": "number"
+        },
+        "vendor": {
+          "enum": [
+            "nvidia",
+            "amd",
+            "intel",
+            "apple",
+            "other"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MonitorNet": {
+      "additionalProperties": false,
+      "description": "A network interface of a working server.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "rxBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        },
+        "txBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "name",
+        "rxBytesPerSec",
+        "txBytesPerSec"
+      ],
+      "type": "object"
+    },
+    "MonitorSample": {
+      "additionalProperties": false,
+      "description": "What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was read (ms since the epoch, the working server's clock)."
+        },
+        "cpu": {
+          "additionalProperties": false,
+          "description": "`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.",
+          "properties": {
+            "cores": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "load1": {
+              "type": "number"
+            },
+            "usage": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "usage"
+          ],
+          "type": "object"
+        },
+        "diskIo": {
+          "additionalProperties": false,
+          "description": "What the physical disks read and write, all together.",
+          "properties": {
+            "readBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "writeBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "readBytesPerSec",
+            "writeBytesPerSec"
+          ],
+          "type": "object"
+        },
+        "disks": {
+          "description": "The largest first, up to 8. Neither those in memory nor those over the network.",
+          "items": {
+            "$ref": "#/definitions/MonitorDisk"
+          },
+          "type": "array"
+        },
+        "gpus": {
+          "description": "Up to 16. Absent: they could not be told; []: there is none.",
+          "items": {
+            "$ref": "#/definitions/MonitorGpu"
+          },
+          "type": "array"
+        },
+        "memory": {
+          "additionalProperties": false,
+          "description": "In bytes. `used` is MachineMemory.used.",
+          "properties": {
+            "swapTotal": {
+              "$ref": "#/definitions/Int"
+            },
+            "swapUsed": {
+              "$ref": "#/definitions/Int"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            },
+            "used": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "total",
+            "used"
+          ],
+          "type": "object"
+        },
+        "net": {
+          "additionalProperties": false,
+          "description": "What the physical interfaces receive and send: all together, and each (up to 8).",
+          "properties": {
+            "interfaces": {
+              "items": {
+                "$ref": "#/definitions/MonitorNet"
+              },
+              "type": "array"
+            },
+            "rxBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "txBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "rxBytesPerSec",
+            "txBytesPerSec"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
     "MouseButton": {
       "description": "A mouse button.",
       "enum": [
@@ -8499,8 +9304,26 @@
     },
     "OrchestrationDefaults": {
       "additionalProperties": false,
-      "description": "What gasho-daemon itself knows of the models and the roles. The effort level of each role is \"recommended\": `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
+      "description": "What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the person chooses one (absent from an older gasho-daemon). The effort level of each role is \"recommended\", but for a candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.",
       "properties": {
+        "commander": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "type": "object"
+        },
         "limits": {
           "additionalProperties": false,
           "description": "Absent from a gasho-daemon that goes by no usage limit.",
@@ -8530,7 +9353,7 @@
             "properties": {
               "candidates": {
                 "items": {
-                  "$ref": "#/definitions/OrchestrationModel"
+                  "$ref": "#/definitions/OrchestrationCandidate"
                 },
                 "type": "array"
               },
@@ -8724,7 +9547,7 @@
     },
     "OrchestrationRole": {
       "additionalProperties": true,
-      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\".",
+      "description": "A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else the role's, else \"recommended\". An `effort` other than \"recommended\" without `candidates` also replaces those that gasho-daemon has for its own candidates of the role.",
       "properties": {
         "candidates": {
           "items": {
@@ -14166,6 +14989,30 @@
       ],
       "type": "object"
     },
+    "ReplyCard": {
+      "additionalProperties": false,
+      "description": "A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).",
+      "properties": {
+        "source": {
+          "description": "The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check.",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "The 6 letters and digits of the ticket (\"6tqf2d\"), without its brackets.",
+          "type": "string"
+        },
+        "words": {
+          "description": "What the card shows with its first values, in words: 4000 characters at most, a longer one cut with \"… (+N chars)\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "source",
+        "words"
+      ],
+      "type": "object"
+    },
     "ReplyHtml": {
       "additionalProperties": false,
       "description": "HTML an agent put in its reply (4rtofl/Gasho.Epic#1787): the reply has the line `[html:<ticket>]`, alone on it and outside fenced code, where the screen draws the card.",
@@ -14223,14 +15070,47 @@
       ],
       "type": "object"
     },
+    "ResolvedGitHubRef": {
+      "additionalProperties": false,
+      "description": "What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference or its repository cannot be determined.",
+      "properties": {
+        "number": {
+          "$ref": "#/definitions/Int"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitHubRefRepo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
     "Root": {
       "additionalProperties": false,
       "properties": {
         "daemonToHub": {
           "$ref": "#/definitions/DaemonToHub"
         },
+        "directRegisterRequest": {
+          "$ref": "#/definitions/DirectRegisterRequest"
+        },
+        "directRegisterResponse": {
+          "$ref": "#/definitions/DirectRegisterResponse"
+        },
         "fromHost": {
           "$ref": "#/definitions/FromHost"
+        },
+        "handoverRequest": {
+          "$ref": "#/definitions/HandoverRequest"
         },
         "hubToDaemon": {
           "$ref": "#/definitions/HubToDaemon"
@@ -14262,6 +15142,9 @@
         "hubToDaemon",
         "pairRequest",
         "pairResponse",
+        "handoverRequest",
+        "directRegisterRequest",
+        "directRegisterResponse",
         "toHost",
         "fromHost",
         "senjuToHub",
@@ -14741,6 +15624,10 @@
         "connected": {
           "type": "boolean"
         },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and the apps, as `update`."
+        },
         "id": {
           "description": "The id of its registered device.",
           "type": "string"
@@ -14775,6 +15662,10 @@
         "stopped": {
           "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
           "type": "boolean"
+        },
+        "update": {
+          "$ref": "#/definitions/SenjuUpdateInfo",
+          "description": "Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon, which drops a message with a field it does not know and has no use for it."
         },
         "version": {
           "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
@@ -14853,6 +15744,9 @@
             "deviceId": {
               "type": "string"
             },
+            "host": {
+              "$ref": "#/definitions/MachineHost"
+            },
             "platform": {
               "$ref": "#/definitions/SenjuPlatform"
             },
@@ -14900,6 +15794,9 @@
             "type": {
               "const": "status",
               "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/SenjuUpdateInfo"
             }
           },
           "required": [
@@ -14929,8 +15826,124 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "update.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "ok"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "SenjuUpdateInfo": {
+      "additionalProperties": false,
+      "description": "Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.",
+      "properties": {
+        "canUpdate": {
+          "description": "Whether senju.update can be sent.",
+          "type": "boolean"
+        },
+        "failed": {
+          "additionalProperties": false,
+          "description": "The last update, when it failed before the switch; nothing was changed.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "error",
+            "at"
+          ],
+          "type": "object"
+        },
+        "progress": {
+          "additionalProperties": false,
+          "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch).",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "step": {
+              "$ref": "#/definitions/SenjuUpdateStep"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "step",
+            "at"
+          ],
+          "type": "object"
+        },
+        "reason": {
+          "description": "Why it cannot (the way it was installed cannot be updated from Gasho), for people.",
+          "type": "string"
+        },
+        "rolledBack": {
+          "additionalProperties": false,
+          "description": "The last update that went back by itself: the version that did not start, and why.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "at"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "canUpdate"
+      ],
+      "type": "object"
+    },
+    "SenjuUpdateStep": {
+      "description": "A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking that it is what was published), and restarting as it.",
+      "enum": [
+        "install",
+        "restart"
+      ],
+      "type": "string"
     },
     "SentFile": {
       "additionalProperties": false,
@@ -15027,7 +16040,7 @@
       "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
       "properties": {
         "enabled": {
-          "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
+          "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.",
           "type": "boolean"
         },
         "source": {
@@ -15121,7 +16134,7 @@
         },
         "cvp": {
           "$ref": "#/definitions/SessionCvp",
-          "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080."
+          "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080."
         },
         "cwd": {
           "type": "string"
@@ -15131,7 +16144,7 @@
           "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt."
         },
         "fast": {
-          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service tier is the fast one, absent otherwise.",
           "type": "boolean"
         },
         "gitBranch": {
@@ -15177,6 +16190,10 @@
         "name": {
           "type": "string"
         },
+        "orchestration": {
+          "description": "Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not, and from a gasho-daemon whose `features` do not have `orchestration`.",
+          "type": "boolean"
+        },
         "pendingInputs": {
           "$ref": "#/definitions/Int",
           "description": "Inputs waiting until the session is idle."
@@ -15193,6 +16210,10 @@
         },
         "pinned": {
           "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
+          "type": "boolean"
+        },
+        "plan": {
+          "description": "Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.",
           "type": "boolean"
         },
         "prLinks": {
@@ -15255,6 +16276,10 @@
           "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
+        "simplify": {
+          "description": "Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`). Absent while it is not, and from an older gasho-daemon.",
+          "type": "boolean"
+        },
         "startedAt": {
           "$ref": "#/definitions/Int"
         },
@@ -15293,6 +16318,13 @@
         "tokens": {
           "$ref": "#/definitions/TokenUsage",
           "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it."
+        },
+        "trustRequests": {
+          "description": "A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted: what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a gasho-daemon before it was added.",
+          "items": {
+            "$ref": "#/definitions/TrustRequest"
+          },
+          "type": "array"
         },
         "ultracode": {
           "type": "boolean"
@@ -15532,6 +16564,121 @@
       ],
       "type": "object"
     },
+    "SetupInstall": {
+      "additionalProperties": false,
+      "description": "An installation asked for with setup.install, until the tool is installed.",
+      "properties": {
+        "error": {
+          "description": "Why it failed, for the person: only when `state` is \"failed\".",
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was asked for (ms since the epoch, the working server's clock)."
+        },
+        "state": {
+          "$ref": "#/definitions/SetupInstallState"
+        }
+      },
+      "required": [
+        "state",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "SetupInstallState": {
+      "description": "How far an installation is. waiting: another one is under way (they go one at a time, since several write the same shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be asked for again.",
+      "enum": [
+        "waiting",
+        "downloading",
+        "installing",
+        "checking",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SetupTool": {
+      "additionalProperties": false,
+      "description": "A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server: a screen asks for it (setup.get) when it opens and when the working server connects again.",
+      "properties": {
+        "canLogin": {
+          "description": "It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.",
+          "type": "boolean"
+        },
+        "githubLogin": {
+          "$ref": "#/definitions/AccountLogin",
+          "description": "The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up."
+        },
+        "id": {
+          "$ref": "#/definitions/SetupToolId"
+        },
+        "identity": {
+          "$ref": "#/definitions/GitIdentity",
+          "description": "Git: what its global configuration has."
+        },
+        "install": {
+          "$ref": "#/definitions/SetupInstall",
+          "description": "The installation under way, or the last one while it failed."
+        },
+        "installed": {
+          "description": "gasho-daemon finds it. An installed one is never installed again.",
+          "type": "boolean"
+        },
+        "login": {
+          "$ref": "#/definitions/AgentStatus",
+          "description": "Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and for Git."
+        },
+        "manualCommand": {
+          "description": "It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its administrator, which installs it (Git) or a program its installer needs. Then ask again.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version, when it told it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "installed"
+      ],
+      "type": "object"
+    },
+    "SetupToolId": {
+      "description": "What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git and the GitHub CLI.",
+      "enum": [
+        "claude",
+        "codex",
+        "antigravity",
+        "qwen",
+        "git",
+        "gh"
+      ],
+      "type": "string"
+    },
+    "SidebarItemsPrefs": {
+      "additionalProperties": false,
+      "description": "The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems, 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are \"home\", \"devices\", \"plugins\", \"automations\", and a plugin's \"plugin:<plugin id>:<item id>\"; 「設定」 (and a phone's 「アカウント」) is never in them and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty: the default order, every item shown.",
+      "properties": {
+        "hidden": {
+          "description": "Only plugins' items (\"plugin:\" first): Gasho's own are always shown.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "order",
+        "hidden"
+      ],
+      "type": "object"
+    },
     "SkillInfo": {
       "additionalProperties": false,
       "description": "A skill or custom command that a session's Claude Code takes after \"/\".",
@@ -15551,12 +16698,15 @@
       "type": "object"
     },
     "SwitchField": {
-      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
+      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.",
       "enum": [
         "model",
         "effort",
         "ultracode",
-        "fast"
+        "fast",
+        "plan",
+        "goal",
+        "orchestration"
       ],
       "type": "string"
     },
@@ -15878,6 +17028,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "cards": {
+              "items": {
+                "$ref": "#/definitions/ReplyCard"
+              },
+              "type": "array"
+            },
             "html": {
               "items": {
                 "$ref": "#/definitions/ReplyHtml"
@@ -16061,6 +17217,43 @@
       ],
       "type": "object"
     },
+    "TrustRequest": {
+      "additionalProperties": false,
+      "description": "Whether to trust a folder in Claude Code and start the subtask that was given in it.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When the person was first asked (ms since the epoch)."
+        },
+        "folder": {
+          "description": "The folder, by its real path.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name of the subtask's session.",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of the sort.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "folder",
+        "warnings",
+        "at"
+      ],
+      "type": "object"
+    },
     "TurnTitle": {
       "additionalProperties": false,
       "description": "The title of a turn, made once its work was done.",
@@ -16169,6 +17362,25 @@
       "required": [
         "uncommitted",
         "unpushed"
+      ],
+      "type": "object"
+    },
+    "WorktreeHeading": {
+      "additionalProperties": false,
+      "description": "A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings).",
+      "properties": {
+        "id": {
+          "description": "Stays the same when it is renamed: the screen remembers its order and whether it is folded by it.",
+          "type": "string"
+        },
+        "title": {
+          "description": "1 to 80 characters, without spaces before and after.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
       ],
       "type": "object"
     }

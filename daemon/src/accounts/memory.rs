@@ -10,9 +10,7 @@
 // The folder must be the one Claude Code picks with "home", or what the person had it remember is not seen: its name is
 // made here as Claude Code 2.1.358 makes it (docs/accounts.md tells the rules and how they were checked), and where
 // that is not sure, none is given and Claude Code goes on asking.
-use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -39,7 +37,7 @@ pub fn memory_dir(claude_home: &Path, cwd: &Path, env: &IndexMap<String, String>
     {
         return None;
     }
-    let cwd = std::fs::canonicalize(cwd).ok()?;
+    let cwd = gasho_os::fs::real_path(cwd).ok()?;
     let project = project_of(&cwd)?;
     let folders = cwd.ancestors().take_while(|d| d.starts_with(&project.top));
     let mut settings = vec![claude_home.join("settings.json")];
@@ -52,7 +50,7 @@ pub fn memory_dir(claude_home: &Path, cwd: &Path, env: &IndexMap<String, String>
         return None;
     }
     // Without a link on the way: that is what Claude Code asks about.
-    let projects = std::fs::canonicalize(claude_home.join("projects")).ok()?;
+    let projects = gasho_os::fs::real_path(claude_home.join("projects")).ok()?;
     let dir = projects.join(name_of(&project.named_after)?).join("memory");
     dir.to_str().map(String::from)
 }
@@ -92,20 +90,26 @@ fn project_of(cwd: &Path) -> Option<Project> {
     })
 }
 
+/// The folder of the repository that `cwd` (without links) is a worktree of; none for any other folder.
+pub(super) fn repository_of_worktree(cwd: &Path) -> Option<PathBuf> {
+    let p = project_of(cwd)?;
+    (p.top == cwd && p.named_after != p.top).then_some(p.named_after)
+}
+
 /// What the memory is named after in `dir`, whose `.git` is the file `dot`: `dir` itself in a submodule; in a worktree
 /// the main one, or the git folder when that is not a `.git` (a bare repository's, a submodule's in .git/modules).
 fn named_by_git_file(dir: &Path, dot: &Path) -> Option<PathBuf> {
     let text = std::fs::read(dot).ok()?;
     let to = text.split(|b| *b == b'\n').next()?.strip_prefix(b"gitdir:")?;
-    let git_dir = std::fs::canonicalize(path_in(dir, to)?).ok()?;
+    let git_dir = gasho_os::fs::real_path(path_in(dir, to)?).ok()?;
     let common = match std::fs::read(git_dir.join("commondir")) {
-        Ok(c) => std::fs::canonicalize(path_in(&git_dir, &c)?).ok()?,
+        Ok(c) => gasho_os::fs::real_path(path_in(&git_dir, &c)?).ok()?,
         Err(e) if e.kind() == ErrorKind::NotFound => return Some(dir.to_path_buf()),
         Err(_) => return None,
     };
     // Claude Code takes a worktree for its repository's only when the repository knows it at this place.
     let back = std::fs::read(git_dir.join("gitdir")).ok()?;
-    let back = std::fs::canonicalize(path_in(&git_dir, &back)?).ok()?;
+    let back = gasho_os::fs::real_path(path_in(&git_dir, &back)?).ok()?;
     if git_dir.parent() != Some(common.join("worktrees").as_path()) || back != dot {
         return None;
     }
@@ -119,7 +123,7 @@ fn named_by_git_file(dir: &Path, dot: &Path) -> Option<PathBuf> {
 /// A path written in a file of git's, relative to `base`.
 fn path_in(base: &Path, text: &[u8]) -> Option<PathBuf> {
     let text = text.trim_ascii();
-    (!text.is_empty()).then(|| base.join(OsStr::from_bytes(text)))
+    (!text.is_empty()).then(|| gasho_os::fs::path_of_bytes(text).map(|p| base.join(p)))?
 }
 
 /// Claude Code's name for the folder of the project at `path`: a "-" for each UTF-16 unit that is not an ASCII letter

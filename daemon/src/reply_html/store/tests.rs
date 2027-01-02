@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use std::fs::File;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+use super::read::{FILES, LINK, NONE, PAGES, c_name, open_in, read_file};
 use super::*;
 
 struct Place {

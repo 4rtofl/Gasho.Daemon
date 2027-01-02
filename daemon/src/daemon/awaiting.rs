@@ -40,7 +40,9 @@ pub(crate) fn wait_of_command(command: &str) -> Option<(String, String)> {
         return None;
     }
     let program = words.first()?;
-    if program.rsplit('/').next() != Some("gasho-daemon") || words.get(1..3) != Some(&["session".into(), "wait".into()])
+    let program = program.rsplit(std::path::is_separator).next().unwrap_or_default();
+    if program.strip_suffix(std::env::consts::EXE_SUFFIX) != Some("gasho-daemon") && program != "gasho-daemon"
+        || words.get(1..3) != Some(&["session".into(), "wait".into()])
     {
         return None;
     }
@@ -74,7 +76,7 @@ impl Daemon {
             then: clipped(then),
             at: Int(now_ms()),
         };
-        log!("{session_id} waits for: {}", awaiting.for_);
+        log!("{session_id} waits for: {}", crate::util::aside(&awaiting.for_));
         self.awaiting.0.lock().unwrap().insert(session_id.into(), awaiting);
         self.emit_sessions();
         Ok(())

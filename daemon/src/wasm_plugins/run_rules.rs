@@ -22,15 +22,14 @@ pub fn refused_name(env: &[(String, String)]) -> Option<&str> {
 /// component may write to. None when there is none.
 pub fn find_program(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     // GASHO_CLAUDE_BIN and the like may be paths.
-    if program.contains('/') {
+    if program.contains(std::path::is_separator) {
         return Some(crate::util::resolve(Path::new(program)));
     }
     if program.is_empty() {
         return None;
     }
     std::env::split_paths(&absolute_path(path)?)
-        .map(|d| d.join(program))
-        .find(|f| f.is_file() && crate::install::executable(f))
+        .find_map(|d| gasho_os::process::find_program(&d.join(program).to_string_lossy(), None))
 }
 
 /// `path` (PATH) with its absolute folders alone, for a command too: what it looks for by a name (`#!/usr/bin/env node`)
@@ -49,12 +48,12 @@ pub fn folder(cwd: &Path, roots: &[PathBuf], exact: &[PathBuf]) -> Option<PathBu
     if !cwd.is_absolute() {
         return None;
     }
-    let real = |p: &PathBuf| std::fs::canonicalize(p).ok();
-    let cwd = std::fs::canonicalize(cwd).ok().filter(|c| c.is_dir())?;
+    let real = |p: &PathBuf| gasho_os::fs::real_path(p).ok();
+    let cwd = gasho_os::fs::real_path(cwd).ok().filter(|c| c.is_dir())?;
     let allowed =
         roots.iter().filter_map(real).any(|r| cwd.starts_with(r)) || exact.iter().filter_map(real).any(|e| cwd == e);
     allowed.then_some(cwd)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

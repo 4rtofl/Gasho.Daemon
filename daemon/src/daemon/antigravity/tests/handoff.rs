@@ -158,6 +158,32 @@ async fn the_person_is_asked_with_the_models_that_can_go_on_and_no_session_is_st
     assert_eq!(d.plugin_sessions().len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#655
+#[tokio::test]
+async fn the_model_gasho_starts_such_sessions_with_is_suggested_first_until_the_person_chooses_one() {
+    for (commander, first) in [
+        (None, NEON),
+        (
+            Some(json!({ "agent": "antigravity", "model": "claude-opus-5-5" })),
+            "claude-opus-5-5",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+        let role = |name: &str, model: &str| json!({ "name": name, "candidates": [{ "agent": "antigravity", "model": model }] });
+        let mut set = json!({ "roles": [role("設計", HYDROGEN), role("実装", CARBON)] });
+        if let Some(c) = commander {
+            set["commander"] = c;
+        }
+        settings(&d, set);
+        claude_commander(&f, &d).await;
+        d.commander_ended("claude-1", false);
+        until(|| asked(&d, "claude-1").is_some()).await;
+        assert_eq!(models(&asked(&d, "claude-1").unwrap()), [first, HYDROGEN, CARBON]);
+    }
+}
+
 #[tokio::test]
 async fn once_the_person_answers_that_it_is_not_handed_on_they_are_not_asked_about_that_again() {
     let mut f = Fixture::new();
@@ -382,6 +408,43 @@ async fn a_subtask_that_is_being_started_and_one_that_was_rerouted_are_the_new_s
     assert!(started_by(&d, &old).is_empty());
 }
 
+// 4rtofl/Gasho.Daemon#410: what the replies of a session may hold is kept by what it gives and by what goes on with it.
+#[tokio::test]
+async fn a_subtask_and_the_session_the_work_is_handed_on_to_have_the_tables_and_the_cards_of_the_one_before() {
+    for (parts, words) in [
+        (json!({ "g2rusl": true }), "visuals,steps,g2rusl"),
+        (json!({ "g2rusl": true, "tables": true }), "visuals,steps,table,g2rusl"),
+        (json!({}), "visuals,steps"),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let mut launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity", "orchestration": true });
+        launch
+            .as_object_mut()
+            .unwrap()
+            .extend(parts.as_object().unwrap().clone());
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let old = r["sessionId"].as_str().unwrap().to_string();
+        let last = || f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0].clone();
+        let of_commander = json!(["mcp", "--tools", format!("{words},orchestration")]);
+        assert_eq!(last()["args"], of_commander);
+
+        let key = last()["env"][0]["value"].clone();
+        let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "実装" }]);
+        let given = delegated(&d, &key, task).await;
+        assert_eq!(given[0]["status"], "started", "{}", given[0]);
+        assert_eq!(last()["args"], json!(["mcp", "--tools", words]));
+        super::ended(&d, given[0]["session"].as_str().unwrap(), "done").await;
+
+        agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+        let h = asked_after(&d, &mut sent, &old, "続けて").await.unwrap();
+        handed_on(&f, &d, &mut sent, &old, &h).await;
+        assert_eq!(last()["args"], of_commander);
+    }
+}
+
 #[tokio::test]
 async fn it_can_be_handed_on_again_with_what_the_work_was_for_at_first() {
     let mut f = Fixture::new();
@@ -402,11 +465,11 @@ async fn it_can_be_handed_on_again_with_what_the_work_was_for_at_first() {
 
 #[tokio::test]
 async fn the_new_session_asks_the_person_about_all_that_the_one_before_asked_about() {
-    for (mode, kept) in [
-        ("auto", "auto"),
-        ("accept-edits", "accept-edits"),
-        ("default", "default"),
-        ("plan", "default"),
+    for (mode, kept, looks) in [
+        ("auto", "auto", "auto"),
+        ("accept-edits", "accept-edits", "default"),
+        ("default", "default", "default"),
+        ("plan", "default", "default"),
     ] {
         let mut f = Fixture::new();
         let (d, mut sent, old, _) = commander(&mut f).await;
@@ -421,7 +484,7 @@ async fn the_new_session_asks_the_person_about_all_that_the_one_before_asked_abo
         let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
         let t = delegated(&d, &key, task).await;
         let subtask = f.agy.conversation(t[0]["session"].as_str().unwrap()).unwrap();
-        assert_eq!(subtask.mode, "default", "{mode}");
+        assert_eq!(subtask.mode, looks, "{mode}");
     }
 }
 

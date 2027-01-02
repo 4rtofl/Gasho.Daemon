@@ -137,7 +137,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use serde_json::{Value, json};
 
@@ -200,8 +199,10 @@ mod tests {
     }
 
     // 4rtofl/Gasho.Daemon#430, 3: the question is one of the session's, and answered as they are
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_question_about_a_site_is_the_sessions_and_its_answer_goes_to_the_tool() {
+        use std::time::Duration;
         if crate::browser::no_chromium() {
             return;
         }
@@ -232,6 +233,10 @@ mod tests {
         }
         let asked = asked.expect("nothing was asked");
         assert_eq!(asked.browser.unwrap().site, "https://docs.invalid");
+        // `gasho-daemon session list --json` tells it too (4rtofl/Gasho.Epic#2066).
+        let listed = json!([{ "kind": "permission", "toolName": asked.tool_name,
+            "summary": "https://docs.invalid をブラウザーで開いて操作する" }]);
+        assert_eq!(json!(d.listed_asks("with", &[])), listed);
         // Only the person answers it: neither an automation nor `gasho-daemon session answer` has it as Claude's
         // question (4rtofl/Gasho.Epic#1251).
         d.state

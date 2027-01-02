@@ -14,14 +14,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use gasho_os::unix_socket::{UnixListener, UnixStream, listens};
 use serde_json::{Value, json};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::limits;
 use super::login::{self, Account, Cli, Identity};
-use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
+use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Switches, Turn, Usage};
+use crate::codex_map::FAST_TIER;
 use crate::managed::random_uuid;
 use crate::reply_html::tools::HTML_SHOW;
 use crate::util::now_ms;
@@ -239,7 +240,7 @@ fn socket_of(home: &Path) -> PathBuf {
         });
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        .map_or_else(gasho_os::fs::short_temp, PathBuf::from);
     base.join(format!("gasho-mock-codex-{hash:016x}")).join(SOCKET)
 }
 
@@ -251,7 +252,7 @@ fn daemon_start() -> i32 {
         return 1;
     };
     let socket = socket_of(&home);
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if listens(&socket) {
         println!("{}", json!({ "status": "alreadyRunning", "socketPath": socket }));
         return 0;
     }
@@ -262,22 +263,21 @@ fn daemon_start() -> i32 {
             return 1;
         }
     };
-    use std::os::unix::process::CommandExt;
-    let started = std::process::Command::new(exe)
+    let mut server = std::process::Command::new(exe);
+    server
         .args(["mock-agent", "codex", "app-server", "serve"])
         .arg(&home)
         .arg(&socket)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
+        .stderr(std::process::Stdio::null());
+    let started = gasho_os::process::spawn_group(&mut server);
     if let Err(e) = started {
         eprintln!("could not start the mock app-server: {e}");
         return 1;
     }
     for _ in 0..100 {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if listens(&socket) {
             println!("{}", json!({ "status": "started", "socketPath": socket }));
             return 0;
         }
@@ -296,10 +296,7 @@ fn daemon_stop() -> i32 {
         .ok()
         .and_then(|p| p.trim().parse::<i32>().ok())
     {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
+        gasho_os::process::signal(pid, gasho_os::process::SIGTERM);
     }
     let _ = std::fs::remove_file(dir.join(PID_FILE));
     let _ = std::fs::remove_file(&socket);
@@ -387,6 +384,8 @@ pub struct Server {
     /// What gasho-daemon gave each thread for the screen tools (mcp_servers.gasho of thread/start and
     /// thread/resume), while the app-server runs.
     screens: Mutex<HashMap<String, super::screen::ScreenEnv>>,
+    /// What thread/settings/update and thread/goal/set switched each thread to, while the app-server runs.
+    switched: Mutex<HashMap<String, Switches>>,
 }
 
 type Answer = Result<Value, (i64, String)>;
@@ -404,6 +403,7 @@ impl Server {
             next_conn: AtomicU64::new(1),
             running: Mutex::new(HashMap::new()),
             screens: Mutex::default(),
+            switched: Mutex::default(),
         })
     }
 
@@ -414,6 +414,40 @@ impl Server {
             Some(env) => screens.insert(id.to_string(), env),
             None => screens.remove(id),
         };
+    }
+
+    /// What is switched on in the thread.
+    fn switches(&self, id: &str) -> Switches {
+        let orchestration = self.screens.lock().unwrap().get(id).is_some_and(|e| e.orchestration);
+        let switched = self.switched.lock().unwrap().get(id).cloned().unwrap_or_default();
+        Switches {
+            fast: Some(switched.fast == Some(true)),
+            orchestration,
+            ..switched
+        }
+    }
+
+    /// The thread's service tier and mode, as thread/start and the like and thread/settings/updated tell them.
+    fn tier_and_mode(&self, id: &str) -> (Value, Value) {
+        let s = self.switches(id);
+        (
+            json!(if s.fast == Some(true) { FAST_TIER } else { "default" }),
+            json!({ "mode": if s.plan { "plan" } else { "default" } }),
+        )
+    }
+
+    /// Switches the thread as `change` says, and tells of its settings.
+    fn switch(&self, id: &str, change: impl FnOnce(&mut Switches)) {
+        change(self.switched.lock().unwrap().entry(id.into()).or_default());
+        let (tier, mode) = self.tier_and_mode(id);
+        let settings = json!({
+            "serviceTier": tier, "collaborationMode": mode,
+            "approvalPolicy": "on-request", "sandboxPolicy": { "type": "workspaceWrite" },
+        });
+        self.notify(
+            "thread/settings/updated",
+            json!({ "threadId": id, "threadSettings": settings }),
+        );
     }
 
     async fn connection(self: Arc<Self>, stream: UnixStream) {
@@ -522,6 +556,7 @@ impl Server {
     }
 
     fn opened(&self, c: &Conversation) -> Value {
+        let (tier, mode) = self.tier_and_mode(&c.id);
         json!({
             "thread": self.thread(c),
             "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
@@ -529,6 +564,8 @@ impl Server {
             // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.rs).
             "approvalPolicy": "on-request",
             "sandbox": { "type": "workspaceWrite" },
+            "serviceTier": tier,
+            "collaborationMode": mode,
             "cwd": c.cwd,
         })
     }
@@ -544,6 +581,7 @@ impl Server {
                 "supportedReasoningEfforts": [
                     { "reasoningEffort": "low" }, { "reasoningEffort": "medium" }, { "reasoningEffort": "high" }],
                 "defaultReasoningEffort": "medium", "isDefault": true, "hidden": false,
+                "serviceTiers": [{ "id": FAST_TIER, "name": "Fast", "description": "The mock's: nothing is faster" }],
             }], "nextCursor": null })),
             "account/read" => Ok(account(me())),
             "account/rateLimits/read" => Ok(rate_limits_read(me())),
@@ -588,7 +626,26 @@ impl Server {
                 self.notify("thread/name/updated", json!({ "threadId": id, "threadName": name }));
                 Ok(json!({}))
             }
-            "thread/unsubscribe" | "thread/shellCommand" | "thread/compact/start" => Ok(json!({})),
+            "thread/settings/update" => {
+                self.switch(thread_id()?, |switched| {
+                    if let Some(tier) = p.get("serviceTier") {
+                        switched.fast = Some(tier.as_str() == Some(FAST_TIER));
+                    }
+                    if let Some(mode) = p.pointer("/collaborationMode/mode") {
+                        switched.plan = mode == "plan";
+                    }
+                });
+                Ok(json!({}))
+            }
+            "thread/goal/set" => {
+                let goal = s("objective").map(String::from);
+                let mut switched = self.switched.lock().unwrap();
+                switched.entry(thread_id()?.into()).or_default().goal = goal;
+                Ok(json!({}))
+            }
+            "thread/unsubscribe" | "thread/inject_items" | "thread/shellCommand" | "thread/compact/start" => {
+                Ok(json!({}))
+            }
             "thread/list" => {
                 let cwd = s("cwd");
                 let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
@@ -757,8 +814,8 @@ impl Server {
             }
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
-                    let text = giving.told(&text);
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref(), html.as_deref()));
+                    let text = self.switches(&thread).told(&text);
                     let id = item(&turn);
                     let started = json!({ "type": "agentMessage", "id": id, "text": "" });
                     self.notify(
@@ -925,7 +982,8 @@ impl Server {
                 | Step::SendFile { .. }
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_) => {}
+                | Step::OlderPageError(_)
+                | Step::AutoMode => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }
@@ -1009,6 +1067,7 @@ impl Server {
                         break;
                     }
                 }
+                Step::PlanMode(on) => self.switch(&thread, |s| s.plan = on),
                 Step::Limit(l) => {
                     let home = super::mock_home();
                     if home.is_some_and(|h| limits::step(&h, limits::CODEX, l, now_ms()).is_some()) {
@@ -1900,6 +1959,83 @@ mod tests {
                 .unwrap()
                 .contains("Gasho の画面の道具がありません")
         );
+    }
+
+    // 4rtofl/Gasho.Daemon#585
+    #[tokio::test]
+    async fn fast_plan_a_goal_and_the_orchestration_tools_are_switched_as_codexs_and_told() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let models = crate::codex_map::models_of(&rpc.request("model/list", json!({})).await.unwrap());
+        assert!(models[0].fast);
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].clone();
+        assert_eq!(
+            (&t["serviceTier"], &t["collaborationMode"]["mode"]),
+            (&json!("default"), &json!("default"))
+        );
+        let told = async |n: usize, text: &str| {
+            let input = json!([{ "type": "text", "text": text }]);
+            rpc.request("turn/start", json!({ "threadId": id, "input": input }))
+                .await
+                .unwrap();
+            idle_after(&heard, n).await;
+            texts(&heard).last().unwrap().clone()
+        };
+        let first = told(1, "/mock:switches").await;
+        assert!(
+            first.contains("- Plan：オフ\n- Fast：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし"),
+            "{first}"
+        );
+
+        let set = async |method: &str, mut params: Value| {
+            params["threadId"] = id.clone();
+            rpc.request(method, params).await.unwrap()
+        };
+        set("thread/settings/update", json!({ "serviceTier": FAST_TIER })).await;
+        let plan = json!({ "collaborationMode": { "mode": "plan", "settings": {} } });
+        set("thread/settings/update", plan).await;
+        set(
+            "thread/goal/set",
+            json!({ "objective": "試験をすべて通す", "status": "active" }),
+        )
+        .await;
+        set("thread/unsubscribe", json!({})).await;
+        // Loaded again with the tools, as gasho-daemon gives them to a thread that has started.
+        let mcp = crate::session_args::GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                orchestration: true,
+                ..crate::mcp::Tools::ALL
+            },
+            screen: None,
+        }
+        .with_screen("key".into(), "/s".into());
+        let mut with = json!({});
+        mcp.add_to_codex(&mut with);
+        let again = set("thread/resume", with).await;
+        assert_eq!(
+            (&again["serviceTier"], &again["collaborationMode"]["mode"]),
+            (&json!(FAST_TIER), &json!("plan"))
+        );
+        let then = told(2, "/mock:switches").await;
+        assert!(
+            then.contains("- Plan：オン\n- Fast：オン\n- ゴール：試験をすべて通す\n- オーケストレーションの道具：あり"),
+            "{then}"
+        );
+
+        // It leaves Plan by itself, and tells so.
+        let left = told(3, "/mock:leave-plan").await;
+        assert!(left.contains("- Plan：オフ\n- Fast：オン"), "{left}");
+        let h = heard.lock().unwrap();
+        let settings: Vec<&Value> = h
+            .iter()
+            .filter(|(m, _)| m == "thread/settings/updated")
+            .map(|(_, p)| &p["threadSettings"])
+            .collect();
+        assert_eq!(settings.len(), 3);
+        assert_eq!(settings[2]["collaborationMode"]["mode"], "default");
+        use crate::orchestration::access::Access;
+        assert_eq!(Access::of_codex(settings[2]), Access::Edit);
     }
 
     // 4rtofl/Gasho.Daemon#501

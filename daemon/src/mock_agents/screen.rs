@@ -254,9 +254,9 @@ pub fn check(tool: &str, input: &Value) -> Result<(), String> {
 #[cfg(test)]
 pub mod testing {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
 
+    use gasho_os::ipc::blocking::LocalListener;
     use serde_json::{Value, json};
 
     use super::ScreenEnv;
@@ -279,16 +279,19 @@ pub mod testing {
     }
 
     pub fn fake_daemon(answers: Vec<Value>) -> FakeDaemon {
-        let dir = tempfile::Builder::new().prefix("gs").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("gs")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let socket = dir.path().join("c.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = LocalListener::bind(&socket).unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let kept = asked.clone();
         std::thread::spawn(move || {
             for answer in answers {
                 let Ok((mut c, _)) = listener.accept() else { return };
                 let mut line = String::new();
-                BufReader::new(&c).read_line(&mut line).unwrap();
+                BufReader::new(c.try_clone().unwrap()).read_line(&mut line).unwrap();
                 kept.lock().unwrap().push(serde_json::from_str::<Value>(&line).unwrap());
                 let _ = c.write_all(format!("{}\n", json!({ "ok": true, "result": answer })).as_bytes());
             }

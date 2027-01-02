@@ -55,14 +55,17 @@ fn take_account(new: &Path, own: &Path) -> Result<(), String> {
 }
 
 impl Accounts {
+    /// Whose login Claude Code's account `id` has now, as its .claude.json names it.
+    pub(super) fn claude_identity(&self, id: &str) -> Option<Identity> {
+        let own = json_object(&self.claude_json(id)).ok()??;
+        let account = own.get("oauthAccount")?;
+        ids_of([account.get("accountUuid"), account.get("organizationUuid")])
+    }
+
     /// Whose login the account `id` has now; None when that cannot be told.
     pub(super) async fn identity(&self, agent: Agent, id: &str) -> Option<Identity> {
         match agent {
-            Agent::Claude => {
-                let own = json_object(&self.claude_json(id)).ok()??;
-                let account = own.get("oauthAccount")?;
-                ids_of([account.get("accountUuid"), account.get("organizationUuid")])
-            }
+            Agent::Claude => self.claude_identity(id),
             Agent::Codex => {
                 let env = codex_env(&self.env(agent, id));
                 // The workspace is told to clients of the experimental API only.
@@ -142,10 +145,7 @@ impl Accounts {
         let (from, to) = (dir.join(agent.login_file()), own.join(agent.login_file()));
         let in_file = from.is_file();
         if in_file {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(to.parent().unwrap_or(&own))
+            gasho_os::fs::create_private_dir_all(to.parent().unwrap_or(&own))
                 .and_then(|()| std::fs::rename(&from, &to))
                 .map_err(|e| failed(e.to_string()))?;
         }
@@ -182,7 +182,7 @@ impl Accounts {
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or("no name")?;
         std::fs::remove_dir_all(dir)
-            .and_then(|()| std::os::unix::fs::symlink(id, dir))
+            .and_then(|()| gasho_os::fs::link_dir(Path::new(id), dir))
             .map_err(|e| e.to_string())?;
         let saved = self
             .save(|s| {
@@ -197,7 +197,7 @@ impl Accounts {
                 names.retain(|n| *n != name);
             }
             s.claude.names.retain(|_, names| !names.is_empty());
-            let _ = std::fs::remove_file(dir);
+            let _ = gasho_os::fs::remove_link(dir);
         }
         saved
     }
@@ -216,7 +216,7 @@ impl Accounts {
             for name in names {
                 let link = self.dir(Agent::Claude, &name);
                 if std::fs::symlink_metadata(&link).is_err()
-                    && let Err(e) = std::os::unix::fs::symlink(&id, &link)
+                    && let Err(e) = gasho_os::fs::link_dir(Path::new(&id), &link)
                 {
                     log!("cannot link {} to {id} {e}", link.display());
                 }

@@ -7,9 +7,11 @@
 // downloads them. The files are read where they are on the working server, when they are asked for. Only the files a
 // session's conversation sent are read (TranscriptMeta::sent_files), those the user attached to it, in its attachment
 // folders, and those in the session's folder, as files.rs reads them (file_in); the daemon checks that before reading.
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf, is_separator};
 
 use base64::Engine;
+use gasho_os::errno;
+use gasho_os::fs::OpenCarefully;
 use gasho_protocol::{Int, MediaPart, SentFile, SentFileKind};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -30,9 +32,10 @@ pub const MAX_MEDIA_PART: i64 = 1024 * 1024;
 const OTHER_MIME: &str = "application/octet-stream";
 
 /// Images and videos, by the extension of their names, and the type a browser is told. SVG is shown as an image too
-/// (it runs no script there). Any other file is told as bytes only (OTHER_MIME), for a browser to download.
+/// (it runs no script there). An ICO, a TIFF and a HEIC say their type, but are listed as files to save: not every screen
+/// draws them. Any other file is told as bytes only (OTHER_MIME), for a browser to download.
 fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
-    use SentFileKind::{Image, Video};
+    use SentFileKind::{File, Image, Video};
     Some(match extname(file).to_lowercase().as_str() {
         ".png" => (Image, "image/png"),
         ".jpg" | ".jpeg" => (Image, "image/jpeg"),
@@ -41,6 +44,10 @@ fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
         ".avif" => (Image, "image/avif"),
         ".bmp" => (Image, "image/bmp"),
         ".svg" => (Image, "image/svg+xml"),
+        ".ico" => (File, "image/x-icon"),
+        ".tif" | ".tiff" => (File, "image/tiff"),
+        ".heic" => (File, "image/heic"),
+        ".heif" => (File, "image/heif"),
         ".mp4" | ".m4v" => (Video, "video/mp4"),
         ".mov" => (Video, "video/quicktime"),
         ".webm" => (Video, "video/webm"),
@@ -56,8 +63,8 @@ pub fn mime_of(file: &str) -> &'static str {
 
 /// `path.extname(p)`: from the last "." of the last part of the path, unless the part starts with it.
 pub fn extname(p: &str) -> &str {
-    let p = p.trim_end_matches('/');
-    let base = &p[p.rfind('/').map_or(0, |i| i + 1)..];
+    let p = p.trim_end_matches(is_separator);
+    let base = &p[p.rfind(is_separator).map_or(0, |i| i + 1)..];
     match base.rfind('.') {
         Some(0) | None => "",
         Some(i) => &base[i..],
@@ -67,8 +74,8 @@ pub fn extname(p: &str) -> &str {
 /// `path.normalize(p)` of an absolute path: without "." and "..", and the slashes doubled, keeping a trailing one.
 fn normalize_abs(p: &str) -> String {
     let out = resolve(Path::new(p)).to_string_lossy().into_owned();
-    if p.ends_with('/') && out != "/" {
-        format!("{out}/")
+    if p.ends_with(is_separator) && !out.ends_with(MAIN_SEPARATOR) {
+        format!("{out}{MAIN_SEPARATOR}")
     } else {
         out
     }
@@ -93,11 +100,11 @@ pub fn sent_files(input: Option<&Value>, cwd: Option<&str>) -> Option<Vec<SentFi
             .filter_map(Value::as_str)
             .map(|given| {
                 let p = trim(given);
-                let abs = if p.starts_with('/') {
+                let abs = if Path::new(p).is_absolute() {
                     Some(normalize_abs(p))
                 } else {
                     match cwd {
-                        Some(cwd) if cwd.starts_with('/') && !p.is_empty() => {
+                        Some(cwd) if Path::new(cwd).is_absolute() && !p.is_empty() => {
                             Some(resolve(&Path::new(cwd).join(p)).to_string_lossy().into_owned())
                         }
                         _ => None,
@@ -138,12 +145,12 @@ fn not_a_file() -> MediaFailed {
 
 fn failed_by(e: &std::io::Error) -> MediaFailed {
     match code_of(e) {
-        Some(libc::ENOENT | libc::ENOTDIR) => MediaFailed {
+        Some(errno::ENOENT | errno::ENOTDIR) => MediaFailed {
             error: "ファイルがありません（消されたか、移された）。".into(),
             not_found: true,
         },
-        Some(libc::EACCES | libc::EPERM) => failed("ファイルを読む権限がありません。"),
-        Some(libc::EISDIR) => failed("フォルダーです。"),
+        Some(errno::EACCES | errno::EPERM) => failed("ファイルを読む権限がありません。"),
+        Some(errno::EISDIR) => failed("フォルダーです。"),
         _ => failed(&format!("ファイルを読めませんでした：{e}")),
     }
 }
@@ -152,7 +159,7 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
 /// what the user attached (save_attachments), and its own folder. None when `file` is not in one of them, also when a
 /// link there points out of it. Else the file it names with the links followed, to read, or why it cannot be.
 pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, MediaFailed>> {
-    if !file.starts_with('/') {
+    if !Path::new(file).is_absolute() {
         return None;
     }
     let asked = resolve(Path::new(file));
@@ -162,7 +169,10 @@ pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, Med
         if asked == dir {
             continue;
         }
-        match tokio::try_join!(tokio::fs::canonicalize(&dir), tokio::fs::canonicalize(&asked)) {
+        match tokio::try_join!(
+            gasho_os::fs::real_path_async(&dir),
+            gasho_os::fs::real_path_async(&asked)
+        ) {
             // Also by another path of the folder: one through a link to it, or one of other letters macOS takes for it.
             Ok((real_dir, real)) if real.starts_with(&real_dir) => return Some(Ok(real)),
             // Whether a file is there is told of a path in the folder alone, one through a link out of it too, as file.get
@@ -180,7 +190,7 @@ pub async fn file_in(dirs: &[PathBuf], file: &str) -> Option<Result<PathBuf, Med
 async fn open_plain(file: &Path) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
     let fh = tokio::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .without_waiting()
         .open(file)
         .await
         .map_err(|e| failed_by(&e))?;
@@ -241,7 +251,7 @@ pub async fn read_part_as(file: &Path, mime: &str, offset: Int, length: Int) -> 
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -309,6 +319,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.not_found);
+        // These say what they are too, but are listed as files to save: not every screen draws them.
+        for (name, mime) in [
+            ("a.ico", "image/x-icon"),
+            ("a.tif", "image/tiff"),
+            ("a.tiff", "image/tiff"),
+            ("a.heic", "image/heic"),
+            ("a.heif", "image/heif"),
+            ("B.ICO", "image/x-icon"),
+            ("B.TIFF", "image/tiff"),
+            ("B.HEIC", "image/heic"),
+        ] {
+            let image = dir.path().join(name);
+            std::fs::write(&image, b"xyz").unwrap();
+            let image = image.to_str().unwrap();
+            let p = read_media_part(image, Int(1), Int(5)).await.unwrap();
+            assert_eq!((p.data.as_str(), p.mime.as_str()), ("eXo=", mime), "{name}");
+            assert_eq!(sent_file_kind(image), SentFileKind::File, "{name}");
+        }
         // Any other file is read too, as bytes only.
         for name in ["a.txt", "b.zip", "c.pdf", "d.csv", "noext"] {
             let other = dir.path().join(name);

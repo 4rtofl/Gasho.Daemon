@@ -62,14 +62,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
-use crate::log;
 use crate::media::MediaFailed;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
+use crate::util::{aside, shown_and_kept, write_log_as};
+use crate::{log, log_local};
 pub use assets::Assets;
 pub use attachments::Attachments;
 use commands::Commands;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY, READ_ONLY_2};
 use imports::{PartCtx, PartState, SCREENS_WRITE_SINCE};
 
@@ -525,7 +526,9 @@ pub fn session_of(machine: &str, v: &Value) -> Session {
                             .get("dir")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                            .unwrap_or_else(|| format!("{}/{path}", s("cwd").unwrap_or_default()));
+                            .unwrap_or_else(|| {
+                                format!("{}{}{path}", s("cwd").unwrap_or_default(), std::path::MAIN_SEPARATOR)
+                            });
                         (
                             path,
                             dir,
@@ -891,7 +894,7 @@ impl WasmPlugins {
         let id = entry.id.clone();
         let wasi = gasho_wasm_host::sandbox::wasi(
             &data_dir,
-            Arc::new(move |stream, line| log!("plugin {id} ({stream}): {line}")),
+            Arc::new(move |stream, line| log_local!("plugin {id} ({stream}): {line}")),
         )
         .map_err(|e| format!("{e:#}"))?;
         let mut store = Store::new(
@@ -972,7 +975,7 @@ impl WasmPlugins {
             slot.failed = Some((s.version, error.into(), retry));
             slot.refuse_waiting(error);
         }
-        log!("plugin {id}: its component does not run: {}", cut(&why.logged));
+        log_why(&format!("plugin {id}: its component does not run"), &why);
         if retry {
             self.restart_later(id, serial);
         }
@@ -981,7 +984,7 @@ impl WasmPlugins {
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
-        let (error, logged) = (cut(&why.said), cut(&why.logged));
+        let error = cut(&why.said);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -995,14 +998,14 @@ impl WasmPlugins {
             slot.part = None;
             if !wanted {
                 // Another version is made ready, or could not be: that one is started, not this.
-                log!("plugin {id}: the component before stopped: {logged}");
+                log_why(&format!("plugin {id}: the component before stopped"), &why);
                 drop(inner);
                 return (self.opts.changed)();
             }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its component stopped: {logged}");
+            log_why(&format!("plugin {id}: its component stopped"), &why);
             if slot.crashes.len() >= MAX_CRASHES {
                 slot.failed = Some((Some(part.version.clone()), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
@@ -1229,7 +1232,7 @@ impl WasmPlugins {
                 }
                 Ok(None) => None,
                 Err(e) => {
-                    log!("plugin {id}: session-stopped failed: {}", e.error);
+                    log!("plugin {id}: session-stopped failed: {}", aside(&e.error));
                     None
                 }
             }
@@ -1497,19 +1500,18 @@ fn visible(f: &Fail) -> String {
     if f.user {
         f.error.clone()
     } else {
-        log!("plugin: {}", f.error);
+        log!("plugin: {}", aside(&f.error));
         FAILED.into()
     }
 }
 
 async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true).mode(0o700);
     let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || b.create(&dir).map_err(|e| format!("{}: {e}", dir.display())))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String, PluginError>,)>;
@@ -1542,6 +1544,14 @@ struct Serve {
     exceeded: Arc<AtomicBool>,
 }
 
+/// Logs `what` happened, and why: what stdout has of it and what the files of the log have are cut each on its own, as
+/// the marks around what the plugin said are no characters of it.
+fn log_why(what: &str, why: &Why) {
+    let (shown, kept) = shown_and_kept(&why.logged);
+    let line = |why: &str| format!("{what}: {}", cut(why));
+    write_log_as(None, module_path!(), &line(&shown), &line(&kept));
+}
+
 impl Serve {
     /// Why it ended.
     fn why(&self, e: &wasmtime::Error) -> Why {
@@ -1566,7 +1576,10 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error.into()));
+                                // What the plugin says itself is not for the files of the log.
+                                let said = Fail::of(e).error;
+                                let logged = aside(&said);
+                                let _ = ready.send(Err(Why { said, logged }));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1580,7 +1593,7 @@ impl Serve {
                     let mut run = std::pin::pin!(async {
                         match lifecycle.call_run(a).await? {
                             Ok(()) => {}
-                            Err(e) => log!("plugin: run failed: {}", Fail::of(e).error),
+                            Err(e) => log!("plugin: run failed: {}", aside(Fail::of(e).error)),
                         }
                         Ok::<_, wasmtime::Error>(())
                     });
@@ -1763,7 +1776,7 @@ impl Serve {
 /// What a part asked of a screen, as the protocol has it; none (and a line of the log) when it is not that.
 fn screen_actions(actions: Vec<Value>) -> Option<Vec<PluginScreenAction>> {
     serde_json::from_value(Value::Array(actions))
-        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {e}"))
+        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {}", aside(e)))
         .ok()
 }
 
@@ -1880,18 +1893,6 @@ impl PartHost for CheckHost {
     }
 }
 
-/// The most memory this process has had, in bytes.
-fn max_rss() -> u64 {
-    // SAFETY: getrusage fills the struct it is given.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
-        return 0;
-    }
-    let rss = u64::try_from(u.ru_maxrss).unwrap_or(0);
-    // Bytes on macOS, KiB on Linux.
-    if cfg!(target_os = "macos") { rss } else { rss * 1024 }
-}
-
 /// `gasho-daemon wasm-check <component.wasm> [count]`: runs a component as a daemon part, in a folder of its own that is
 /// removed after, calls its method "echo" and draws its view "ok", and says what it answered and how much memory it
 /// took (the most this process had, before and after `count` parts, 1 when absent). For CI and a Mac with System
@@ -1909,7 +1910,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let before = max_rss();
+    let before = gasho_os::machine::max_memory();
     let r = rt.block_on(async {
         let bytes = Arc::new(bytes);
         let github = Arc::new(GitHubProxy::new("gh".into()));
@@ -1993,7 +1994,7 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
         plugins.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });
-    let after = max_rss();
+    let after = gasho_os::machine::max_memory();
     let _ = std::fs::remove_dir_all(&dir);
     let mut out = r?;
     out["parts"] = json!(count.max(1));
@@ -2003,5 +2004,5 @@ pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

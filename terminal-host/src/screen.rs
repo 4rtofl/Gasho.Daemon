@@ -20,6 +20,7 @@ pub fn key_bytes(key: &str, app_cursor: bool) -> Result<String, String> {
         "Esc" => Some("\x1b"),
         "Backspace" => Some("\x7f"),
         "Tab" => Some("\t"),
+        "Shift Tab" => Some("\x1b[Z"),
         "Space" => Some(" "),
         _ => None,
     };

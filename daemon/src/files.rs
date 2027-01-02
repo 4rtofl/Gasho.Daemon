@@ -15,7 +15,10 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{EUC_JP, Encoding, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE};
-use gasho_protocol::{DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileStamp, Int};
+use gasho_os::errno;
+use gasho_protocol::{
+    DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileContentOtherImage, FileStamp, Int,
+};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
@@ -55,6 +58,16 @@ fn image_type(rel: &str) -> Option<&'static str> {
     })
 }
 
+/// Images that not every screen draws (Chromium draws neither), by their extension: FileContent's `other_image`.
+fn other_image_type(rel: &str) -> Option<&'static str> {
+    Some(match extname(rel).to_lowercase().as_str() {
+        ".tif" | ".tiff" => "image/tiff",
+        ".heic" => "image/heic",
+        ".heif" => "image/heif",
+        _ => return None,
+    })
+}
+
 /// Why something could not be done, for the person who asked. `conflict`: see write_file_at.
 #[derive(Debug, PartialEq)]
 pub struct Failed {
@@ -71,7 +84,7 @@ fn fail(error: impl Into<String>) -> Failed {
 
 /// The errno of an error of the file system.
 pub fn code_of(e: &std::io::Error) -> Option<i32> {
-    e.raw_os_error()
+    errno::of(e)
 }
 
 /// `Math.round(stats.mtimeMs)`.
@@ -96,7 +109,11 @@ pub fn rel_path_problem(rel: &str) -> Option<&'static str> {
     if rel.is_empty() {
         return None;
     }
-    if rel.starts_with('/') || rel.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+    if rel.starts_with('/')
+        || rel
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == ".." || gasho_os::fs::bad_name(p))
+    {
         return Some("セッションのフォルダーの中のパスを指定してください。");
     }
     None
@@ -110,7 +127,7 @@ pub fn file_name_problem(name: &str) -> Option<&'static str> {
     if name != js::trim(name) {
         return Some("ファイルの名前の前後に空白は使えません。");
     }
-    if name == "." || name == ".." || name.contains('/') {
+    if name == "." || name == ".." || gasho_os::fs::bad_name(name) {
         return Some("この名前は使えません。");
     }
     if name.chars().any(char::is_control) {
@@ -130,9 +147,9 @@ fn shown(rel: &str) -> &str {
 /// Why `rel` could not be reached, in words.
 fn access_error(e: &std::io::Error, rel: &str) -> String {
     match code_of(e) {
-        Some(libc::ENOENT | libc::ENOTDIR) => format!("見つかりません：{}", shown(rel)),
-        Some(libc::EACCES | libc::EPERM) => format!("読む権限がありません：{}", shown(rel)),
-        Some(libc::ELOOP) => format!("リンクがループしています：{rel}"),
+        Some(errno::ENOENT | errno::ENOTDIR) => format!("見つかりません：{}", shown(rel)),
+        Some(errno::EACCES | errno::EPERM) => format!("読む権限がありません：{}", shown(rel)),
+        Some(errno::ELOOP) => format!("リンクがループしています：{rel}"),
         _ => format!("読めませんでした：{e}"),
     }
 }
@@ -140,10 +157,10 @@ fn access_error(e: &std::io::Error, rel: &str) -> String {
 /// Why a file could not be written, in words.
 fn write_error(e: &std::io::Error, rel: &str) -> String {
     match code_of(e) {
-        Some(libc::EACCES | libc::EPERM) => format!("書き込む権限がありません：{rel}"),
-        Some(libc::EROFS) => format!("読み取り専用のファイルシステムです：{rel}"),
-        Some(libc::ENOSPC | libc::EDQUOT) => "ディスクの空きが足りません。".into(),
-        Some(libc::EISDIR) => format!("フォルダーです：{rel}"),
+        Some(errno::EACCES | errno::EPERM) => format!("書き込む権限がありません：{rel}"),
+        Some(errno::EROFS) => format!("読み取り専用のファイルシステムです：{rel}"),
+        Some(errno::ENOSPC | errno::EDQUOT) => "ディスクの空きが足りません。".into(),
+        Some(errno::EISDIR) => format!("フォルダーです：{rel}"),
         _ => format!("保存できませんでした：{e}"),
     }
 }
@@ -154,14 +171,14 @@ async fn locate(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf), Failed> {
     if let Some(problem) = rel_path_problem(rel) {
         return Err(fail(problem));
     }
-    let base = tokio::fs::canonicalize(root)
+    let base = gasho_os::fs::real_path_async(root)
         .await
         .map_err(|_| fail(format!("セッションのフォルダーがありません：{}", root.display())))?;
     let mut target = base.clone();
     for part in rel.split('/').filter(|p| !p.is_empty()) {
         target.push(part);
     }
-    let real = tokio::fs::canonicalize(&target)
+    let real = gasho_os::fs::real_path_async(&target)
         .await
         .map_err(|e| fail(access_error(&e, rel)))?;
     if !is_inside(&real, &base) {
@@ -379,7 +396,7 @@ async fn describe(dir: &Path, name: &str, ft: std::fs::FileType, base: &Path) ->
     let full = dir.join(name);
     if ft.is_symlink() {
         let target = async {
-            let real = tokio::fs::canonicalize(&full).await?;
+            let real = gasho_os::fs::real_path_async(&full).await?;
             let st = tokio::fs::metadata(&real).await?;
             Ok::<_, std::io::Error>((real, st))
         };
@@ -434,7 +451,7 @@ pub async fn list_dir(root: &Path, rel: &str) -> Result<DirListing, Failed> {
     let (real, base) = locate(root, rel).await?;
     let mut rd = match tokio::fs::read_dir(&real).await {
         Ok(rd) => rd,
-        Err(e) if code_of(&e) == Some(libc::ENOTDIR) => return Err(fail(format!("フォルダーではありません：{rel}"))),
+        Err(e) if code_of(&e) == Some(errno::ENOTDIR) => return Err(fail(format!("フォルダーではありません：{rel}"))),
         Err(e) => return Err(fail(access_error(&e, rel))),
     };
     let mut found = Vec::new();
@@ -474,12 +491,7 @@ pub async fn list_dir(root: &Path, rel: &str) -> Result<DirListing, Failed> {
 
 /// Whether this process may write `file` (`fs.access(file, W_OK)`).
 fn writable(file: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: access(2) reads the NUL-terminated path, which lives until it returns.
-    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    gasho_os::fs::can_write(file)
 }
 
 /// The file `rel` inside the session's folder `root` (see FileContent), its text read in `encoding` (file.get's).
@@ -501,7 +513,8 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         return Err(fail(format!("ふつうのファイルではないので、開けません：{rel}")));
     }
     let mime = image_type(rel);
-    let limit = if mime.is_some() {
+    let other_mime = other_image_type(rel);
+    let limit = if mime.or(other_mime).is_some() {
         MAX_IMAGE_BYTES
     } else {
         MAX_TEXT_BYTES
@@ -512,6 +525,7 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         hash: None,
         image: None,
         mtime: Int(mtime_ms(&st)),
+        other_image: None,
         path: rel.into(),
         size: Int(st.len() as i64),
         text: None,
@@ -532,12 +546,24 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         return Ok(known);
     }
     known.hash = Some(sha256(&bytes));
+    let data = || base64::engine::general_purpose::STANDARD.encode(&bytes);
     if let Some(mime) = mime {
         known.image = Some(FileContentImage {
             mime: mime.into(),
-            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            data: data(),
         });
         return Ok(known);
+    }
+    if let Some(mime) = other_mime {
+        known.other_image = Some(FileContentOtherImage {
+            mime: mime.into(),
+            data: data(),
+        });
+        // The rest is said as of any file, for a screen that does not know `other_image`.
+        if bytes.len() > MAX_TEXT_BYTES {
+            known.too_large = Some(true);
+            return Ok(known);
+        }
     }
     let Some(asked) = asked else {
         match decode_text(&bytes) {
@@ -609,7 +635,7 @@ pub async fn write_file_at(
                 _ if e.kind() == ErrorKind::AlreadyExists => {
                     format!("同じ名前のファイルかフォルダーが、すでにあります：{rel}")
                 }
-                Some(libc::ENOTDIR) => format!("フォルダーではありません：{parent}"),
+                Some(errno::ENOTDIR) => format!("フォルダーではありません：{parent}"),
                 _ => write_error(&e, rel),
             }));
         }
@@ -653,7 +679,7 @@ pub async fn write_file_at(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -703,6 +729,63 @@ mod tests {
         assert_eq!(decode_text(b"\xef\xbb\xbfhi").as_deref(), Some("\u{feff}hi"));
         assert_eq!(decode_text(b"a\0b"), None);
         assert_eq!(decode_text(b"\xff"), None);
+    }
+
+    #[tokio::test]
+    async fn images_are_sent_with_their_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.JPEG", "image/jpeg"),
+            ("a.gif", "image/gif"),
+            ("a.webp", "image/webp"),
+            ("a.avif", "image/avif"),
+            ("a.bmp", "image/bmp"),
+            ("a.ico", "image/x-icon"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name, None).await.unwrap();
+            let image = f.image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.other_image, f.binary), (None, None), "{name}");
+        }
+    }
+
+    // A screen that does not know `otherImage` goes on saying what it said of the file, that it is not text, or is too
+    // large for one: Chromium draws neither.
+    #[tokio::test]
+    async fn a_tiff_or_a_heic_is_sent_apart_from_the_images_every_screen_draws() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.tif", "image/tiff"),
+            ("a.tiff", "image/tiff"),
+            ("a.heic", "image/heic"),
+            ("a.heif", "image/heif"),
+            ("B.TIF", "image/tiff"),
+            ("B.TIFF", "image/tiff"),
+            ("B.HEIC", "image/heic"),
+            ("B.HEIF", "image/heif"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name, None).await.unwrap();
+            let image = f.other_image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.image, f.binary, f.too_large), (None, Some(true), None), "{name}");
+        }
+        for (name, size) in [("most.tiff", MAX_IMAGE_BYTES), ("more.tiff", MAX_IMAGE_BYTES + 1)] {
+            std::fs::write(tmp.path().join(name), vec![0; size]).unwrap();
+        }
+        std::fs::write(tmp.path().join("text.tiff"), "text").unwrap();
+        let f = read_file_at(tmp.path(), "text.tiff", None).await.unwrap();
+        assert_eq!((f.other_image.is_some(), f.text.as_deref()), (true, Some("text")));
+        let f = read_file_at(tmp.path(), "most.tiff", None).await.unwrap();
+        assert_eq!(
+            (f.other_image.is_some(), f.binary, f.too_large),
+            (true, None, Some(true))
+        );
+        let f = read_file_at(tmp.path(), "more.tiff", None).await.unwrap();
+        assert_eq!((f.other_image, f.binary, f.too_large), (None, None, Some(true)));
     }
 
     #[tokio::test]

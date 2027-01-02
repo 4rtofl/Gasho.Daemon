@@ -7,7 +7,7 @@ name = "gasho-protocol"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The types of Gasho's protocol, made from its TypeScript; kept here until 4rtofl/Gasho.Hub#2 moves the protocol to Gasho.Hub"
+description = "The types of Gasho's protocol, made from its TypeScript (schema/protocol.ts)"
 
 [dependencies]
 regress = "0.10"

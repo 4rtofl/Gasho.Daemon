@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::process;
 use serde_json::{Map, Value, json};
 
 use super::limits;
@@ -141,8 +142,7 @@ fn auth_login(account: &Account, input: &mut dyn BufRead, out: &mut dyn Write) -
 }
 
 fn alive(pid: i64) -> bool {
-    // SAFETY: kill(2) with no signal only asks whether the process is there.
-    pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+    i32::try_from(pid).is_ok_and(process::is_alive)
 }
 
 /// `claude agents --json`: the sessions whose process runs.
@@ -216,12 +216,18 @@ fn control_answer(request: &Value) -> Value {
                 .iter()
                 .map(|&a| {
                     let (id, name) = model_of(Some(a));
+                    let fast = !without_fast(&name);
                     let (name, description) = match a {
                         "default" => ("Default (recommended)".into(), format!("{name} · モックのモデル")),
                         _ => (name, "モックのモデル".into()),
                     };
-                    json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
-                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] })
+                    let mut model = json!({ "value": a, "resolvedModel": id, "displayName": name, "description": description,
+                            "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] });
+                    // Claude Code leaves it out of a model without fast mode.
+                    if fast {
+                        model["supportsFastMode"] = json!(true);
+                    }
+                    model
                 })
                 .collect();
             json!({ "commands": [], "models": models })
@@ -269,6 +275,8 @@ fn print_mode(args: &[String]) -> i32 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
     pub resume: Option<String>,
+    /// The id of the new session.
+    pub session_id: Option<String>,
     pub fork: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -295,6 +303,7 @@ impl Args {
             };
             match flag {
                 "--resume" | "-r" => a.resume = value(),
+                "--session-id" => a.session_id = value(),
                 "--fork-session" => a.fork = true,
                 "--model" => a.model = value(),
                 "--effort" => a.effort = value(),
@@ -695,9 +704,16 @@ const REFUSED: &str = "The user doesn't want to proceed with this tool use. The 
 
 // ---- The hooks and the status line ----
 
+/// A command of Claude Code's settings, as it runs it: with `args`, a program it starts itself, else a line for a shell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hook {
+    command: String,
+    args: Option<Vec<String>>,
+}
+
 /// The hooks of `event` that match `tool`, from Claude Code's settings and from --settings: their commands and
 /// timeouts.
-pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(String, Duration)> {
+pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(Hook, Duration)> {
     let mut out = Vec::new();
     for s in settings {
         let Some(groups) = s.pointer(&format!("/hooks/{event}")).and_then(Value::as_array) else {
@@ -723,7 +739,10 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
                     continue;
                 };
                 let timeout = h.get("timeout").and_then(Value::as_u64).unwrap_or(60);
-                out.push((command.to_string(), Duration::from_secs(timeout)));
+                let args = h.get("args").and_then(Value::as_array);
+                let args = args.map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect());
+                let command = command.to_string();
+                out.push((Hook { command, args }, Duration::from_secs(timeout)));
             }
         }
     }
@@ -733,18 +752,29 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
+    output_of(process::agent_shells(command.as_ref()), input, timeout)
+}
+
+fn program(program: &str, args: &[String]) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    c.args(args);
+    c
+}
+
+/// What the first of `commands` that is there printed, as run_command gives it.
+fn output_of(commands: Vec<std::process::Command>, input: &Value, timeout: Duration) -> Option<String> {
     // One at a time: on macOS, std opens a pipe and only then marks it close-on-exec, so that a command started from
     // another thread in between would keep this one's pipes, whose ends then never come while it runs
     // (4rtofl/Gasho.Epic#1580).
     static STARTING: Mutex<()> = Mutex::new(());
     let starting = STARTING.lock().unwrap();
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", command])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child = commands.into_iter().find_map(|mut c| {
+        c.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    })?;
     drop(starting);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
@@ -815,13 +845,9 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
 }
 
 fn size() -> (usize, usize) {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    // SAFETY: TIOCGWINSZ fills `ws`.
-    let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0;
-    if ok && ws.ws_col > 0 && ws.ws_row > 0 {
-        (ws.ws_col as usize, ws.ws_row as usize)
-    } else {
-        (50, 50)
+    match gasho_os::tty::size() {
+        Some((cols, rows)) if rows > 0 => (cols.into(), rows.into()),
+        _ => (50, 50),
     }
 }
 
@@ -967,8 +993,10 @@ struct Tui {
     /// Fast mode is on: its `↯` by the prompt (the footer under the box here; Claude Code's documentation says only
     /// "next to the prompt").
     fast: bool,
-    /// What --permission-mode said; None when it was not given.
+    /// The permission mode, by the name --permission-mode takes; None (when that was not given) is the manual mode.
     permission_mode: Option<String>,
+    /// The mode it was in before plan mode, which it goes back to as it leaves that by itself.
+    before_plan: Option<String>,
 }
 
 /// The line under the prompt box that says the permission mode, as Claude Code 2.1.327 draws it (the forms
@@ -987,6 +1015,29 @@ fn mode_line(mode: Option<&str>) -> Option<&'static str> {
 }
 
 impl Tui {
+    /// Puts it in plan mode, or back in the mode it was in.
+    fn plan(&mut self, on: bool) {
+        if on == (self.permission_mode.as_deref() == Some("plan")) {
+            return;
+        }
+        if on {
+            self.before_plan = self.permission_mode.replace("plan".into());
+        } else {
+            self.permission_mode = self.before_plan.take();
+        }
+    }
+
+    /// Shift+Tab: the next permission mode, as Claude Code 2.1.358 goes round them.
+    fn next_mode(&mut self) {
+        let next = match self.permission_mode.as_deref().unwrap_or("manual") {
+            "manual" | "default" => "acceptEdits",
+            "acceptEdits" => "plan",
+            "plan" => "auto",
+            _ => "manual",
+        };
+        self.permission_mode = Some(next.into());
+    }
+
     /// The screen's lines, `w` columns by `h` rows; the placeholder is drawn dim.
     fn render(&self, w: usize, h: usize) -> Vec<String> {
         let rule = "─".repeat(w.saturating_sub(1).max(8));
@@ -1125,39 +1176,6 @@ impl Registry {
 
 static ENDING: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
-    ENDING.store(true, Ordering::SeqCst);
-}
-
-struct Raw(Option<libc::termios>);
-
-impl Raw {
-    fn on() -> Raw {
-        // SAFETY: tcgetattr and tcsetattr on the standard input, with a termios they fill.
-        unsafe {
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut t) != 0 {
-                return Raw(None);
-            }
-            let before = t;
-            libc::cfmakeraw(&mut t);
-            libc::tcsetattr(0, libc::TCSANOW, &t);
-            Raw(Some(before))
-        }
-    }
-}
-
-impl Drop for Raw {
-    fn drop(&mut self) {
-        if let Some(t) = self.0 {
-            // SAFETY: as in on().
-            unsafe {
-                libc::tcsetattr(0, libc::TCSANOW, &t);
-            }
-        }
-    }
-}
-
 /// A key, as gasho-daemon's terminal host sends them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Key {
@@ -1169,6 +1187,7 @@ pub enum Key {
     ClearLine,
     Up,
     Down,
+    ShiftTab,
     Other,
 }
 
@@ -1198,6 +1217,8 @@ pub fn keys_of(bytes: &[u8]) -> (Vec<Key>, Vec<u8>) {
                     (Key::Down, 3)
                 } else if seq(b"\x1b[C") || seq(b"\x1b[D") || seq(b"\x1bOC") || seq(b"\x1bOD") {
                     (Key::Other, 3)
+                } else if seq(b"\x1b[Z") {
+                    (Key::ShiftTab, 3)
                 } else if rest.len() >= 2 && rest[1] == b'[' {
                     // Another sequence: up to its final byte.
                     let end = rest[2..]
@@ -1291,6 +1312,8 @@ struct Session {
     ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// What gasho-daemon gave it for the screen tools (--mcp-config), when it did.
     screen: Option<super::screen::ScreenEnv>,
+    /// The goal /goal gave it last.
+    goal: Mutex<Option<String>>,
 }
 
 /// Work that a turn left running in the background: a command, or a subagent.
@@ -1335,9 +1358,9 @@ pub fn control_socket(home: &Path) -> Option<PathBuf> {
 
 /// Sends `req` to the control socket `file` as `gasho-daemon session …` does, and gives its answer.
 fn control_request(file: &Path, req: &Value) -> Result<Value, String> {
-    use std::os::unix::net::UnixStream;
+    use gasho_os::ipc::blocking::LocalStream;
     let mut c =
-        UnixStream::connect(file).map_err(|e| format!("gasho-daemon is not running: {}: {e}", file.display()))?;
+        LocalStream::connect(file).map_err(|e| format!("gasho-daemon is not running: {}: {e}", file.display()))?;
     let wait = Some(Duration::from_secs(10));
     let _ = c.set_read_timeout(wait);
     let _ = c.set_write_timeout(wait);
@@ -1372,7 +1395,7 @@ impl Session {
 
     /// The Reaction whose conversation this session is: that of its folder, reactions/<id>.
     fn reaction(&self) -> Option<String> {
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| gasho_os::fs::real_path(p).unwrap_or_else(|_| p.to_path_buf());
         let dir = Path::new(&self.cwd);
         let id = dir.file_name()?.to_str()?;
         (real(dir.parent()?) == real(self.reactions.as_deref()?)).then(|| id.to_string())
@@ -1426,7 +1449,10 @@ impl Session {
                 .into(),
         );
         m.insert("cwd".into(), self.cwd.clone().into());
-        m.insert("permission_mode".into(), "default".into());
+        // Its hooks call the manual mode "default".
+        let mode = self.ui.tui.lock().unwrap().permission_mode.clone();
+        let mode = mode.filter(|m| m != "manual").unwrap_or_else(|| "default".into());
+        m.insert("permission_mode".into(), mode.into());
         m.insert("hook_event_name".into(), event.into());
         m
     }
@@ -1440,10 +1466,14 @@ impl Session {
         }
         let input = Value::Object(input);
         let (tx, rx) = mpsc::channel();
-        for (command, timeout) in hooks_for(&self.settings, event, tool) {
+        for (hook, timeout) in hooks_for(&self.settings, event, tool) {
             let (tx, input) = (tx.clone(), input.clone());
             std::thread::spawn(move || {
-                if let Some(out) = run_command(&command, &input, timeout) {
+                let out = match &hook.args {
+                    Some(args) => output_of(vec![program(&hook.command, args)], &input, timeout),
+                    None => run_command(&hook.command, &input, timeout),
+                };
+                if let Some(out) = out {
                     let _ = tx.send(out);
                 }
             });
@@ -1469,6 +1499,17 @@ impl Session {
             t.lines.push(format!("❯ /{name} {args}"));
             t.lines.push(format!("  ⎿  {printed}"));
         });
+    }
+
+    /// What is switched on in the session.
+    fn switches(&self) -> scenario::Switches {
+        let tui = self.ui.tui.lock().unwrap();
+        scenario::Switches {
+            plan: tui.permission_mode.as_deref() == Some("plan"),
+            fast: Some(tui.fast),
+            goal: self.goal.lock().unwrap().clone(),
+            orchestration: self.screen.as_ref().is_some_and(|e| e.orchestration),
+        }
     }
 
     /// Runs the status line of --settings, as Claude Code does after a turn.
@@ -1516,7 +1557,7 @@ impl Session {
         let mut answer: Option<String> = None;
         // The line of the HTML that was put out last.
         let mut html: Option<String> = None;
-        let mut giving = super::orchestration::Giving::default();
+        let mut giving = super::orchestration::Giving::in_home(self.home.clone());
         let mut ended = Ended::Done;
         // The work this turn leaves running in the background.
         let mut started: Vec<Left> = Vec::new();
@@ -1539,8 +1580,8 @@ impl Session {
             let tool_id = format!("toolu_mock_{}", random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
-                    let text = scenario::answered(&text, answer.as_deref(), html.as_deref());
-                    let text = giving.told(&text);
+                    let text = giving.told(&scenario::answered(&text, answer.as_deref(), html.as_deref()));
+                    let text = self.switches().told(&text);
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -1776,6 +1817,7 @@ impl Session {
                         now_ms(),
                     );
                     self.ui.say("  ⎿  計画が承認されました");
+                    self.ui.with(|t| t.plan(false));
                     // Claude Code's PostToolUse of ExitPlanMode carries no input (permissions.rs, call_key).
                     self.hook(
                         "PostToolUse",
@@ -2011,6 +2053,8 @@ impl Session {
                         started.push(left);
                     }
                 }
+                Step::PlanMode(on) => self.ui.with(|t| t.plan(on)),
+                Step::AutoMode => self.ui.with(|t| t.permission_mode = Some("auto".into())),
                 Step::Limit(l) => {
                     let limit = limits::Claude::of(&self.transcript.lock().unwrap().model);
                     let home = self.home.as_deref();
@@ -2259,6 +2303,75 @@ enum Ended {
     Refused,
 }
 
+/// Whether the mock asks about its folder `cwd` (orchestration::UNTRUSTED_DIR). What was answered is not kept: the
+/// question can be seen again.
+fn is_untrusted(cwd: &Path) -> bool {
+    let own = super::mock_home().map(|h| h.join(super::orchestration::UNTRUSTED_DIR));
+    own.and_then(|d| gasho_os::fs::real_path(d).ok())
+        .is_some_and(|d| cwd.starts_with(d))
+}
+
+/// Claude Code's question whether to trust the folder `cwd`, of which it points out the permissions it allows, as
+/// 2.1.348 drew it (screen::trust_question reads it).
+pub(crate) fn trust_question(cwd: &str, on_yes: bool) -> Vec<String> {
+    let (no, yes) = if on_yes { (' ', '❯') } else { ('❯', ' ') };
+    format!(
+        " Accessing workspace:
+
+ {cwd}
+
+ Quick safety check: Is this a project you
+ created or one you trust? (Like your own code, a
+ well-known open source project, or work from
+ your team). If not, take a moment to review
+ what's in this folder first.
+
+ Claude Code'll be able to read, edit, and
+ execute files here.
+
+ ⚠ This folder pre-approves 2 tool permissions in
+ .claude/settings.json:
+   Bash(npm run *), Bash(git push *)
+ These will apply without asking. Only proceed if
+ you trust this configuration.
+
+ Security guide
+
+ {no} No, exit
+ {yes} Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel"
+    )
+    .lines()
+    .map(String::from)
+    .collect()
+}
+
+/// Asks whether to trust `cwd` (trust_question) until `keys` answer. Only Enter on its "Yes, …" does.
+fn is_told_to_trust(cwd: &str, keys: &mut impl Read, draw: &mut dyn FnMut(Vec<String>)) -> bool {
+    let mut on_yes = false;
+    let mut pending = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        draw(trust_question(cwd, on_yes));
+        match keys.read(&mut buf) {
+            Ok(n) if n > 0 => pending.extend_from_slice(&buf[..n]),
+            _ => return false,
+        }
+        let (pressed, rest) = keys_of(&pending);
+        pending = rest;
+        for key in pressed {
+            match key {
+                Key::Up => on_yes = false,
+                Key::Down => on_yes = true,
+                Key::Enter => return on_yes,
+                Key::Esc => return false,
+                _ => {}
+            }
+        }
+    }
+}
+
 fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
@@ -2283,7 +2396,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             }
         }
         None => {
-            let id = random_uuid();
+            let id = args.session_id.clone().unwrap_or_else(random_uuid);
             (id.clone(), transcript_file(dir, &cwd, &id))
         }
     };
@@ -2332,15 +2445,23 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             ultracode: false,
             fast: false,
             permission_mode: args.permission_mode.clone(),
+            before_plan: None,
         }),
     });
-    let _raw = Raw::on();
-    // SAFETY: the handlers only set an atomic flag.
-    unsafe {
-        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGHUP, on_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+    let _raw = gasho_os::tty::Raw::on();
+    // Before the handlers: a signal ends it while it asks.
+    if args.resume.is_none() && is_untrusted(Path::new(&cwd)) {
+        let mut draw = |lines: Vec<String>| {
+            let (w, _) = size();
+            let lines: Vec<String> = lines.iter().flat_map(|l| wrap(l, w)).collect();
+            print!("\x1b[2J\x1b[H{}", lines.join("\r\n"));
+            let _ = std::io::stdout().flush();
+        };
+        if !is_told_to_trust(&cwd, &mut std::io::stdin(), &mut draw) {
+            return Ok(());
+        }
     }
+    process::when_told(&ENDING);
     // Bracketed paste, the whole screen.
     print!("\x1b[?2004h\x1b[2J");
     ui.draw();
@@ -2370,6 +2491,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         turn: Mutex::default(),
         ending: Mutex::default(),
         screen: args.screen.clone(),
+        goal: Mutex::default(),
     });
     session.report_status();
 
@@ -2471,6 +2593,7 @@ fn on_key(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
             tui.input.pop();
         }
         Key::ClearLine => tui.input.clear(),
+        Key::ShiftTab => tui.next_mode(),
         Key::Esc => {
             if tui.busy {
                 session.cancel.store(true, Ordering::SeqCst);
@@ -2517,6 +2640,15 @@ fn submit(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
                 r.set(&status, None);
                 drop(r);
                 session.ui.say(format!("  ⎿  Session renamed to: {title}"));
+            }
+            "plan" if arg.trim().is_empty() => {
+                session.switch(|t| t.plan(true), "plan", "", "Enabled plan mode");
+            }
+            // The turn that starts on the goal is its message.
+            "goal" if !arg.trim().is_empty() => {
+                *session.goal.lock().unwrap() = scenario::goal_of(text);
+                queue.lock().unwrap().push_back(text.to_string());
+                let _ = work.send(());
             }
             "effort" if matches!(words(arg).as_slice(), ["ultracode", "on" | "off"]) => {
                 let on = words(arg)[1] == "on";
@@ -2615,7 +2747,7 @@ fn shown_lines(file: &Path) -> Vec<String> {
 }
 
 /// The line an idle mock Claude Code started with `--permission-mode` (None: without it) draws under its prompt box.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
     let tui = Tui {
         banner: Vec::new(),
@@ -2626,6 +2758,7 @@ pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
         ultracode: false,
         fast: false,
         permission_mode: permission_mode.map(String::from),
+        before_plan: None,
     };
     tui.render(50, 50).pop().unwrap_or_default()
 }
@@ -2633,7 +2766,7 @@ pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
 /// Runs the turn that answers `prompt` in a session `session_id` in `cwd`, with no hooks, whose transcript is
 /// `transcript` and whose sample files go in `files` (files/ of the mocks' folder); then the work it left in the
 /// background, to its end.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Path, prompt: &str) {
     let dir = transcript.parent().unwrap();
     let s = Arc::new(Session {
@@ -2647,6 +2780,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
                 ultracode: false,
                 fast: false,
                 permission_mode: None,
+                before_plan: None,
             }),
         }),
         registry: Mutex::new(Registry {
@@ -2672,14 +2806,15 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
         turn: Mutex::default(),
         ending: Mutex::default(),
         screen: None,
+        goal: Mutex::default(),
     });
     s.run_turn(prompt);
     s.finish();
 }
 
+#[cfg(all(test, unix))]
 impl Session {
     /// Waits for the work the turns left in the background to end.
-    #[cfg(test)]
     fn finish(&self) {
         let ending: Vec<_> = self.ending.lock().unwrap().drain(..).collect();
         for h in ending {
@@ -2688,7 +2823,7 @@ impl Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -2713,6 +2848,12 @@ mod tests {
             assert_eq!(model_of(Some(&m.value)).1, m.display_name);
             assert!(m.effort_levels.is_some());
         }
+        // An input's `fast` goes by it (busy.rs, model_without_fast).
+        let fast = catalog.iter().filter(|m| m.fast == Some(true));
+        assert_eq!(
+            fast.map(|m| m.value.as_str()).collect::<Vec<_>>(),
+            ["default", "opus", "fable"]
+        );
     }
 
     #[test]
@@ -2785,6 +2926,7 @@ mod tests {
             ultracode: false,
             fast: false,
             permission_mode: None,
+            before_plan: None,
         }
     }
 
@@ -2889,7 +3031,7 @@ mod tests {
 
     #[test]
     fn keys_are_read_as_the_terminal_host_sends_them() {
-        let (keys, rest) = keys_of("あ\x1b[200~a\rb\x1b[201~\r\x1b\x1b[A\x7f\x15".as_bytes());
+        let (keys, rest) = keys_of("あ\x1b[200~a\rb\x1b[201~\r\x1b\x1b[A\x1b[Z\x7f\x15".as_bytes());
         assert_eq!(
             keys,
             vec![
@@ -2898,6 +3040,7 @@ mod tests {
                 Key::Enter,
                 Key::Esc,
                 Key::Up,
+                Key::ShiftTab,
                 Key::Backspace,
                 Key::ClearLine
             ]
@@ -2927,6 +3070,8 @@ mod tests {
         assert_eq!(a.permission_mode.as_deref(), Some("manual"));
         assert_eq!(a.settings.unwrap()["statusLine"]["command"], "s");
         assert_eq!(model_of(Some("sonnet")).0, "claude-sonnet-5-5");
+        let new = Args::of(&["--session-id".into(), "abc".into()]);
+        assert_eq!((new.session_id.as_deref(), new.resume), (Some("abc"), None));
     }
 
     #[test]
@@ -2936,7 +3081,11 @@ mod tests {
             json!({ "hooks": { "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "b" }] }] } }),
         ];
         let found = hooks_for(&settings, "PermissionRequest", Some("Bash"));
-        assert_eq!(found, vec![("a".to_string(), Duration::from_secs(3600))]);
+        let a = Hook {
+            command: "a".into(),
+            args: None,
+        };
+        assert_eq!(found, vec![(a, Duration::from_secs(3600))]);
         assert_eq!(
             hooks_for(&settings, "PermissionRequest", Some("AskUserQuestion")).len(),
             2
@@ -3055,6 +3204,13 @@ mod tests {
                 "error.md",
                 "figures.md",
                 "files.md",
+                "g2-choose.md",
+                "g2-draw.md",
+                "g2-live.md",
+                "g2-move.md",
+                "g2-solid.md",
+                "g2-sound.md",
+                "g2-wrong.md",
                 "handoff.md",
                 "html-blocked.md",
                 "html-lost.md",
@@ -3062,6 +3218,7 @@ mod tests {
                 "html-plan.md",
                 "html.md",
                 "images.md",
+                "leave-plan.md",
                 "limit-near.md",
                 "limit.md",
                 "long.md",
@@ -3072,6 +3229,7 @@ mod tests {
                 "orchestrate-near.md",
                 "orchestrate-read.md",
                 "orchestrate-stop.md",
+                "orchestrate-trust.md",
                 "orchestrate-worktree.md",
                 "plain.md",
                 "plan.md",
@@ -3082,6 +3240,7 @@ mod tests {
                 "screen.md",
                 "steps.md",
                 "subagent.md",
+                "switches.md",
                 "turn-ask.md",
                 "turn-done.md",
                 "wait.md"
@@ -3129,6 +3288,7 @@ mod tests {
             turn: Mutex::default(),
             ending: Mutex::default(),
             screen: None,
+            goal: Mutex::default(),
         })
     }
 
@@ -3191,6 +3351,80 @@ mod tests {
     }
 
     /// The transcript's records.
+    // 4rtofl/Gasho.Daemon#585
+    #[test]
+    fn plan_and_a_goal_are_switched_as_claude_codes_and_told_and_plan_is_left_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooked = dir.path().join("prompts.jsonl");
+        let hook = json!({ "type": "command", "command": format!("cat >> '{0}'; echo >> '{0}'", hooked.display()) });
+        let mut session = Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap();
+        session
+            .settings
+            .push(json!({ "hooks": { "UserPromptSubmit": [{ "hooks": [hook] }] } }));
+        let s = Arc::new(session);
+        let (queue, (work, _rx)) = (Mutex::new(VecDeque::new()), mpsc::channel());
+        let send = |text: &str| {
+            assert!(!submit(&s, &queue, &work, text));
+            let next = queue.lock().unwrap().pop_front();
+            if let Some(prompt) = next {
+                s.run_turn(&prompt);
+            }
+            said(dir.path()).last().cloned().unwrap_or_default()
+        };
+        let shown = || permission_mode_shown(&screen_of(&s.ui.tui.lock().unwrap()).plain);
+
+        let first = send("/mock:switches");
+        assert!(
+            first.contains("- Plan：オフ\n- Fast：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし"),
+            "{first}"
+        );
+        // Shift+Tab goes round the modes, and /plan goes to plan mode from any.
+        let round: Vec<_> = (0..4)
+            .map(|_| {
+                on_key(&s, &queue, &work, Key::ShiftTab);
+                shown().unwrap()
+            })
+            .collect();
+        assert_eq!(round, ["acceptEdits", "plan", "auto", "manual"]);
+        on_key(&s, &queue, &work, Key::ShiftTab);
+        send("/plan");
+        assert_eq!(shown(), Some("plan"));
+        send("/goal 試験をすべて通す");
+        let then = send("/mock:switches");
+        assert!(
+            then.contains("- Plan：オン\n- Fast：オフ\n- ゴール：試験をすべて通す"),
+            "{then}"
+        );
+        // Back in the mode it was in before.
+        let left = send("/mock:leave-plan");
+        assert!(left.contains("- Plan：オフ"), "{left}");
+        assert_eq!(shown(), Some("acceptEdits"));
+        send("/mock:switches");
+
+        // Its hooks say the mode, which is how gasho-daemon hears of it without the screen.
+        let text = std::fs::read_to_string(&hooked).unwrap();
+        let heard: Vec<(String, String)> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|v| {
+                let s = |k: &str| v[k].as_str().unwrap().to_string();
+                (s("prompt"), s("permission_mode"))
+            })
+            .collect();
+        let of = |prompt: &str, mode: &str| (prompt.to_string(), mode.to_string());
+        assert_eq!(
+            heard,
+            [
+                of("/mock:switches", "default"),
+                of("/goal 試験をすべて通す", "plan"),
+                of("/mock:switches", "plan"),
+                of("/mock:leave-plan", "plan"),
+                of("/mock:switches", "acceptEdits"),
+            ]
+        );
+    }
+
     fn records(dir: &Path) -> Vec<Value> {
         std::fs::read_to_string(dir.join("t.jsonl"))
             .unwrap()
@@ -4025,5 +4259,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         session_in(dir.path(), None).run_turn("/mock:orchestrate-ask");
         assert_eq!(said(dir.path()).pop().unwrap(), NO_TOOLS_TEXT);
+    }
+
+    // 4rtofl/Gasho.Daemon#611, 10
+    #[test]
+    fn it_asks_whether_to_trust_a_folder_as_claude_code_does_and_goes_on_only_when_told_to() {
+        let draw = |on_yes: bool| {
+            let lines = trust_question("/s/mock-agents/untrusted/website", on_yes);
+            crate::screen::trust_question(&lines.join("\n")).expect("the question of Claude Code")
+        };
+        let (no, yes) = (draw(false), draw(true));
+        assert!(!no.on_yes && no.yes_below && yes.on_yes);
+        assert!(no.warnings[0].contains("pre-approves 2 tool permissions"), "{no:?}");
+        assert_eq!(no.warnings, yes.warnings);
+
+        let told = |keys: &[u8]| {
+            let mut drawn = 0;
+            let trusted = is_told_to_trust("/w", &mut &keys[..], &mut |_| drawn += 1);
+            (trusted, drawn)
+        };
+        // What gasho-daemon presses to trust it, and everything else.
+        assert!(told(b"\x1b[B\r").0);
+        for no in [&b"\r"[..], b"\x1b[B\x1b[A\r", b"\x03", b""] {
+            assert!(!told(no).0, "{no:?}");
+        }
+        assert!(told(b"\x1b[B").1 > 1, "the cursor is drawn where it went");
+    }
+
+    // 4rtofl/Gasho.Daemon#611: only such a session gives work in another folder without the person's permission.
+    #[test]
+    fn a_step_puts_the_session_in_auto_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:orchestrate-trust");
+        let shown = screen_of(&s.ui.tui.lock().unwrap()).plain;
+        assert_eq!(permission_mode_shown(&shown), Some("auto"));
     }
 }

@@ -6,7 +6,7 @@
 // conversationFacts and pastConversations of transcript.ts. Codex's are its threads (codex_sessions.rs), listed with
 // them here.
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::LazyLock;
 
 use gasho_protocol::{AgentKind, Int, PastConversation};
@@ -143,7 +143,7 @@ pub async fn conversation_facts(file: &Path) -> std::io::Result<Option<Conversat
     let Some(cwd) = all
         .iter()
         .filter_map(|r| r.get("cwd").and_then(Value::as_str))
-        .find(|c| c.starts_with('/'))
+        .find(|c| Path::new(c).is_absolute())
         .map(String::from)
     else {
         return Ok(None);
@@ -251,10 +251,10 @@ pub fn in_folder(cwd: &str, folder: &str, subfolders: bool) -> bool {
     if cwd == folder {
         return true;
     }
-    let prefix = if folder.ends_with('/') {
+    let prefix = if folder.ends_with(MAIN_SEPARATOR) {
         folder.to_string()
     } else {
-        format!("{folder}/")
+        format!("{folder}{MAIN_SEPARATOR}")
     };
     subfolders && cwd.starts_with(&prefix)
 }
@@ -287,12 +287,15 @@ pub fn merged(mut claude: Vec<PastConversation>, codex: Vec<PastConversation>, l
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::here;
     use serde_json::json;
 
     #[tokio::test]
     async fn past_conversations_a_folders_by_the_folder_their_records_give_the_latest_first_with_their_name_or_title() {
         let tmp = tempfile::tempdir().unwrap();
         let claude = tmp.path();
+        let app = &*here("/w/app");
+        let (web, beside) = (&*here("/w/app/web"), &*here("/w/app-x"));
         let write = |folder: &str, id: &str, records: Vec<Value>, mtime: u64| {
             let dir = claude.join("projects").join(project_dir_name(folder));
             std::fs::create_dir_all(&dir).unwrap();
@@ -308,46 +311,46 @@ mod tests {
         };
         let said = |cwd: &str, text: &str| json!({ "type": "user", "cwd": cwd, "message": { "role": "user", "content": text } });
         write(
-            "/w/app",
+            app,
             "named",
             vec![
-                said("/w/app", "最初の発言"),
+                said(app, "最初の発言"),
                 json!({ "type": "ai-title", "aiTitle": "題" }),
                 json!({ "type": "custom-title", "customTitle": "付けた名前" }),
             ],
             100,
         );
         write(
-            "/w/app",
+            app,
             "titled",
             vec![
-                said("/w/app", "最初の発言"),
+                said(app, "最初の発言"),
                 json!({ "type": "ai-title", "aiTitle": "Claude Code の題" }),
             ],
             300,
         );
         write(
-            "/w/app",
+            app,
             "untitled",
             vec![
-                json!({ "type": "user", "cwd": "/w/app", "isMeta": true, "message": { "content": "<command-name>/x</command-name>" } }),
-                said("/w/app", "<b>直して</b> ください"),
+                json!({ "type": "user", "cwd": app, "isMeta": true, "message": { "content": "<command-name>/x</command-name>" } }),
+                said(app, "<b>直して</b> ください"),
             ],
             200,
         );
-        write("/w/app/web", "inside", vec![said("/w/app/web", "画面")], 400);
+        write(web, "inside", vec![said(web, "画面")], 400);
         // "/w/app-x" has the same directory name as "/w/app/x": its records tell them apart.
-        write("/w/app-x", "other", vec![said("/w/app-x", "別の worktree")], 500);
+        write(beside, "other", vec![said(beside, "別の worktree")], 500);
         write(
-            "/w/app",
+            app,
             "empty",
-            vec![json!({ "type": "file-history-snapshot", "cwd": "/w/app" })],
+            vec![json!({ "type": "file-history-snapshot", "cwd": app })],
             600,
         );
-        write("/w/app", "running", vec![said("/w/app", "動いている")], 700);
+        write(app, "running", vec![said(app, "動いている")], 700);
 
         let open: HashSet<String> = ["running".to_string()].into();
-        let top = past_conversations(claude, "/w/app", false, &open, HISTORY_LIMIT).await;
+        let top = past_conversations(claude, app, false, &open, HISTORY_LIMIT).await;
         assert_eq!(
             top.iter()
                 .map(|c| (c.session_id.as_str(), c.title.as_deref().unwrap_or("")))
@@ -358,12 +361,13 @@ mod tests {
                 ("named", "付けた名前"),
             ]
         );
-        let all = past_conversations(claude, "/w/app", true, &open, HISTORY_LIMIT).await;
+        let all = past_conversations(claude, app, true, &open, HISTORY_LIMIT).await;
         assert_eq!(
             all.iter()
                 .map(|c| format!("{} {}", c.session_id, c.cwd))
                 .collect::<Vec<_>>(),
-            ["inside /w/app/web", "titled /w/app", "untitled /w/app", "named /w/app"]
+            [("inside", web), ("titled", app), ("untitled", app), ("named", app)]
+                .map(|(id, cwd)| format!("{id} {cwd}"))
         );
         assert_eq!(all[0].last_activity_at, Int(400_000));
     }
@@ -371,7 +375,7 @@ mod tests {
     #[tokio::test]
     async fn a_folder_with_a_long_path_has_its_conversations_and_not_those_of_folders_cut_to_the_same_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let folder = format!("/w/{}", "long/".repeat(50)).trim_end_matches('/').to_string();
+        let folder = here(format!("/w/{}", "long/".repeat(50)).trim_end_matches('/'));
         // As Claude Code 2.1.357 names it: the first 200 characters, "-", and a hash of the whole path.
         let name = project_dir_name(&folder);
         let cut = &name[..200];
@@ -382,7 +386,7 @@ mod tests {
             std::fs::write(dir.join(format!("{id}.jsonl")), format!("{said}\n")).unwrap();
         };
         write("i537gd", "own", &folder);
-        write("k2m9xa", "inside", &format!("{folder}/web"));
+        write("k2m9xa", "inside", &format!("{folder}{MAIN_SEPARATOR}web"));
         write("p04zrt", "other", &format!("{folder}-2"));
         for (subfolders, expected) in [(false, &["own"][..]), (true, &["inside", "own"][..])] {
             let mut ids: Vec<String> =
