@@ -63,6 +63,12 @@ for (const item of items) {
       let error: string | undefined;
       try {
         measures = await ITEMS[item]!(impl, config);
+        // A value that cannot be is a failure, not a measurement: nothing of a run with one is kept.
+        const bad = Object.entries(measures).filter(([k, v]) => !Number.isFinite(v) || v < 0 || (/(Kb|Bytes|MBps)$/.test(k) && v === 0));
+        if (bad.length) {
+          measures = {};
+          throw new Error(`invalid values: ${bad.map(([k, v]) => `${k}=${v}`).join(", ")}`);
+        }
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);
       }

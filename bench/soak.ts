@@ -43,8 +43,10 @@ interface Sample {
 const samples: Sample[] = [];
 const errors: string[] = [];
 const WATCHED = ["daemonPssKb", "fds", "threads", "hosts", "hostsPssKb"] as const;
+const slopesNow = () => Object.fromEntries(WATCHED.map((k) => [`${k}PerHour`, slope(samples.map((x) => x.hours), samples.map((x) => x[k]))]));
+const save = (done: boolean, more: object = {}) => fs.writeFileSync(out, `${JSON.stringify({ impl, hours, done, samples, slopes: slopesNow(), errors, ...more }, null, 2)}\n`);
 
-await withDaemon(impl, {}, async (d, hub) => {
+const main = () => withDaemon(impl, {}, async (d, hub) => {
   const ids = await mixedSetup(d, hub);
   const started = Date.now();
   let next = started;
@@ -91,13 +93,21 @@ await withDaemon(impl, {}, async (d, hub) => {
         abnormalExits: exits,
       };
       samples.push(s);
-      const slopes = Object.fromEntries(WATCHED.map((k) => [`${k}PerHour`, slope(samples.map((x) => x.hours), samples.map((x) => x[k]))]));
-      fs.writeFileSync(out, `${JSON.stringify({ impl, hours, samples, slopes, errors }, null, 2)}\n`);
+      save(false);
       console.log(JSON.stringify(s));
     }
     await sleep(100);
   }
+  save(true, { rounds, failedRounds: failed, abnormalExits: exits });
 });
+try {
+  await main();
+} catch (e) {
+  // Not even started (or lost for good): say so, with what was sampled.
+  save(true, { failed: String(e instanceof Error ? e.message : e).slice(0, 2000) });
+  console.error(`soak failed: ${e instanceof Error ? e.message : e}`);
+  process.exit(1);
+}
 
 const slopes = WATCHED.map((k) => `| ${k} | ${samples[0]?.[k]} | ${samples.at(-1)?.[k]} | ${slope(samples.map((x) => x.hours), samples.map((x) => x[k])).toFixed(2)} |`);
 const last = samples.at(-1);

@@ -2,102 +2,222 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Measures building each implementation of a table of commands (build.json): the first build with no build cache, the
-// build after a one-line change, and checking only: time, CPU time and the largest memory (of the command's cgroup).
-// The dependencies are fetched before. The commands put their caches in $BENCH_CACHE, a new folder for each run.
+// Measures building the implementations of a table of commands (build.json), the dependencies fetched before: the first
+// build of the release and of the development profile, the build after a one-line change (in a leaf, a central and a
+// type-defining file) and checking only, each with its time, CPU time and largest memory (memory.peak of the command's
+// cgroup). Each starts with empty caches, cargo's, Zig's and Blood's all under $CACHE. The Rust crates that Zig and
+// Blood use as glue (with wasm-shim) are built and measured apart, so that the tables give both with and without them;
+// for the Rust version, its own crates with the dependencies already built. All run with the same jobs and CPUs.
 //
-//   node bench/build.ts [--table bench/build.json] [--only <name>,…] [--runs 3] [--out <file>]
+//   node bench/build.ts --src rust=<worktree> --src zig=<worktree> --src blood=<worktree> [--only <entry>,…]
+//                       [--runs 5] [--profiles release,dev,check] [--edits leaf,central,types] --out <file>
 //
-// An entry: { "dir": folder of the sources (from the table's folder), "fetch"?, "build", "check"?, "touch": a source
-// file of dir that a comment line is added to, and taken away again }.
-import { spawnSync } from "node:child_process";
+// With an existing --out, the entries' runs that ended are not measured again. A file that is changed is put back also
+// when a build fails or the measurement is stopped.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
-import { median } from "./lib/stats.ts";
+import { buildEnv, CACHE_ROOT, cleanEnv, CPUS, git, JOBS, MEMORY_MAX, type Measured, readJson, run, stopAllScopes, writeJson } from "./lib/sh.ts";
 
-interface Entry {
-  dir: string;
+export interface Edit {
+  file: string;
+  find: string;
+  replace: string;
+}
+
+export interface Entry {
+  src: "rust" | "zig" | "blood";
+  cwd?: string;
   fetch?: string;
-  build: string;
+  /** Remove these of the source before each build from empty (outputs the build puts beside the sources). */
+  clean?: string[];
+  glueRelease?: string;
+  glueDev?: string;
+  libRelease?: string;
+  libDev?: string;
+  release?: string;
+  dev?: string;
   check?: string;
-  touch: string;
+  ownClean?: string;
+  /** The entry whose dev and check are the same commands. */
+  sameDevAndCheck?: string;
+}
+
+export interface Table {
+  edits: Record<string, Record<string, Edit>>;
+  entries: Record<string, Entry>;
+}
+
+export type Step = Partial<Measured> & { error?: string };
+
+export interface BuildResult {
+  jobs: number;
+  cpus: string;
+  memoryMax: string;
+  sources: Record<string, { dir: string; commit: string }>;
+  runs: Record<string, Record<string, { done: boolean; steps: Record<string, Step> }>>;
 }
 
 const { values } = parseArgs({
-  options: { table: { type: "string", default: path.join(import.meta.dirname, "build.json") }, only: { type: "string" }, runs: { type: "string", default: "3" }, out: { type: "string" } },
+  options: {
+    table: { type: "string", default: path.join(import.meta.dirname, "build.json") },
+    src: { type: "string", multiple: true, default: [] },
+    only: { type: "string" },
+    runs: { type: "string", default: "5" },
+    profiles: { type: "string", default: "release,dev,check" },
+    edits: { type: "string", default: "leaf,central,types" },
+    out: { type: "string" },
+  },
 });
-const table = JSON.parse(fs.readFileSync(values.table, "utf8")) as Record<string, Entry>;
-const names = values.only ? values.only.split(",") : Object.keys(table);
-const root = path.join(os.homedir(), ".cache/gasho-bench");
-fs.mkdirSync(root, { recursive: true });
-
-interface Measured {
-  seconds: number;
-  cpuSeconds: number;
-  peakMb: number;
-  loadavg: number;
+const table = JSON.parse(fs.readFileSync(values.table, "utf8")) as Table;
+const sources: Record<string, string> = Object.fromEntries(values.src.map((s) => [s.slice(0, s.indexOf("=")), path.resolve(s.slice(s.indexOf("=") + 1))]));
+const names = values.only ? values.only.split(",") : Object.keys(table.entries);
+const profiles = values.profiles.split(",");
+const places = values.edits.split(",");
+const runs = Number(values.runs);
+if (!values.out || names.some((n) => !table.entries[n]) || !(runs >= 1)) {
+  console.error(`usage: node bench/build.ts --src rust=<dir> … --out <file>\nentries: ${Object.keys(table.entries).join(" ")}`);
+  process.exit(2);
 }
+const out = path.resolve(values.out);
+const logs = `${out.replace(/\.json$/, "")}.logs`;
+fs.mkdirSync(logs, { recursive: true });
 
-function run(command: string, cwd: string, cache: string): Measured {
-  const stats = path.join(cache, ".bench-stats");
-  const script = `( ${command} ); s=$?; cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat $cg/memory.peak $cg/cpu.stat > "$BENCH_CACHE/.bench-stats"; exit $s`;
-  const loadavg = os.loadavg()[0]!;
-  const began = performance.now();
-  const r = spawnSync("systemd-run", ["--user", "--scope", "-q", "-p", "MemoryMax=4G", "-p", "MemorySwapMax=0", "--", "sh", "-c", script], {
-    cwd,
-    env: { ...process.env, BENCH_CACHE: cache },
-    stdio: ["ignore", "ignore", "pipe"],
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
+const result: BuildResult = readJson<BuildResult>(out) ?? { jobs: JOBS, cpus: CPUS, memoryMax: MEMORY_MAX, sources: {}, runs: {} };
+for (const [k, dir] of Object.entries(sources)) result.sources[k] = { dir, commit: git(dir, "rev-parse", "HEAD") };
+
+/** The files changed now, to put back when stopped. */
+const changed = new Map<string, string>();
+const restore = () => {
+  for (const [file, text] of changed) fs.writeFileSync(file, text);
+  changed.clear();
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.on(signal, () => {
+    restore();
+    stopAllScopes();
+    process.exit(130);
   });
-  const seconds = (performance.now() - began) / 1000;
-  if (r.status !== 0) throw new Error(`${command} ended with ${r.status}: ${r.stderr.slice(-2000)}`);
-  const text = fs.readFileSync(stats, "utf8");
-  return { seconds, loadavg, peakMb: Number(text.split("\n")[0]) / 1024 / 1024, cpuSeconds: Number(/usage_usec (\d+)/.exec(text)?.[1]) / 1e6 };
+}
+// A previous measurement that was killed could have left its change.
+for (const [lang, edits] of Object.entries(table.edits)) {
+  const dir = sources[lang];
+  if (!dir) continue;
+  for (const e of Object.values(edits)) git(dir, "checkout", "-q", "--", e.file);
 }
 
-const results: Record<string, Record<string, Measured[]>> = {};
-for (let i = 1; i <= Number(values.runs); i++) {
-  for (const name of names) {
-    const e = table[name];
-    if (!e) throw new Error(`no ${name} in ${values.table}`);
-    const cwd = path.resolve(path.dirname(values.table), e.dir);
-    const cache = fs.mkdtempSync(path.join(root, "build-"));
-    const touched = path.join(cwd, e.touch);
-    const text = fs.readFileSync(touched, "utf8");
+const home = fs.mkdtempSync("/tmp/gbb-");
+process.on("exit", () => {
+  restore();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+async function one(name: string, i: number): Promise<void> {
+  const e = table.entries[name]!;
+  const dir = sources[e.src];
+  const record = ((result.runs[name] ??= {})[i] ??= { done: false, steps: {} });
+  if (record.done) return;
+  record.steps = {};
+  const save = (key: string, step: Step) => {
+    record.steps[key] = step;
+    writeJson(out, result);
+    const said = step.error ? `error: ${step.error.split("\n")[0]}` : `${step.seconds!.toFixed(1)} s, CPU ${step.cpuSeconds!.toFixed(1)} s, ${step.peakMb!.toFixed(0)} MB, load ${step.loadavg!.toFixed(2)}`;
+    console.log(`${name} ${key} ${i}/${runs}: ${said}`);
+  };
+  if (!dir) {
+    save("release.first", { error: `no source for ${e.src} (--src ${e.src}=<dir>)` });
+    record.done = true;
+    return;
+  }
+  const cwd = path.join(dir, e.cwd ?? ".");
+  const log = path.join(logs, `${name}-${i}.log`);
+  const edits = table.edits[e.src]!;
+
+  for (const profile of profiles) {
+    const command = e[profile as "release" | "dev" | "check"];
+    if (!command) continue;
+    const cache = path.join(CACHE_ROOT, `build-${name}-${profile}`);
+    fs.rmSync(cache, { recursive: true, force: true });
+    for (const c of e.clean ?? []) fs.rmSync(path.join(dir, c), { recursive: true, force: true });
+    const env = cleanEnv(path.join(home, `${name}-${profile}`), {
+      ...buildEnv(),
+      CACHE: cache,
+      CARGO_TARGET_DIR: path.join(cache, "cargo"),
+      ZIG_GLOBAL_CACHE_DIR: path.join(cache, "zig-global"),
+      XDG_CACHE_HOME: path.join(cache, "xdg"),
+    });
+    fs.mkdirSync(cache, { recursive: true });
+    const sh = async (text: string): Promise<Step> => {
+      fs.appendFileSync(log, `\n$ ${text}\n`);
+      const r = await run(["/bin/sh", "-c", text], { cwd, env, log, cpus: CPUS, timeoutSecs: 3 * 3600 });
+      if (r.status !== 0) return { error: `ended with ${r.status}${r.timedOut ? " (time limit)" : ""}: ${r.tail.slice(-600)}` };
+      return { seconds: r.seconds, cpuSeconds: r.cpuSeconds, peakMb: r.peakMb, loadavg: r.loadavg };
+    };
     try {
-      if (e.fetch) run(e.fetch, cwd, cache);
-      const got: Record<string, Measured> = { first: run(e.build, cwd, cache) };
-      fs.writeFileSync(touched, `${text}// bench: one line changed\n`);
-      got.changed = run(e.build, cwd, cache);
-      if (e.check) {
-        // Once to fill what checking keeps, then after the change.
-        fs.writeFileSync(touched, text);
-        run(e.check, cwd, cache);
-        fs.writeFileSync(touched, `${text}// bench: one line changed\n`);
-        got.check = run(e.check, cwd, cache);
+      if (e.fetch) {
+        const f = await sh(e.fetch);
+        if (f.error) {
+          save(`${profile}.first`, { error: `fetch ${f.error}` });
+          continue;
+        }
       }
-      for (const [k, m] of Object.entries(got)) {
-        ((results[name] ??= {})[k] ??= []).push(m);
-        console.log(`${name} ${k} ${i}/${values.runs}: ${m.seconds.toFixed(1)} s, CPU ${m.cpuSeconds.toFixed(1)} s, ${m.peakMb.toFixed(0)} MB, load ${m.loadavg.toFixed(2)}`);
+      let lib: string | undefined;
+      let libTime = 0;
+      const glue = profile === "release" ? e.glueRelease : profile === "dev" ? e.glueDev : undefined;
+      if (glue) {
+        const g = await sh(glue);
+        save(`${profile}.glue`, g);
+        if (g.error) {
+          save(`${profile}.first`, { error: "the glue did not build" });
+          continue;
+        }
+        lib = path.join(cache, (profile === "release" ? e.libRelease : e.libDev)!);
+        libTime = fs.statSync(lib).mtimeMs;
+      }
+      const first = await sh(command);
+      // The build must not have built the glue again, or its time would be counted twice.
+      if (!first.error && lib && fs.statSync(lib).mtimeMs !== libTime) first.error = "the glue was built again by the build";
+      save(`${profile}.first`, first);
+      if (first.error) continue;
+      if (e.ownClean && profile !== "check") {
+        const clean = await sh(`${e.ownClean}${profile === "release" ? " --release" : ""}`);
+        save(`${profile}.own`, clean.error ? { error: `cargo clean ${clean.error}` } : await sh(command));
+      }
+      for (const place of places) {
+        const edit = edits[place]!;
+        const file = path.join(dir, edit.file);
+        const text = fs.readFileSync(file, "utf8");
+        if (text.split(edit.find).length !== 2) {
+          save(`${profile}.${place}`, { error: `${edit.file} does not have the text to change exactly once` });
+          continue;
+        }
+        changed.set(file, text);
+        try {
+          fs.writeFileSync(file, text.replace(edit.find, () => edit.replace));
+          save(`${profile}.${place}`, await sh(command));
+        } finally {
+          fs.writeFileSync(file, text);
+          changed.delete(file);
+        }
+        // Back to where the next change starts from.
+        const back = await sh(command);
+        if (back.error) {
+          save(`${profile}.${place}.restore`, back);
+          break;
+        }
       }
     } finally {
-      fs.writeFileSync(touched, text);
       fs.rmSync(cache, { recursive: true, force: true });
+      for (const c of e.clean ?? []) fs.rmSync(path.join(dir, c), { recursive: true, force: true });
     }
   }
+  record.done = true;
+  writeJson(out, result);
 }
 
-const cell = (xs: number[]) => `${median(xs).toFixed(1)}（${Math.min(...xs).toFixed(1)}–${Math.max(...xs).toFixed(1)}）`;
-const out = [`| 実装 | 何を | 時間（秒） | CPU 時間（秒） | 最大メモリー（MB） |`, "|---|---|---:|---:|---:|"];
-for (const [name, kinds] of Object.entries(results)) {
-  for (const [kind, ms] of Object.entries(kinds)) out.push(`| ${name} | ${kind} | ${cell(ms.map((m) => m.seconds))} | ${cell(ms.map((m) => m.cpuSeconds))} | ${cell(ms.map((m) => m.peakMb))} |`);
+for (let i = 1; i <= runs; i++) {
+  for (const name of names) await one(name, i);
 }
-console.log(`\n${out.join("\n")}`);
-const file = values.out ?? path.join(import.meta.dirname, ".out", `build-${Date.now()}.json`);
-fs.mkdirSync(path.dirname(file), { recursive: true });
-fs.writeFileSync(file, `${JSON.stringify(results, null, 2)}\n`);
-console.log(file);
+const failed = Object.values(result.runs).some((r) => Object.values(r).some((x) => Object.values(x.steps).some((s) => s.error)));
+console.log(out);
+process.exit(failed ? 1 : 0);

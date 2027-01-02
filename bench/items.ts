@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
-import { type Daemon, type Impl, REPO, sleep, tmp, withDaemon } from "./lib/daemon.ts";
+import { type Daemon, type Impl, type Options, REPO, sleep, tmp, withDaemon } from "./lib/daemon.ts";
 import { repository, writeConversation } from "./lib/fixtures.ts";
 import type { Hub } from "./lib/hub.ts";
 import { cgroupOf, cgroupPeakKb, cpuMs, peakRssKb, processesOf, pssKb } from "./lib/proc.ts";
@@ -147,9 +147,18 @@ export async function outside(d: Daemon, hub: Hub, n: number): Promise<number[]>
   return pids;
 }
 
+/** withDaemon for a measurement: one whose gasho-daemon ended measured nothing. */
+function measured(impl: Impl, opts: Options, fn: (d: Daemon, hub: Hub, startMs: number) => Promise<Measures>): Promise<Measures> {
+  return withDaemon(impl, opts, async (d, hub, startMs) => {
+    const m = await fn(d, hub, startMs);
+    if (d.ended) throw new Error(`gasho-daemon ended during the measurement: ${d.log.slice(-500).replace(/\n/g, " ")}`);
+    return m;
+  });
+}
+
 async function transcript(impl: Impl, mb: number): Promise<Measures> {
   // The daemon looks for the file at its next look at the sessions: often, so that the wait is little of openMs.
-  return withDaemon(impl, { env: { GASHO_POLL_MS: "200" } }, async (d, hub) => {
+  return measured(impl, { env: { GASHO_POLL_MS: "200" } }, async (d, hub) => {
     const id = "00000000-0000-4000-8000-000000000001";
     const file = writeConversation(d.claudeDir, d.work, id, mb * 1024 * 1024);
     // Aside until the session is listed, so that the first page asked for is what reads it.
@@ -271,7 +280,7 @@ export function memory(d: Daemon): { daemon: number; hosts: number[]; agents: nu
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 async function idleMemory(impl: Impl, c: Config, n: number): Promise<Measures> {
-  return withDaemon(impl, {}, async (d, hub) => {
+  return measured(impl, {}, async (d, hub) => {
     for (let i = 0; i < n; i++) await launch(d, hub, `s${i}`);
     await sleep(c.settleSecs * 1000);
     const m = memory(d);
@@ -310,14 +319,14 @@ export async function mixedSetup(d: Daemon, hub: Hub): Promise<{ conversation: s
 
 export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>> = {
   async startup(impl, c) {
-    return withDaemon(impl, {}, async (d, _hub, first) => {
+    return measured(impl, {}, async (d, _hub, first) => {
       await sleep(Math.min(2, c.settleSecs) * 1000);
       return { "startup.helloMs": first, "startup.cpuMs": cpuMs(d.pid, true), "startup.peakRssKb": peakRssKb(d.pid) };
     });
   },
 
   async hooks(impl, c) {
-    return withDaemon(impl, {}, async (d, hub) =>
+    return measured(impl, {}, async (d, hub) =>
       withCpu(d, "hooks", async () => {
         const body = (i: number) => ({ hook_event_name: "PreToolUse", session_id: "s1", cwd: d.work, tool_name: "Bash", tool_input: { command: `echo ${i}` } });
         const answered = await timed(c.count, c.warm, (i) => hook(d, body(i)));
@@ -340,13 +349,13 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   },
 
   async control(impl, c) {
-    return withDaemon(impl, {}, async (d) =>
+    return measured(impl, {}, async (d) =>
       withCpu(d, "control", async () => p("control", await timed(c.count, c.warm, () => control(d, { op: "daemon.status" })))),
     );
   },
 
   async mcp(impl, c) {
-    return withDaemon(impl, {}, async (d) => {
+    return measured(impl, {}, async (d) => {
       const server = mcp(d, ["--tools", "steps,visuals,g2rusl"]);
       try {
         await server.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1" } });
@@ -368,7 +377,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   transcript100: (impl) => transcript(impl, 100),
 
   async sessions(impl, c) {
-    return withDaemon(impl, {}, async (d, hub) => {
+    return measured(impl, {}, async (d, hub) => {
       const began = performance.now();
       const pids = await outside(d, hub, 100);
       const appearMs = performance.now() - began;
@@ -385,7 +394,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   },
 
   async launch(impl, c) {
-    return withDaemon(impl, {}, async (d, hub) => {
+    return measured(impl, {}, async (d, hub) => {
       // The first is left out: it reads the programs from the disk.
       const took = await timed(c.launches, 1, async (i) => {
         await launch(d, hub, `s${i}`);
@@ -395,7 +404,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   },
 
   async git(impl, c) {
-    return withDaemon(impl, {}, async (d, hub) => {
+    return measured(impl, {}, async (d, hub) => {
       const ids = await mixedSetup(d, hub);
       return withCpu(d, "git", async () => {
         const took = await timed(Math.min(30, c.count), 3, async () => {
@@ -413,7 +422,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
     if (!fs.existsSync(c.component)) throw new Error(`no component at ${c.component} (--component)`);
     const bytes = fs.readFileSync(c.component);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    return withDaemon(impl, {}, async (d, hub) => {
+    return measured(impl, {}, async (d, hub) => {
       const entry = { id: "probe", hash: "0000000000000000", run: true, settings: {}, wasm: { api: "2.3", components: [{ part: "daemon", sha256, size: bytes.length }] } };
       hub.components.set(sha256, bytes);
       const load = async () => {
@@ -445,7 +454,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   idle100: (impl, c) => idleMemory(impl, c, 100),
 
   async load(impl, c) {
-    return withDaemon(impl, { scope: true }, async (d, hub) => {
+    return measured(impl, { scope: true }, async (d, hub) => {
       const cgroup = cgroupOf(d.pid);
       if (!cgroup.endsWith(".scope")) throw new Error(`gasho-daemon is not in a scope of its own (${cgroup})`);
       const ids = await mixedSetup(d, hub);
@@ -459,6 +468,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
       const daemonPeak = peakRssKb(d.pid);
       await sleep(c.afterSecs * 1000);
       const m = memory(d);
+      if (m.hosts.length !== 5) throw new Error(`${m.hosts.length} terminal hosts for 5 sessions after the load`);
       return {
         "load.cgroupPeakKb": peak,
         "load.daemonPeakRssKb": daemonPeak,
@@ -471,7 +481,7 @@ export const ITEMS: Record<string, (impl: Impl, c: Config) => Promise<Measures>>
   },
 
   async idlecpu(impl, c) {
-    return withDaemon(impl, {}, async (d, hub) => {
+    return measured(impl, {}, async (d, hub) => {
       await outside(d, hub, 20);
       await sleep(c.settleSecs * 1000);
       const before = cpuMs(d.pid, true);

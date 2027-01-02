@@ -169,7 +169,7 @@ const FAULTS: Record<string, (impl: Impl) => Promise<Seen>> = {
   },
 };
 
-const { values } = parseArgs({ options: { impl: { type: "string" }, only: { type: "string" }, record: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { impl: { type: "string" }, only: { type: "string" }, record: { type: "boolean", default: false }, out: { type: "string" } } });
 if (!values.impl) {
   console.error(`usage: node bench/faults.ts --impl <name>=<folder> [--only <fault>,…] [--record]\nfaults: ${Object.keys(FAULTS).join(" ")}`);
   process.exit(2);
@@ -178,6 +178,7 @@ const impl = parseImpl(values.impl);
 const expectedFile = path.join(import.meta.dirname, "faults-expected.json");
 const expected: Record<string, Seen> = fs.existsSync(expectedFile) ? JSON.parse(fs.readFileSync(expectedFile, "utf8")) : {};
 let differing = 0;
+const results: Record<string, { seen: Seen; matches: boolean }> = {};
 for (const name of values.only ? values.only.split(",") : Object.keys(FAULTS)) {
   let seen: Seen;
   try {
@@ -186,8 +187,13 @@ for (const name of values.only ? values.only.split(",") : Object.keys(FAULTS)) {
     seen = { failed: String(e instanceof Error ? e.message : e).split("\n")[0]! };
   }
   console.log(`${name}: ${JSON.stringify(seen)}`);
+  results[name] = { seen, matches: JSON.stringify(seen) === JSON.stringify(expected[name]) };
+  if (values.out) {
+    fs.mkdirSync(path.dirname(path.resolve(values.out)), { recursive: true });
+    fs.writeFileSync(values.out, `${JSON.stringify({ impl, expected, results }, null, 2)}\n`);
+  }
   if (values.record) expected[name] = seen;
-  else if (JSON.stringify(seen) !== JSON.stringify(expected[name])) {
+  else if (!results[name].matches) {
     differing++;
     console.log(`  differs from the expected: ${JSON.stringify(expected[name])}`);
   }

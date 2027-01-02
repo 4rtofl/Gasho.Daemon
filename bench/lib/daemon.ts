@@ -63,6 +63,24 @@ export interface Options {
   scope?: boolean;
 }
 
+/** The daemons not yet disposed of: a measurement that is stopped leaves none of their processes or folders. */
+const live = new Set<Daemon>();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.once(signal, () => {
+    for (const d of live) {
+      for (const p of d.processes()) {
+        try {
+          process.kill(p.pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+      fs.rmSync(d.dir, { recursive: true, force: true });
+    }
+    process.exit(130);
+  });
+}
+
 export class Daemon {
   readonly dir: string;
   readonly env: Record<string, string>;
@@ -128,6 +146,7 @@ export class Daemon {
         ...opts.env,
       };
       const d = new Daemon(dir, env, hookPort, opts);
+      live.add(d);
       const r = await d.cli(["register", "--server", hub.url, "--code", "ABCD-EFGH", "--name", "bench"]);
       if (r.code !== 0) throw new Error(`register ended with ${r.code}: ${r.stderr}${r.stdout}`);
       return d;
@@ -236,6 +255,7 @@ export class Daemon {
       await sleep(100);
     }
     fs.rmSync(this.dir, { recursive: true, force: true });
+    live.delete(this);
   }
 }
 

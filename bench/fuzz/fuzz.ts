@@ -6,7 +6,10 @@
 // that two implementations get the same inputs. What ended or hung it is kept in bench/fuzz/.found/.
 //
 //   node bench/fuzz/fuzz.ts --impl <name>=<folder> [--target transcript,hub,terminal,g2rusl] [--iterations 500]
-//                           [--seed 1]
+//                           [--seed 1] [--seconds <n>] [--out <file>]
+//
+// With --seconds each target gets that much time instead of a number of inputs, and goes on after a finding (with a new
+// gasho-daemon and the next inputs of the same seed), up to 20 findings.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -76,19 +79,21 @@ interface Finding {
   input: Buffer;
 }
 
-type Target = (impl: Impl, rnd: (n: number) => number, iterations: number) => Promise<Finding | undefined>;
+/** Whether the i-th input (from 0) of this start of the target is still to be given. */
+type More = (i: number) => boolean;
+type Target = (impl: Impl, rnd: (n: number) => number, more: More) => Promise<Finding | undefined>;
 
 const seed = (name: string) => fs.readFileSync(path.join(SEEDS, name));
 const lines = (name: string) => seed(name).toString().split("\n").filter(Boolean);
 
 const TARGETS: Record<string, Target> = {
   /** A conversation file, mutated, then asked for a page. */
-  async transcript(impl, rnd, iterations) {
+  async transcript(impl, rnd, more) {
     return withDaemon(impl, {}, async (d, hub) => {
       const dir = path.join(d.claudeDir, "projects", projectDir(d.work));
       fs.mkdirSync(dir, { recursive: true });
       const pid = d.sleeper();
-      for (let i = 0; i < iterations; i++) {
+      for (let i = 0; more(i); i++) {
         const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
         const input = mutate(Buffer.from(seed("transcript.jsonl").toString().replaceAll('"S"', `"${id}"`)), rnd);
         fs.writeFileSync(path.join(dir, `${id}.jsonl`), input);
@@ -107,28 +112,34 @@ const TARGETS: Record<string, Target> = {
   },
 
   /** A message of the Gasho server, mutated. */
-  async hub(impl, rnd, iterations) {
+  async hub(impl, rnd, more) {
     return withDaemon(impl, {}, async (d, hub) => {
       const seeds = lines("hub.jsonl");
-      for (let i = 0; i < iterations; i++) {
+      for (let i = 0; more(i); i++) {
         const input = mutate(Buffer.from(seeds[rnd(seeds.length)]!), rnd);
         if (!hub.conn || hub.conn.closed) await hub.next("hello", 120_000);
         hub.conn!.sendText(input.toString());
         try {
-          if (i % 10 === 9 || i === iterations - 1) await hub.ask({ type: "transcript.get", sessionId: "none", limit: 1 }, "transcript.page", 15_000);
+          if (i % 10 === 9) await hub.ask({ type: "transcript.get", sessionId: "none", limit: 1 }, "transcript.page", 15_000);
           else await sleep(5);
         } catch (e) {
           return { iteration: i, what: d.ended ? `ended: ${d.log.slice(-500)}` : `hung: ${e}`, input };
         }
         if (d.ended) return { iteration: i, what: `ended: ${d.log.slice(-500)}`, input };
       }
+      // The messages after the last question are answered too.
+      try {
+        await hub.ask({ type: "transcript.get", sessionId: "none", limit: 1 }, "transcript.page", 15_000);
+      } catch (e) {
+        return { iteration: 0, what: d.ended ? `ended: ${d.log.slice(-500)}` : `hung after the last input: ${e}`, input: Buffer.alloc(0) };
+      }
       return undefined;
     });
   },
 
   /** Bytes a program writes to its terminal, mutated, through gasho-terminal-host. */
-  async terminal(impl, rnd, iterations) {
-    for (let i = 0; i < iterations; i++) {
+  async terminal(impl, rnd, more) {
+    for (let i = 0; more(i); i++) {
       const input = mutate(seed("terminal.bin"), rnd);
       const dir = tmp("gbf-");
       const env = { PATH: "/usr/bin:/bin", HOME: dir };
@@ -157,14 +168,14 @@ const TARGETS: Record<string, Target> = {
   },
 
   /** A G2RUSL source, mutated, checked by `gasho-daemon mcp`'s g2_check. */
-  async g2rusl(impl, rnd, iterations) {
+  async g2rusl(impl, rnd, more) {
     return withDaemon(impl, {}, async (d) => {
       const seeds = [seed("g2rusl-draw.g2"), seed("g2rusl-live.g2")];
       const proc = spawn(d.program, ["mcp", "--tools", "g2rusl"], { cwd: d.dir, env: d.env, stdio: ["pipe", "pipe", "ignore"] });
       let got: (() => void) | undefined;
       createInterface({ input: proc.stdout! }).on("line", () => got?.());
       try {
-        for (let i = 0; i < iterations; i++) {
+        for (let i = 0; more(i); i++) {
           const input = mutate(seeds[rnd(seeds.length)]!, rnd);
           const answered = await new Promise<boolean>((resolve) => {
             const late = setTimeout(() => resolve(false), 15_000);
@@ -184,24 +195,66 @@ const TARGETS: Record<string, Target> = {
 };
 
 const { values } = parseArgs({
-  options: { impl: { type: "string" }, target: { type: "string" }, iterations: { type: "string", default: "500" }, seed: { type: "string", default: "1" } },
+  options: {
+    impl: { type: "string" },
+    target: { type: "string" },
+    iterations: { type: "string", default: "500" },
+    seconds: { type: "string" },
+    seed: { type: "string", default: "1" },
+    out: { type: "string" },
+  },
 });
 if (!values.impl) {
-  console.error(`usage: node bench/fuzz/fuzz.ts --impl <name>=<folder> [--target ${Object.keys(TARGETS).join(",")}] [--iterations 500] [--seed 1]`);
+  console.error(`usage: node bench/fuzz/fuzz.ts --impl <name>=<folder> [--target ${Object.keys(TARGETS).join(",")}] [--iterations 500] [--seconds <n>] [--seed 1] [--out <file>]`);
   process.exit(2);
 }
 const impl = parseImpl(values.impl);
-let found = 0;
+const MOST_FINDINGS = 20;
+interface Done {
+  inputs: number;
+  seconds: number;
+  findings: { input: number; what: string; file: string }[];
+  /** The target itself could not go on (the daemon could not start, …). */
+  error?: string;
+}
+const results: Record<string, Done> = {};
+let bad = 0;
 for (const name of values.target ? values.target.split(",") : Object.keys(TARGETS)) {
   const began = Date.now();
-  const f = await TARGETS[name]!(impl, random(Number(values.seed)), Number(values.iterations));
-  if (!f) console.log(`${name}: ${values.iterations} inputs, nothing found (${((Date.now() - began) / 1000).toFixed(1)} s)`);
-  else {
-    found++;
+  const deadline = values.seconds ? began + Number(values.seconds) * 1000 : undefined;
+  const rnd = random(Number(values.seed));
+  const done: Done = (results[name] = { inputs: 0, seconds: 0, findings: [] });
+  for (;;) {
+    const before = done.inputs;
+    const more: More = (i) => {
+      const on = deadline ? Date.now() < deadline : before + i < Number(values.iterations);
+      if (on) done.inputs = before + i + 1;
+      return on;
+    };
+    let f: Finding | undefined;
+    try {
+      f = await TARGETS[name]!(impl, rnd, more);
+    } catch (e) {
+      done.error = String(e instanceof Error ? e.message : e).slice(0, 2000);
+      bad++;
+      console.log(`${name}: could not go on after ${done.inputs} inputs: ${done.error.split("\n")[0]}`);
+      break;
+    }
+    if (!f) break;
+    bad++;
     fs.mkdirSync(FOUND, { recursive: true });
-    const file = path.join(FOUND, `${impl.name}-${name}-seed${values.seed}-${f.iteration}`);
+    const at = before + f.iteration;
+    const file = path.join(FOUND, `${impl.name}-${name}-seed${values.seed}-${at}`);
     fs.writeFileSync(file, f.input);
-    console.log(`${name}: input ${f.iteration} ${f.what}\n  kept in ${file}`);
+    done.findings.push({ input: at, what: f.what.slice(0, 2000), file });
+    console.log(`${name}: input ${at} ${f.what}\n  kept in ${file}`);
+    if (!deadline || Date.now() >= deadline || done.findings.length >= MOST_FINDINGS) break;
+  }
+  done.seconds = (Date.now() - began) / 1000;
+  console.log(`${name}: ${done.inputs} inputs, ${done.findings.length} findings (${done.seconds.toFixed(1)} s)`);
+  if (values.out) {
+    fs.mkdirSync(path.dirname(path.resolve(values.out)), { recursive: true });
+    fs.writeFileSync(values.out, `${JSON.stringify({ impl, seed: Number(values.seed), seconds: values.seconds, results }, null, 2)}\n`);
   }
 }
-process.exit(found ? 1 : 0);
+process.exit(bad ? 1 : 0);

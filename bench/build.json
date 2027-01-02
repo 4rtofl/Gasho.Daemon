@@ -1,9 +1,89 @@
 {
-  "rust": {
-    "dir": "..",
-    "fetch": "~/.cargo/bin/cargo fetch --locked",
-    "build": "CARGO_TARGET_DIR=\"$BENCH_CACHE\" ~/.cargo/bin/cargo build --release --locked -j3 -p gasho-daemon -p gasho-terminal-host",
-    "check": "CARGO_TARGET_DIR=\"$BENCH_CACHE\" ~/.cargo/bin/cargo check --release --locked -j3 -p gasho-daemon -p gasho-terminal-host",
-    "touch": "daemon/src/util.rs"
+  "edits": {
+    "rust": {
+      "leaf": { "file": "daemon/src/env_file.rs", "find": "strip_prefix(\"export \")", "replace": "strip_prefix(\"export  \")" },
+      "central": { "file": "daemon/src/daemon.rs", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "types": {
+        "file": "protocol/src/generated.rs",
+        "find": "pub enum DaemonToHub {\n    #[serde(rename = \"hello\")]\n    Hello {\n        #[serde(rename = \"daemonVersion\")]\n        daemon_version: ::std::string::String,\n        #[serde(rename = \"machineId\")]\n        machine_id: ::std::string::String,\n        token: ::std::string::String,\n",
+        "replace": "pub enum DaemonToHub {\n    #[serde(rename = \"hello\")]\n    Hello {\n        token: ::std::string::String,\n        #[serde(rename = \"daemonVersion\")]\n        daemon_version: ::std::string::String,\n        #[serde(rename = \"machineId\")]\n        machine_id: ::std::string::String,\n"
+      }
+    },
+    "zig": {
+      "leaf": { "file": "zig/src/base/env_file.zig", "find": "startsWith(u8, key, \"export \")", "replace": "startsWith(u8, key, \"export  \")" },
+      "central": { "file": "zig/src/core/daemon.zig", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "types": {
+        "file": "zig/src/proto/generated.zig",
+        "find": "pub const DaemonToHub = union(enum) {\n    hello: struct {\n        daemon_version: []const u8,\n        machine_id: []const u8,\n        token: []const u8,\n",
+        "replace": "pub const DaemonToHub = union(enum) {\n    hello: struct {\n        token: []const u8,\n        daemon_version: []const u8,\n        machine_id: []const u8,\n"
+      }
+    },
+    "blood": {
+      "leaf": { "file": "blood/src/core/env_file.blood", "find": "starts_with(\"export \")", "replace": "starts_with(\"export  \")" },
+      "central": { "file": "blood/src/daemon/daemon.blood", "find": "hook requests are accepted without a secret", "replace": "hook requests are accepted without a secret (bench)" },
+      "types": {
+        "file": "blood/src/proto/generated.blood",
+        "find": "pub struct DaemonToHubHello {\n    pub daemon_version: str\n    pub machine_id: str\n    pub token: str\n",
+        "replace": "pub struct DaemonToHubHello {\n    pub token: str\n    pub daemon_version: str\n    pub machine_id: str\n"
+      }
+    }
+  },
+  "entries": {
+    "wasm-shim": {
+      "src": "rust",
+      "cwd": "wasm-shim",
+      "fetch": "\"$CARGO\" fetch --locked",
+      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS",
+      "dev": "\"$CARGO\" build --locked --offline -j$JOBS"
+    },
+    "rust-s": {
+      "src": "rust",
+      "fetch": "\"$CARGO\" fetch --locked",
+      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host",
+      "dev": "\"$CARGO\" build --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host",
+      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p gasho-g2rusl -p gasho-protocol -p gasho-wasm-host",
+      "check": "\"$CARGO\" check --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host"
+    },
+    "rust-3": {
+      "src": "rust",
+      "sameDevAndCheck": "rust-s",
+      "fetch": "\"$CARGO\" fetch --locked",
+      "release": "\"$CARGO\" build --release --locked --offline -j$JOBS -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host --config profile.release.opt-level=3",
+      "ownClean": "\"$CARGO\" clean -q --offline -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host -p gasho-g2rusl -p gasho-protocol -p gasho-wasm-host"
+    },
+    "zig-safe": {
+      "src": "zig",
+      "cwd": "zig",
+      "fetch": "\"$CARGO\" fetch --locked --manifest-path shim/Cargo.toml",
+      "glueRelease": "\"$CARGO\" build --offline --locked --quiet -j$JOBS --manifest-path shim/Cargo.toml --target-dir \"$CACHE/cargo\" --release",
+      "glueDev": "\"$CARGO\" build --offline --locked --quiet -j$JOBS --manifest-path shim/Cargo.toml --target-dir \"$CACHE/cargo\"",
+      "libRelease": "cargo/release/libgasho_zig_shim.a",
+      "libDev": "cargo/debug/libgasho_zig_shim.a",
+      "release": "\"$ZIG\" build --release=safe -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\"",
+      "dev": "\"$ZIG\" build -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\"",
+      "check": "\"$ZIG\" build check -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\""
+    },
+    "zig-fast": {
+      "src": "zig",
+      "cwd": "zig",
+      "sameDevAndCheck": "zig-safe",
+      "fetch": "\"$CARGO\" fetch --locked --manifest-path shim/Cargo.toml",
+      "glueRelease": "\"$CARGO\" build --offline --locked --quiet -j$JOBS --manifest-path shim/Cargo.toml --target-dir \"$CACHE/cargo\" --release",
+      "libRelease": "cargo/release/libgasho_zig_shim.a",
+      "release": "\"$ZIG\" build --release=fast -j$JOBS --cache-dir \"$CACHE/zig-local\" --prefix \"$CACHE/prefix\" -Dcargo=\"$CARGO\" -Dcargo-target=\"$CACHE/cargo\""
+    },
+    "blood": {
+      "src": "blood",
+      "cwd": "blood",
+      "clean": ["blood/out", "blood/vendor/lib"],
+      "fetch": "\"$CARGO\" fetch --locked --manifest-path native/Cargo.toml",
+      "glueRelease": "\"$CARGO\" build --release --offline --locked -j$JOBS --manifest-path native/Cargo.toml",
+      "glueDev": "\"$CARGO\" build --release --offline --locked -j$JOBS --manifest-path native/Cargo.toml",
+      "libRelease": "cargo/release/libgasho_blood_native.a",
+      "libDev": "cargo/release/libgasho_blood_native.a",
+      "release": "sh build.sh release",
+      "dev": "sh build.sh dev",
+      "check": "\"$BLOOD\" check --offline"
+    }
   }
 }
