@@ -8,11 +8,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use gasho_log::{Log, Mirror, Options};
+use gasho_log::{Log, Mirror, Options, Redactor};
 
 use crate::daemon::DAEMON_VERSION;
 use crate::install::Install;
 use crate::log;
+use crate::util::KEPT_STDOUT;
 
 /// The folder of the files, or `off` for none.
 pub const ENV: &str = "GASHO_DAEMON_RUNLOG";
@@ -35,8 +36,13 @@ fn folder(given: Option<OsString>, config: Option<OsString>, default: Option<Pat
 
 /// Opens the log of this process. It starts a thread (which starts no process), so it is called once nothing changes the
 /// environment any more. On a stdout that is a file (launchd's), which nothing ever cuts, only the start and the failures
-/// are shown from then on.
+/// are shown from then on; and in the words of the files of the log, also with those turned off.
 pub fn open() {
+    let redactor = Redactor::new();
+    let on_file = gasho_log::stdout_is_file();
+    if on_file {
+        let _ = KEPT_STDOUT.set(redactor.clone());
+    }
     let dir = folder(
         std::env::var_os(ENV),
         std::env::var_os("GASHO_DAEMON_CONFIG"),
@@ -49,8 +55,9 @@ pub fn open() {
     let log = Log::open(Options {
         mirror: Mirror::Stdout {
             prefix: "[gasho-daemon]",
-            all: !gasho_log::stdout_is_file(),
+            all: !on_file,
         },
+        redactor,
         ..Options::new(dir)
     });
     gasho_log::set_global(log);
@@ -86,8 +93,8 @@ pub fn stopped_to_run_anew() {
 
 /// Hides `secret` from here on, wherever a line has it.
 pub fn hide(secret: &str) {
-    if let Some(log) = gasho_log::global() {
-        log.redactor().add_secret(secret);
+    if let Some(secrets) = gasho_log::global().map(Log::redactor).or(KEPT_STDOUT.get()) {
+        secrets.add_secret(secret);
     }
 }
 

@@ -9,9 +9,10 @@
 // tests aside): what needs to know of sessions, agents or accounts goes to the module that has them.
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gasho_log::Level;
+use gasho_log::{Level, Redactor};
 use gasho_os::process;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -68,7 +69,8 @@ macro_rules! log_error {
     ($($arg:tt)*) => { $crate::util::write_log(Some(gasho_log::Level::Error), module_path!(), &format!($($arg)*)) };
 }
 
-/// A line for stdout alone: one that came from outside whole, as a plugin's output.
+/// A line for stdout alone, and not for one that is kept (KEPT_STDOUT): one that came from outside whole, as a plugin's
+/// output.
 #[macro_export]
 macro_rules! log_local {
     ($($arg:tt)*) => { $crate::util::show_log(&format!($($arg)*)) };
@@ -210,6 +212,10 @@ fn level_of(line: &str) -> Level {
     }
 }
 
+/// Set in `run` when stdout is a plain file (runlog.rs), as launchd's is: what is on it is kept, so it has the lines as
+/// the files of the log have them, also with those turned off. This hides their secrets then.
+pub static KEPT_STDOUT: OnceLock<Redactor> = OnceLock::new();
+
 /// Writes a line of `log!`, from `module`.
 pub fn write_log(level: Option<Level>, module: &str, line: &str) {
     let (shown, kept) = shown_and_kept(line);
@@ -229,9 +235,12 @@ pub fn write_log_as(level: Option<Level>, module: &str, shown: &str, kept: &str)
         all.unwrap_or_else(|e| e.into_inner())
             .push((level, from.into(), kept.into()));
     }
-    match gasho_log::global() {
-        Some(log) => log.write_as(level, from, kept, shown),
-        None => print_log(shown),
+    let secrets = KEPT_STDOUT.get();
+    let shown = if secrets.is_some() { kept } else { shown };
+    match (gasho_log::global(), secrets) {
+        (Some(log), _) => log.write_as(level, from, kept, shown),
+        (None, Some(secrets)) => print_log(&secrets.redact(shown)),
+        (None, None) => print_log(shown),
     }
 }
 
@@ -240,6 +249,9 @@ pub fn show_log(line: &str) {
     let line = shown(line);
     #[cfg(test)]
     LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
+    if KEPT_STDOUT.get().is_some() {
+        return;
+    }
     match gasho_log::global() {
         Some(log) => log.only_mirror(level_of(&line), &line),
         None => print_log(&line),
