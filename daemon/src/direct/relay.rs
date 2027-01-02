@@ -36,6 +36,7 @@ const BY: &str = "direct";
 
 const NO_ANSWER: &str = "working server から応答がありません。";
 const READ_WITHIN: Duration = Duration::from_secs(15);
+const NOT_ASKED_SO: &str = "読むものの指定が正しくありません。";
 /// Claude Code is started to read the plan's usage.
 const USAGE_WITHIN: Duration = Duration::from_secs(100);
 /// How long after a change the log is written: many come together.
@@ -334,7 +335,11 @@ impl Relay {
                 self.send_to(&m, |s| s.watches.as_ref().is_none_or(|w| w.contains(&session)));
             }
             "automationRun" | "worktree.removed" | "setup.tool" => self.broadcast_of_machine(m),
-            "command.result" | "transcript.page" | "git.graph" | "dir" | "file" => self.on_answer(m),
+            "command.result" | "transcript.page" | "git.graph" | "dir" | "file" => {
+                m["machine"] = self.machine["id"].clone();
+                self.on_answer(m);
+            }
+            "log.page" => self.on_answer(m),
             "media" => {
                 if let Some(part) = self.parts.remove(text(&m, "requestId")) {
                     let _ = part.send(m);
@@ -363,7 +368,7 @@ impl Relay {
         for (key, v) in said {
             let told = match key.as_str() {
                 // As the Gasho server has it: nothing but true says so.
-                "canMonitor" => v == Value::Bool(true),
+                "canMonitor" | "canReadLogs" => v == Value::Bool(true),
                 key => !NOT_TOLD.contains(&key) && !v.is_null(),
             };
             if told {
@@ -712,6 +717,7 @@ impl Relay {
                 self.tell_monitored();
             }
             "transcript.get" | "git.graph.get" | "dir.get" | "file.get" => self.read(screen, &kind, m),
+            "log.get" => self.read_log(screen, m),
             "notification.read" => {
                 let Some(ids) = m["ids"].as_array() else { return };
                 for n in &mut self.log.notifications {
@@ -879,7 +885,6 @@ impl Relay {
         };
         let answer = m.as_object_mut().expect("a message is an object");
         answer.remove("requestId");
-        answer.insert("machine".into(), self.machine["id"].clone());
         answer.extend(a.said);
         self.send(a.screen, &m);
     }
@@ -925,10 +930,37 @@ impl Relay {
         ask.remove("machine");
         ask.insert("requestId".into(), rid.clone().into());
         if !self.tell(m) {
-            late["error"] = "読むものの指定が正しくありません。".into();
+            late["error"] = NOT_ASKED_SO.into();
             return self.send(screen, &late);
         }
         self.wait_for(rid, screen, late, said, READ_WITHIN);
+    }
+
+    /// A page of a log: of this gasho-daemon's alone. Neither the record of what was done nor the log says that it was
+    /// read: a screen that shows the log would fill it.
+    fn read_log(&mut self, screen: u64, mut m: Value) {
+        let Some(said) = request_id(&m) else { return };
+        let refused = |reason: &str, error: &str| {
+            let mut page = json!({ "type": "log.page", "requestId": said, "lines": [] });
+            page["reason"] = reason.into();
+            page["error"] = error.into();
+            page
+        };
+        match text(&m, "target") {
+            "daemon" if self.is_this(&m) => {}
+            "hub" | "senju" => return self.send(screen, &refused("unsupported", ONLY_WITH_HUB)),
+            _ => return self.send(screen, &refused("invalid", NOT_ASKED_SO)),
+        }
+        let rid = self.id();
+        let ask = m.as_object_mut().expect("a message is an object");
+        ask.remove("target");
+        ask.remove("machine");
+        ask.insert("requestId".into(), rid.clone().into());
+        if !self.tell(m) {
+            return self.send(screen, &refused("invalid", NOT_ASKED_SO));
+        }
+        let late = refused("timeout", NO_ANSWER);
+        self.wait_for(rid, screen, late, json!({ "requestId": said }), READ_WITHIN);
     }
 
     /// Asks gasho-daemon for a part of a file Claude sent in a session: its answer (the message media), or null when

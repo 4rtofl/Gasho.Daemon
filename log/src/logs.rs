@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2027 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `<program> logs`: prints the log of a program, whether it runs or not. gasho-daemon and gasho-senju have it from here, and
+// gasho-hub does the same in Go: the arguments, the lines and the order are to be the same in all three.
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
+use crate::line::{Level, line_text};
+use crate::read::{Query, Reader};
+use crate::time::{Clock, DAY_MS, SystemClock, parse_iso, written};
+
+/// The arguments of `logs_command`, for a program's usage.
+pub const LOGS_ARGS: &str =
+    "[--since WHEN] [--until WHEN] [--level error|warn|info|debug] [--grep TEXT] [--limit LINES] [--json]";
+const WHEN: &str =
+    "WHEN is a day (2027-01-02), a time of today (12:04) or both (\"2027-01-02 12:04\"), as the clocks here show it";
+/// How many lines are printed when no number is given: the newest.
+const LINES: usize = 200;
+/// How many lines are held at once, when more are printed.
+const HELD: usize = 10_000;
+
+/// Where the command runs.
+struct Here<'a> {
+    now_ms: i64,
+    /// How many milliseconds the local time is ahead of UTC at a time.
+    offset: &'a dyn Fn(i64) -> i64,
+    held: usize,
+}
+
+/// Prints the log in `dir` (None: it is turned off) as `args` ask, which are what follows `logs`: the newest lines, the
+/// oldest of them first, each as `line_text` has it. Where there are none, it says so on stderr, which is no failure; nor is
+/// it one when nobody reads what it prints any more (`| head`). Err: why it failed, for stderr.
+pub fn logs_command(dir: Option<&Path>, args: &[String]) -> Result<(), String> {
+    let here = Here {
+        now_ms: SystemClock.now_ms(),
+        offset: &|ms| gasho_os::time::offset(ms.div_euclid(1000)).unwrap_or(0) * 1000,
+        held: HELD,
+    };
+    let mut out = BufWriter::new(io::stdout().lock());
+    run(dir, args, &here, &mut out, &mut io::stderr())
+}
+
+fn run(
+    dir: Option<&Path>,
+    args: &[String],
+    here: &Here,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), String> {
+    let Asked { mut q, limit, json } =
+        asked(args, here).map_err(|why| format!("{why}\nusage: logs {LOGS_ARGS}\n{WHEN}"))?;
+    let Some(dir) = dir else {
+        let _ = writeln!(err, "there is no log: it is turned off");
+        return Ok(());
+    };
+    let mut reader = Reader::new(dir);
+    let mut read = |q: &Query| {
+        let page = reader.read(q, |bytes, at, line| {
+            if json {
+                String::from_utf8_lossy(bytes).into_owned()
+            } else {
+                line_text(at, (here.offset)(at), line.level, &line.from, &line.text)
+            }
+        });
+        page.map_err(|e| format!("cannot read the log in {}: {e}", dir.display()))
+    };
+    // Pages go from the newest line to the oldest, and are printed the other way round. So they are read once to find
+    // where each starts, and again, from the oldest on, to print them. The newest is kept, as what is written meanwhile
+    // would be in it the second time.
+    let mut left = limit;
+    q.limit = left.min(here.held);
+    let newest = read(&q)?;
+    left -= newest.lines.len();
+    let mut next = newest.next;
+    let mut older = Vec::new();
+    while let Some(at) = next.filter(|_| left > 0) {
+        q.before = Some(at);
+        q.limit = left.min(here.held);
+        let page = read(&q)?;
+        left -= page.lines.len();
+        next = page.next;
+        if !page.lines.is_empty() {
+            older.push((at, q.limit));
+        }
+    }
+    if left == limit {
+        let _ = writeln!(err, "there are no such lines in {}", dir.display());
+        return Ok(());
+    }
+    for (at, lines) in older.into_iter().rev() {
+        q.before = Some(at);
+        q.limit = lines;
+        if !print(&read(&q)?.lines, out)? {
+            return Ok(());
+        }
+    }
+    print(&newest.lines, out)?;
+    Ok(())
+}
+
+/// Prints the lines, the last one first. False when nobody reads them any more.
+fn print(lines: &[String], out: &mut dyn Write) -> Result<bool, String> {
+    let mut lines = lines.iter().rev();
+    let printed = lines.try_for_each(|l| out.write_all(format!("{l}\n").as_bytes()));
+    match printed.and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(format!("cannot print the log: {e}")),
+    }
+}
+
+struct Asked {
+    q: Query,
+    /// How many lines are printed in all.
+    limit: usize,
+    json: bool,
+}
+
+/// What the arguments say, each `--name value` or `--name=value`. Err: what is wrong with them.
+fn asked(args: &[String], here: &Here) -> Result<Asked, String> {
+    let mut asked = Asked {
+        q: Query::default(),
+        limit: LINES,
+        json: false,
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--json" {
+            asked.json = true;
+            continue;
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if !["--since", "--until", "--level", "--grep", "--limit"].contains(&name) {
+            return Err(format!("logs does not take {arg}"));
+        }
+        let Some(value) = value.or_else(|| args.next().map(String::as_str)) else {
+            return Err(format!("{name} is without a value"));
+        };
+        let wrong = |what: &str| format!("{name} is {what}, not {value}");
+        match name {
+            "--since" => asked.q.since_ms = Some(when(value, false, here).ok_or_else(|| wrong("a day or a time"))?),
+            "--until" => asked.q.until_ms = Some(when(value, true, here).ok_or_else(|| wrong("a day or a time"))?),
+            "--level" => {
+                let level = Level::parse(value).ok_or_else(|| wrong("error, warn, info or debug"))?;
+                asked.q.min_level = Some(level);
+            }
+            "--grep" => asked.q.contains = Some(value.into()),
+            _ => {
+                let lines = value.parse().map_err(|_| wrong("a number of lines (0: all)"))?;
+                asked.limit = if lines == 0 { usize::MAX } else { lines };
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// The time that `text` says: `WHEN`, or in UTC as the files have it. Of a day alone it is the start, or with `to_its_end`
+/// that of the next one.
+fn when(text: &str, to_its_end: bool, here: &Here) -> Option<i64> {
+    const START: &str = "00:00:00.000";
+    if let Some(at) = parse_iso(text) {
+        return Some(at);
+    }
+    let today = written(here.now_ms.saturating_add((here.offset)(here.now_ms)), ' ');
+    let (day, time) = match text.split_once(['T', ' ']) {
+        Some((day, time)) => (day, Some(time)),
+        None if text.contains(':') => (&today[..10], Some(text)),
+        None => (text, None),
+    };
+    // Up to the minutes, the seconds or the milliseconds.
+    if time.is_some_and(|t| ![5, 8, 12].contains(&t.len())) {
+        return None;
+    }
+    let time = time.unwrap_or_default();
+    let local = parse_iso(&format!("{day}T{time}{}Z", &START[time.len()..]))?;
+    let days = i64::from(time.is_empty() && to_its_end);
+    Some(utc_of(local + days * DAY_MS, here.offset))
+}
+
+/// The time at which the clocks show `local`, which is told as if they showed UTC.
+fn utc_of(local: i64, offset: &dyn Fn(i64) -> i64) -> i64 {
+    // That of a time some hours off at most, which may be on the other side of a change of the clocks.
+    let near = local - offset(local);
+    local - offset(near)
+}
+
+#[cfg(test)]
+mod tests;

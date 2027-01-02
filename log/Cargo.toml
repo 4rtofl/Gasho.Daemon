@@ -17,5 +17,9 @@ serde_json = "1"
 # Compresses a segment that nothing writes any more, and reads it again.
 flate2 = "1"
 
+# Where a person has a terminal (`logs_command`): the local time; and on Windows, folders that only they may open.
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+gasho-os = { path = "../os" }
+
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tempfile = "3"

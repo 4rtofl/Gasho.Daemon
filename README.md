@@ -27,7 +27,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `os/` | OS に頼むこと（プロセス、ターミナル、プロセスの間の通信、ファイルの権限とリンク）を、macOS・Linux（`src/unix/`）と Windows（`src/windows/`）で同じ名前の関数にまとめた crate `gasho-os`（[docs/windows.md](docs/windows.md)） |
 | `service/` | Windows でサインインのときに起動し、gasho-daemon を動かし続ける `gasho-daemon-service`（systemd・launchd の代わり） |
 | `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon と gasho-terminal-host の署名と公証 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`check-session.sh`・`install.test.ts`・`sign.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
-| `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`）、Codex のセッションを codex-acp で動かす設定（`codex-acp.md`）、gasho-hub を通さずにつなぐ口（`direct-connection.md`）、ハードウェアモニタの読み方（`monitor.md`）、実行ログの場所と形と、残さないもの（`logs.md`） |
+| `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`）、Codex のセッションを codex-acp で動かす設定（`codex-acp.md`）、gasho-hub を通さずにつなぐ口（`direct-connection.md`）、ハードウェアモニタの読み方（`monitor.md`）、実行ログの場所と形と、読み方と、残さないもの（`logs.md`） |
 
 `terminal-host/` は、4rtofl/Gasho.Legacy の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使います。Gasho.Legacy の側を直したときは、ここにも同じ直しを入れます。
 
@@ -167,6 +167,10 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 ### ハードウェアモニタ（#639）
 
 画面が見ているあいだだけ、CPU・メモリ・GPU・ディスク・ネットワークを読み、2 秒ごとに送ります（4rtofl/Gasho.Epic#2234）。capabilities に `canMonitor: true` を言います。読み方と、出すものの決まりは [docs/monitor.md](docs/monitor.md) にあります。
+
+### 実行ログを画面に返す（#638）
+
+画面に頼まれたら、自分の実行ログを新しい順に 1 ページずつ返します（4rtofl/Gasho.Epic#2233）。capabilities に `canReadLogs: true` を言います。マシンの上では `gasho-daemon logs` で読めます。どちらも [docs/logs.md](docs/logs.md) にあります。
 
 ### 起動するときのモデル（#499）
 

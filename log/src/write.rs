@@ -604,6 +604,14 @@ impl Open {
     }
 }
 
+/// Makes the folder, and those above it that are not there, for the person's user alone. One that is there stays as it is.
+#[cfg(windows)]
+fn make_dir(dir: &Path) -> io::Result<()> {
+    // What is made in it is as private as it is.
+    gasho_os::fs::create_private_dir_all(dir)
+}
+
+#[cfg(not(windows))]
 fn make_dir(dir: &Path) -> io::Result<()> {
     let mut make = fs::DirBuilder::new();
     make.recursive(true);

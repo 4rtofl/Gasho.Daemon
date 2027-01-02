@@ -4,7 +4,7 @@
 
 // The files of the log of `gasho-daemon run` (docs/logs.md, 4rtofl/Gasho.Epic#2232), written by the crate gasho-log: what
 // `log!` says (util.rs), with the secrets that gasho-daemon knows hidden, the start, the stop, and a panic. Every other
-// command, and the relays of ACP, only print.
+// command, and the relays of ACP, only print. `gasho-daemon logs` reads them, and daemon/logs.rs for the screens.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,20 @@ fn folder(given: Option<OsString>, config: Option<OsString>, default: Option<Pat
     }
 }
 
+/// As the environment of this process says. None: the log is turned off, or there is no home folder to have it in.
+fn own_folder() -> Option<PathBuf> {
+    folder(
+        std::env::var_os(ENV),
+        std::env::var_os("GASHO_DAEMON_CONFIG"),
+        gasho_log::default_dir(APP),
+    )
+}
+
+/// `gasho-daemon logs`, with what follows that, whether a gasho-daemon runs or not.
+pub fn print(args: &[String]) -> Result<(), String> {
+    gasho_log::logs_command(own_folder().as_deref(), args)
+}
+
 /// Opens the log of this process. It starts a thread (which starts no process), so it is called once nothing changes the
 /// environment any more. On a stdout that is a file (launchd's), which nothing ever cuts, only the start and the failures
 /// are shown from then on; and in the words of the files of the log, also with those turned off.
@@ -43,15 +57,7 @@ pub fn open() {
     if on_file {
         let _ = KEPT_STDOUT.set(redactor.clone());
     }
-    let dir = folder(
-        std::env::var_os(ENV),
-        std::env::var_os("GASHO_DAEMON_CONFIG"),
-        gasho_log::default_dir(APP),
-    );
-    let Some(dir) = dir else { return };
-    // It may be the first folder in a state folder that is not there yet, and on Windows a file is as private as the
-    // folder it is made in. Where it cannot be made, the log says why (gasho_log::Log).
-    let _ = gasho_os::fs::create_private_dir_all(&dir);
+    let Some(dir) = own_folder() else { return };
     let log = Log::open(Options {
         mirror: Mirror::Stdout {
             prefix: "[gasho-daemon]",

@@ -32,6 +32,12 @@ const UNPACKED: u64 = 32 << 20;
 /// its clock, by two seconds at most.
 const EARLIER_MS: i64 = 2000;
 
+/// What a screen may ask of a log at once (`Query::asked`): this many lines, a text of this many characters to look for, and
+/// this much text in all, which as JSON is half a MiB at worst.
+const ASKED_LINES: i64 = 500;
+const ASKED_CHARS: usize = 200;
+const ASKED_BYTES: usize = 64 << 10;
+
 /// Where a page goes on: before this place. As text, `20270102-003:48211`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cursor {
@@ -109,6 +115,23 @@ impl Default for Query {
     }
 }
 
+impl Query {
+    /// What a screen asks for in log.get of protocol.ts, within what one answer may hold: `limit` is taken as the nearest
+    /// that may be. None when `cursor` is no `Cursor`, or `contains` is too long.
+    pub fn asked(cursor: Option<&str>, contains: Option<String>, limit: i64) -> Option<Query> {
+        if contains.as_ref().is_some_and(|c| c.chars().count() > ASKED_CHARS) {
+            return None;
+        }
+        Some(Query {
+            before: cursor.map(str::parse::<Cursor>).transpose().ok()?,
+            limit: limit.clamp(1, ASKED_LINES) as usize,
+            contains,
+            text_bytes: ASKED_BYTES,
+            ..Query::default()
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     /// The newest first. Those of processes that wrote at the same time are not mixed by their times: each segment is
@@ -119,6 +142,13 @@ pub struct Page {
     /// What was looked at and is no line, as one that was cut short or is longer than half a MiB, and the segments that
     /// could not be read whole: of a compressed one that is broken, or unpacks to more than 32 MiB, what comes
     /// before that is read. What follows the last line break of a segment is not counted: it is being written.
+    pub skipped: u32,
+}
+
+/// A page whose lines were made something else of.
+pub(crate) struct Made<T> {
+    pub lines: Vec<T>,
+    pub next: Option<Cursor>,
     pub skipped: u32,
 }
 
@@ -147,20 +177,19 @@ struct Wanted<'a> {
 }
 
 impl Wanted<'_> {
-    /// The line, if it is wanted; Err when it is no line.
-    fn of(&self, bytes: &[u8]) -> Result<Option<Line>, ()> {
+    /// The line and its time, if it is wanted; Err when it is no line.
+    fn of(&self, bytes: &[u8]) -> Result<Option<(i64, Line)>, ()> {
         let line = std::str::from_utf8(bytes).ok().and_then(Line::parse).ok_or(())?;
+        let at = parse_iso(&line.at).ok_or(())?;
         let q = self.q;
-        let mut wanted = q.min_level.is_none_or(|l| line.level <= l);
-        if q.since_ms.is_some() || q.until_ms.is_some() {
-            let at = parse_iso(&line.at).ok_or(())?;
-            wanted &= q.since_ms.is_none_or(|t| at >= t) && q.until_ms.is_none_or(|t| at < t);
-        }
+        let mut wanted = q.min_level.is_none_or(|l| line.level <= l)
+            && q.since_ms.is_none_or(|t| at >= t)
+            && q.until_ms.is_none_or(|t| at < t);
         if let Some(part) = &self.contains {
             let has = |text: &str| text.to_ascii_lowercase().contains(part.as_str());
             wanted = wanted && (has(&line.text) || has(&line.from));
         }
-        Ok(wanted.then_some(line))
+        Ok(wanted.then_some((at, line)))
     }
 }
 
@@ -176,6 +205,12 @@ impl Reader {
     /// Reads a page. A folder that is not there has no lines. It reads files, and may unpack one: a while, for a thread
     /// that waits for nothing.
     pub fn page(&mut self, q: &Query) -> io::Result<Page> {
+        let Made { lines, next, skipped } = self.read(q, |_, _, line| line)?;
+        Ok(Page { lines, next, skipped })
+    }
+
+    /// A page of what `make` makes of each line: of it as the file has it, its time, and what it says.
+    pub(crate) fn read<T>(&mut self, q: &Query, make: impl Fn(&[u8], i64, Line) -> T) -> io::Result<Made<T>> {
         let all = match list_for_reader(&self.dir) {
             Ok(all) => all,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -194,7 +229,11 @@ impl Reader {
             q,
             contains: q.contains.as_ref().map(|c| c.to_ascii_lowercase()),
         };
-        let mut page = Page::default();
+        let mut page = Made {
+            lines: Vec::new(),
+            next: None,
+            skipped: 0,
+        };
         let (mut scanned, mut given) = (0, 0);
         for (i, key) in keys.iter().enumerate() {
             let before = q.before.filter(|b| b.key == *key).map(|b| b.offset);
@@ -217,19 +256,19 @@ impl Reader {
                     break;
                 };
                 match found {
-                    Found::Line(line) => match wanted.of(line) {
-                        Ok(Some(line)) => {
+                    Found::Line(bytes) => match wanted.of(bytes) {
+                        Ok(Some((time, line))) => {
                             let size = line.text.len() + line.from.len();
                             if !page.lines.is_empty() && given + size > q.text_bytes {
                                 page.next = next(at);
                                 return Ok(page);
                             }
                             given += size;
-                            page.lines.push(line);
+                            page.lines.push(make(bytes, time, line));
                         }
                         Ok(None) => {}
                         // A panic starts its line with a line break.
-                        Err(()) => page.skipped += u32::from(!line.is_empty()),
+                        Err(()) => page.skipped += u32::from(!bytes.is_empty()),
                     },
                     Found::TooLong => page.skipped += 1,
                     Found::Rest => {}
