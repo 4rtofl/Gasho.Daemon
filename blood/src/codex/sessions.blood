@@ -765,7 +765,7 @@ pub linear enum Work {
     CheckUntold { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, started: u64, ms: u64 }
     ReadModels { rpc: gasho.codex.rpc.Rpc, asked: gasho.codex.rpc.Asked }
     ReadLimits { rpc: gasho.codex.rpc.Rpc, connection: u64, asked: gasho.codex.rpc.Asked }
-    TellName { rpc: gasho.codex.rpc.Rpc, id: str, name: str }
+    TellName { rpc: gasho.codex.rpc.Rpc, id: str, asked: gasho.codex.rpc.Asked }
     List { folder: str, subfolders: bool, limit: u64 }
 }
 
@@ -840,7 +840,10 @@ priv fn drop_work(move work: Work) {
             asked.forget()
             rpc.release()
         }
-        .TellName { rpc, id: _, name: _ } => rpc.release()
+        .TellName { rpc, id: _, asked } => {
+            asked.forget()
+            rpc.release()
+        }
         .List { folder: _, subfolders: _, limit: _ } => {}
     }
 }
@@ -887,8 +890,8 @@ priv fn run_job(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Net,
             s.read_limits(connection, move asked)
             rpc.release()
         }
-        .TellName { rpc, id, name } => {
-            match try rpc.request("thread/name/set", gasho.codex.sessions.name_params(id, name)) {
+        .TellName { rpc, id, asked } => {
+            match try { asked.answer_of()? } {
                 .Ok(_) => {}
                 .Err(e) => gasho.util.log("could not name the thread $id ${e.message}")
             }
