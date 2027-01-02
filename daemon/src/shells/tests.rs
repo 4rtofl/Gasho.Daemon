@@ -7,6 +7,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use tokio::io::{AsyncBufReadExt, BufReader};
+
 use super::*;
 
 /// gasho-terminal-host as cargo builds it, beside this test's folder (target/<profile>/deps/..).

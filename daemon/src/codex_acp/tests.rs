@@ -534,9 +534,9 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
         s.send(&id, "権限が要ること").await;
         let permission = s.waiting(&id).await;
         let asked = s.info(&id).permission_requests.unwrap()[0].clone();
-        // As a card of Codex's: its command, and what "from now on" allows.
+        // As a card of Codex's: its command as it came, and what "from now on" allows.
         assert_eq!(asked.tool_name, "Bash");
-        assert_eq!(asked.summary.as_deref(), Some("touch x.txt"));
+        assert_eq!(asked.summary.as_deref(), Some("/bin/bash -lc 'touch x.txt'"));
         assert_eq!(asked.always.as_deref(), Some("このセッションの間、同じコマンド"));
         assert_eq!(s.info(&id).status, SessionStatus::Waiting);
         assert_eq!(s.sessions.answer(&id, &permission, decision, None), None);
