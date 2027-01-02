@@ -1146,7 +1146,7 @@ async fn a_new_automation_keeps_to_the_repositorys_people_after_a_restart_and_an
 
 /// `automations.json` as a version before wrote it, with this one automation.
 fn keep_from_before(dir: &Path, mut automation: Value) {
-    for (k, v) in [("createdAt", json!(0)), ("activeSince", json!(0))] {
+    for (k, v) in [("createdAt", json!(now_ms())), ("activeSince", json!(now_ms()))] {
         automation[k] = v;
     }
     std::fs::write(
