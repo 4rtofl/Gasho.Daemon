@@ -150,6 +150,11 @@ pub enum Happened {
     /// What a request is answered with. It goes this way so that what was told before it is handled first: the Rust
     /// version sends the sessions changed by a command before its result.
     Answer { request_id: str, result: gasho.proto.CommandResult }
+    /// A page of a conversation that was asked (transcript.get), after what was appended before it was read.
+    Page(gasho.proto.DaemonToHubTranscriptPage)
+    /// The app-server of an account to be logged out was left, after what stopping it told; `stopped` of its turns were
+    /// under way.
+    Stopped { account: str, stopped: u64, reply: gasho.daemon.accounts.Reply }
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it.
@@ -518,6 +523,8 @@ pub struct Listed {
 
 pub struct Inner {
     pub threads: Vec<CThread>
+    /// Where each thread of `threads` is, by its id. `put` and `remove_at` keep it.
+    pub by_id: Map<str, u64>
     pub agents: Vec<Agent>
     pub servers: Vec<Server>
     pub serial: u64
@@ -539,14 +546,41 @@ pub struct Inner {
 }
 
 pub fn Inner.new() -> Inner {
-    Inner { threads: Vec.new(), agents: Vec.new(), servers: Vec.new(), serial: 0, models: .None, holds: 0, listed: Vec.new(), listing: Vec.new(), list_failed_at: .None, connection: 0, switched: Set.new(), timers: 0, words: gasho.g2.Words.new() }
+    Inner { threads: Vec.new(), by_id: Map.new(), agents: Vec.new(), servers: Vec.new(), serial: 0, models: .None, holds: 0, listed: Vec.new(), listing: Vec.new(), list_failed_at: .None, connection: 0, switched: Set.new(), timers: 0, words: gasho.g2.Words.new() }
 }
 
 pub fn Inner.index_of(i: Inner, id: str) -> Option<u64> {
-    for k in 0..i.threads.len() {
-        if i.threads[k].info.session_id == id { return .Some(k) }
+    i.by_id.lookup(id)
+}
+
+/// Puts the thread in place of one with the same id, or at the end. Returns where it is.
+pub fn Inner.put(mut i: Inner, move t: CThread) -> u64 {
+    match i.index_of(t.info.session_id) {
+        .Some(k) => {
+            i.threads[k] = move t
+            k
+        }
+        .None => {
+            let k = i.threads.len()
+            let _ = i.by_id.insert(t.info.session_id.clone(), k)
+            i.threads.push(move t)
+            k
+        }
     }
-    .None
+}
+
+/// Takes the thread at `k` out; the ones after it move down.
+pub fn Inner.remove_at(mut i: Inner, k: u64) -> Option<CThread> {
+    match try i.threads.remove(k) {
+        .Ok(t) => {
+            let _ = i.by_id.remove(t.info.session_id)
+            for j in k..i.threads.len() {
+                let _ = i.by_id.insert(i.threads[j].info.session_id.clone(), j)
+            }
+            .Some(move t)
+        }
+        .Err(_) => .None
+    }
 }
 
 /// The thread `id`, if it is still the one with `serial`.

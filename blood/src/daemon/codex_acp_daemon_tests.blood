@@ -752,3 +752,74 @@ test "codex-acp daemon: its models are told as gasho-daemon starts and the app-s
         xd_close(move x)
     }
 }
+
+/// An orchestration tool asked with the key "k" of the session claude-1: the JSON its text answer holds.
+priv fn xd_tool(mut x: XdFix, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let v = xd_control(mut x, "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"$tool\",\"arguments\":$args}")
+    assert lt_at(v, "result.isError") == "false"
+    let text = lt_value(lt_at(v, "result.content.0.text")).as_str() ?? "null".clone()
+    lt_value(text)
+}
+
+/// The session claude-1, of Claude Code, with the orchestration tools.
+priv fn xd_giver(mut x: XdFix) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let folder = x.f.folder.clone()
+    lt_add(mut x.d, "claude-1", "t-1", lt_own_pid(), folder, "作業")
+    x.d.sessions.managed.list[0].orchestration = true
+    gasho.daemon.screen.bind_screen_key(mut x.d, "k", "claude-1")
+}
+
+test "codex-acp daemon: a task given to Codex runs over codex-acp and is collected" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        xd_giver(mut x)
+        xd_until(mut x, { y => y.d.codex.info.is_some() })
+        let r = xd_tool(mut x, "orchestration_delegate", "{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"codex\"}]}")
+        assert lt_at(r, "subtasks.0.status") == "\"started\""
+        let id = lt_value(lt_at(r, "subtasks.0.session")).as_str() ?? "".clone()
+        assert xd_app_count(mut x, "thread/start") == 0
+        xd_wait_count(mut x, "session/prompt", 1u64)
+        assert lt_at(xd_param(x, "session/prompt", 0), "prompt.0.text").contains("調べる")
+        assert lt_at(xd_session(mut x, id), "launchedBy.sessionId") == "\"claude-1\""
+        let c = xd_tool(mut x, "orchestration_collect", "{\"sessions\":[\"$id\"]}")
+        assert lt_at(c, "subtasks.0.status") == "\"done\""
+        xd_close(move x)
+    }
+}
+
+test "codex-acp daemon: the work of Claude Code is handed on to Codex over codex-acp" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let x = xd_fix()?
+        xd_giver(mut x)
+        xd_until(mut x, { y => y.d.codex.info.is_some() })
+        let folder = x.f.folder.clone()
+        let info = gasho.daemon.sessions.new_session("claude-1", folder)
+        info.model = .Some("Opus 5.5".clone())
+        x.d.sessions.tracked.push(move info)
+        let project = "${x.d.cfg.claude_dir}/projects/${gasho.sessions.history.project_dir_name(folder)}"
+        lt_mkdirs(project)
+        lt_write("$project/claude-1.jsonl", "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"入口を直してほしい\"}}\n")
+        follow(mut x.d, mut x.l, "claude-1", gasho.sessions.transcript.ClaudeState {})
+        xd_pump(mut x, 200u64)
+        let now = gasho.time.now_ms()
+        let usage = lt_value("{\"at\":$now,\"available\":true,\"fiveHour\":{\"percent\":96.0,\"resetsAt\":${now + 3600000i64}},\"models\":[]}")
+        match try gasho.proto.PlanUsage.read(usage) {
+            .Ok(u) => gasho.daemon.orchestration.usage_read(mut x.d, "home".clone(), .Ok(u.clone()))
+            .Err(_) => assert false
+        }
+        gasho.daemon.orchestration.commander_ended(mut x.d, "claude-1", false)
+        xd_until(mut x, { y => y.d.orchestration.handoffs.asked_now("claude-1", gasho.time.now_ms()).is_some() })
+        let h = lt_value(lt_at(xd_session(mut x, "claude-1"), "handoff"))
+        assert lt_at(h, "candidates.0.agent") == "\"codex\""
+        let id = h.str_at("id") ?? "".clone()
+        let to = lt_at(h, "candidates.0")
+        let r = xd_ask(mut x, "{\"type\":\"session.handoff\",\"requestId\":\"hand\",\"sessionId\":\"claude-1\",\"handoff\":\"$id\",\"to\":$to}")
+        assert xd_ok(r)
+        let new = r.str_at("sessionId") ?? "".clone()
+        xd_wait_count(mut x, "session/prompt", 1u64)
+        assert lt_at(xd_param(x, "session/prompt", 0), "prompt.0.text").contains("入口を直してほしい")
+        assert xd_app_count(mut x, "thread/start") == 0
+        assert xd_session(mut x, new).str_at("agent") == .Some("codex".clone())
+        xd_close(move x)
+    }
+}

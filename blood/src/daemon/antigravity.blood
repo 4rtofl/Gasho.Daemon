@@ -1111,8 +1111,8 @@ priv fn tell(p: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.
     let _ = gasho.rt.send(p, gasho.daemon.Event.Antigravity(move e), { move x => gasho.daemon.drop_event(move x) })
 }
 
-priv fn result_of(p: gasho.rt.Post<gasho.daemon.Event>, move to: gasho.daemon.sessions.ReplyTo, move result: gasho.proto.CommandResult) needs { gasho.c.C } {
-    tell(p, Event.Reply { to: move to, result: move result })
+priv fn result_of(s: gasho.antigravity.Sessions, move to: gasho.daemon.sessions.ReplyTo, move result: gasho.proto.CommandResult) {
+    s.say(gasho.antigravity.Happened.Answer { to: move to, result: move result })
 }
 
 priv fn job_thread(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
@@ -1186,22 +1186,22 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
                 }
                 .None => failure("このセッションは見つかりません。")
             }
-            result_of(post, move to, move r)
+            result_of(a.codex, move to, move r)
         }
         .Input { id, who, input, switch, unapplied, left, to } => {
             let s = handle_of(a, who)
             let r = s.input(id, input, switch)
-            s.release()
             if r.ok {
                 if !unapplied.is_empty() {
                     let all = unapplied.clone()
                     if r.unapplied is .Some(u) { for f in u { all.push(f.clone()) } }
                     r.unapplied = .Some(move all)
                 }
-                result_of(post, move to, without_left(move r, left))
+                result_of(s, move to, without_left(move r, left))
             } else {
-                result_of(post, move to, move r)
+                result_of(s, move to, move r)
             }
+            s.release()
         }
         .Page { who, q: get } => {
             let s = handle_of(a, who)
@@ -1212,8 +1212,8 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
             } else {
                 .None
             }
+            s.say(gasho.antigravity.Happened.Page { id: get.session_id.clone(), p: gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: get.request_id.clone(), session_id: get.session_id.clone(), start: p.start, total: p.total, turns: move turns } })
             s.release()
-            tell(post, Event.Page { id: get.session_id.clone(), p: gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: get.request_id.clone(), session_id: get.session_id.clone(), start: p.start, total: p.total, turns: move turns } })
         }
         .Parent { ids, parent } => {
             for who in [Who.Agy, Who.Qwen, Who.Codex] {
@@ -1243,9 +1243,9 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
                 }
                 .Err(e) => .Err(e.message.clone())
             }
-            s.release()
             tell(post, .Loaded)
-            result_of(post, move to, match read { .Ok(_) => success(.None), .Err(e) => failure(e) })
+            result_of(s, move to, match read { .Ok(_) => success(.None), .Err(e) => failure(e) })
+            s.release()
         }
         .MoveAccount { from, to, who } => {
             let s = handle_of(a, who)
@@ -1255,49 +1255,54 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
         .Interrupt { id, who, to } => {
             let s = handle_of(a, who)
             let r = s.interrupt(id)
+            result_of(s, move to, move r)
             s.release()
-            result_of(post, move to, move r)
         }
         .Rename { id, name, who, to } => {
             let s = handle_of(a, who)
             let r = s.rename(id, name)
+            result_of(s, move to, move r)
             s.release()
-            result_of(post, move to, move r)
         }
         .Remove { id, who, attachments, to } => {
             let s = handle_of(a, who)
             let r = s.remove(id)
-            s.release()
             let _ = try std.sys.Fs.remove_tree(attachments)
             tell(post, .Loaded)
-            result_of(post, move to, move r)
+            result_of(s, move to, move r)
+            s.release()
         }
         .CancelInput { id, input, who, to } => {
             let s = handle_of(a, who)
             let taken = s.cancel_input(id, input)
-            s.release()
             if taken {
                 gasho.util.log("cancelled an input waiting for $id")
-                result_of(post, move to, success(.None))
+                result_of(s, move to, success(.None))
             } else {
-                result_of(post, move to, failure("この指示は、もう送ったため取り消せません。"))
+                result_of(s, move to, failure("この指示は、もう送ったため取り消せません。"))
             }
+            s.release()
         }
         .WakeFor { id, who, to } => {
             let s = handle_of(a, who)
             s.wake(id)
+            result_of(s, move to, success(.Some(id.clone())))
             s.release()
-            result_of(post, move to, success(.Some(id.clone())))
         }
         .Reopen { id, account, chats, agy: agy_there, qwen: qwen_there, codex, codex_account, to } => {
             let loaded = gasho.sessions.chat.load(chats)
             let gasho.sessions.chat.Loaded { folders, warning: _ } = move loaded
             let done: Option<gasho.proto.CommandResult> = .None
             if agy_there { done = reopen_one(a.agy, id, folders.clone(), .Some(account.clone())) }
+            let by_agy = done.is_some()
             if done.is_none() && qwen_there { done = reopen_one(a.qwen, id, folders.clone(), .None) }
             tell(post, .Loaded)
             if done is .Some(r) {
-                result_of(post, move to, r.clone())
+                if by_agy {
+                    result_of(a.agy, move to, r.clone())
+                } else {
+                    result_of(a.qwen, move to, r.clone())
+                }
             } else {
                 match codex {
                     .Some(c) => {
@@ -1316,12 +1321,12 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
                                     failure(e)
                                 }
                             }
-                            result_of(post, move to, move r)
+                            result_of(a.codex, move to, move r)
                         } else {
                             tell(post, Event.CodexResume { id: id.clone(), account: codex_account.clone(), to: move to })
                         }
                     }
-                    .None => result_of(post, move to, failure(gasho.sessions.history.NO_RECORD))
+                    .None => result_of(a.codex, move to, failure(gasho.sessions.history.NO_RECORD))
                 }
             }
         }
@@ -1385,15 +1390,15 @@ priv fn start_codex(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antig
             gasho.util.log("started Codex's session ${started.id} over codex-acp in $dir${if chat { " as a chat" } else { "" }}")
             if chat { tell(post, Event.ChatFolder(dir.clone())) }
             tell(post, .Launched)
-            result_of(post, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: started.warning.clone() })
+            result_of(s, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: started.warning.clone() })
         }
         .Err(e) => {
             gasho.util.log("could not start a session of Codex over codex-acp $e")
             if e == gasho.codex.acp.LOGIN {
                 tell(post, .CodexLoggedOut)
-                result_of(post, move to, failure(e))
+                result_of(s, move to, failure(e))
             } else {
-                result_of(post, move to, failure("Codex のセッションを起動できませんでした：$e"))
+                result_of(s, move to, failure("Codex のセッションを起動できませんでした：$e"))
             }
         }
     }
@@ -1416,14 +1421,14 @@ priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigra
         }
         match status {
             .None => {
-                result_of(post, move to, failure(QWEN_NOT_INSTALLED))
+                result_of(s, move to, failure(QWEN_NOT_INSTALLED))
                 s.release()
                 return
             }
             .Some(.Available) => {}
             .Some(.LoginRequired) => {}
             _ => {
-                result_of(post, move to, failure(QWEN_UNKNOWN))
+                result_of(s, move to, failure(QWEN_UNKNOWN))
                 s.release()
                 return
             }
@@ -1437,25 +1442,25 @@ priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigra
         }
         match status {
             .None => {
-                result_of(post, move to, failure(NOT_INSTALLED))
+                result_of(s, move to, failure(NOT_INSTALLED))
                 s.release()
                 return
             }
             .Some(.LoginRequired) => {
-                result_of(post, move to, failure(gasho.antigravity.LOGIN))
+                result_of(s, move to, failure(gasho.antigravity.LOGIN))
                 s.release()
                 return
             }
             .Some(.Available) => {}
             _ => {
-                result_of(post, move to, failure(UNKNOWN))
+                result_of(s, move to, failure(UNKNOWN))
                 s.release()
                 return
             }
         }
     } else if status.is_none() {
         // Another account's login is told by agy itself, when the session starts.
-        result_of(post, move to, failure(NOT_INSTALLED))
+        result_of(s, move to, failure(NOT_INSTALLED))
         s.release()
         return
     }
@@ -1474,14 +1479,14 @@ priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigra
                 .None => started.warning.clone()
             }
             tell(post, .Launched)
-            result_of(post, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: warning })
+            result_of(s, move to, gasho.proto.CommandResult { ok: true, session_id: .Some(started.id.clone()), warning: warning })
         }
         .Err(e) => {
             gasho.util.log("could not start a session of ${flavor.name} $e")
             if e == gasho.antigravity.LOGIN || e == gasho.antigravity.QWEN_LOGIN || e == gasho.antigravity.QWEN_NO_KEY {
-                result_of(post, move to, failure(e))
+                result_of(s, move to, failure(e))
             } else {
-                result_of(post, move to, failure("${flavor.name} のセッションを起動できませんでした：$e"))
+                result_of(s, move to, failure("${flavor.name} のセッションを起動できませんでした：$e"))
             }
         }
     }
@@ -1493,8 +1498,6 @@ priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigra
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Antigravity).
 pub enum Event {
     Heard { who: Who, h: gasho.antigravity.Happened }
-    Reply { to: gasho.daemon.sessions.ReplyTo, result: gasho.proto.CommandResult }
-    Page { id: str, p: gasho.proto.DaemonToHubTranscriptPage }
     /// The sessions may have changed.
     Loaded
     /// No process of codex-acp runs for the account whose usage limits were asked.
@@ -1538,11 +1541,6 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         }
         .NeedServerModels => d.codex.due.push("codex.server-models".clone())
         .CodexLoggedOut => d.codex.due.push("codex.detect".clone())
-        .Reply { to, result } => reply_to(mut d, mut l, move to, move result)
-        .Page { id, p } => {
-            if p.turns is .Some(t) { p.turns = .Some(gasho.daemon.sessions.titled(mut d, id, t)) }
-            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
-        }
         .Loaded => d.antigravity.changed = true
         .UsageElsewhere { agent, account, id } => gasho.daemon.sessions.codex_usage_elsewhere(mut d, mut l, move agent, move account, id)
         .Started(ticket) => d.sessions.launch.starting.done(ticket)
@@ -1599,8 +1597,10 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
         .Turn { id, turn } => {
             let _ = d.antigravity.last_turns.put(id.clone(), turn.clone())
-            d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: move id, turn: move turn }))
+            // With its title, if the conversation read again begins a turn that has one.
+            gasho.daemon.sessions.tell_turn(mut d, id, move turn)
         }
+        .Latest { id, turn } => { let _ = d.antigravity.last_turns.put(id.clone(), turn.clone()) }
         .TurnEnded { id, reply } => gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply)
         .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
         .LoggedOut(account) => {
@@ -1615,6 +1615,11 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             }
         }
         .ModelsChanged => d.antigravity.models_changed = true
+        .Answer { to, result } => reply_to(mut d, mut l, move to, move result)
+        .Page { id, p } => {
+            if p.turns is .Some(t) { p.turns = .Some(gasho.daemon.sessions.titled(mut d, id, t)) }
+            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
+        }
         .BindKey { key, id } => gasho.daemon.screen.bind_screen_key(mut d, key, id)
     }
 }

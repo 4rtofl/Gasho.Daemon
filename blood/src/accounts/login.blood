@@ -243,7 +243,7 @@ pub fn LoginProc.cancel(mut p: LoginProc) needs { std.sys.Process, std.sys.Clock
 }
 
 /// Stops the CLI, and what it started.
-pub fn LoginProc.close(move p: LoginProc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+pub fn LoginProc.close(move p: LoginProc) needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } {
     let LoginProc { rpcs, codex_login: _, acp_request: _, terms } = move p
     for rpc in move rpcs { rpc.close() }
     let t = move terms

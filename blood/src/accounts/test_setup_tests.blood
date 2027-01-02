@@ -298,7 +298,7 @@ pub fn t_login_start(mut b: Book, agent: Agent) -> Under needs { std.sys.Fs, std
     Under { agent: agent, job: job, proc: move proc, shown: listed }
 }
 
-pub fn t_end(move u: Under) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+pub fn t_end(move u: Under) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
     let Under { agent: _, job: _, proc, shown: _ } = move u
     let p = move proc
     p.close()

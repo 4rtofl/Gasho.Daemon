@@ -60,12 +60,12 @@ pub fn account_command(bin: str, args: Vec<str>, env: Vec<str>) -> str needs { s
 
 /// A read of Codex's (account/read, account/rateLimits/read), from an app-server of its own on stdio for the account's
 /// CODEX_HOME.
-pub fn codex_read(bin: str, env: Vec<str>, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+pub fn codex_read(bin: str, env: Vec<str>, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     codex_ask(bin, env, false, method, move params)?
 }
 
 /// codex_read as a client of the experimental API or not (start_rpc).
-priv fn codex_ask(bin: str, env: Vec<str>, experimental: bool, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+priv fn codex_ask(bin: str, env: Vec<str>, experimental: bool, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     let rpc = start_rpc(bin, cli_env(env), experimental)?
     let r = try rpc.request(method, move params, COMMAND_TIMEOUT_MS)
     rpc.close()
@@ -131,7 +131,7 @@ pub fn logged_in(o: Options, agent: Agent, row: Row) -> bool needs { std.sys.Fs,
 
 /// Codex's answer to account/rateLimits/read for an account, from an app-server of its own on stdio. It takes no
 /// params, as the sessions' app-server is asked (codex_sessions.rs).
-pub fn read_codex_limits_of(o: Options, env: Vec<str>) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+pub fn read_codex_limits_of(o: Options, env: Vec<str>) -> gasho.json.Value needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     codex_read(o.codex_bin, env, "account/rateLimits/read", gasho.json.Value.Null)?
 }
 

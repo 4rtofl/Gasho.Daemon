@@ -93,6 +93,8 @@ priv fn Setup.drain(mut t: Setup) {
                     .Starting { key: _, cwd: _ } => {}
                     .Started { key: _ } => {}
                     .Answer { request_id: _, result: _ } => {}
+                    .Page(_) => {}
+                    .Stopped { account: _, stopped: _, reply: _ } => {}
                 }
             }
             .Err(_) => { break }

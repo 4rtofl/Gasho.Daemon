@@ -203,6 +203,19 @@ test "a new session of Antigravity starts with the default account, and keeps it
         gasho.daemon.accounts.start(mut f.d)
         f.d.antigravity.agy_info = .Some(ag_info(.Available))
 
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        gasho.daemon.sessions.emit_capabilities(mut f.d)
+        f.d.hub.flush_queued()
+        let caps: gasho.json.Value = gasho.json.Value.Null
+        for m in gasho.daemon.sessions.lt_since(f.d, from, "capabilities") { caps = m.clone() }
+        for k in ["canManageAntigravityAccounts", "canPickAntigravityAccount", "canAddApiAccount"] {
+            assert ag_at(caps, k) == "true"
+        }
+        assert ag_at(caps, "accounts.antigravity.accounts.0.id") == "\"home\""
+        assert ag_at(caps, "accounts.antigravity.accounts.1.id") == "\"$AG_ACCOUNT_A\""
+        assert ag_at(caps, "accounts.antigravity.accounts.2.id") == "\"$AG_ACCOUNT_B\""
+        assert ag_at(caps, "accounts.antigravity.accounts.3") == "null"
+
         let r = ag_launch_with(mut f, "")
         assert ag_at(r, "ok") == "true"
         assert ag_last_home(f) == ""

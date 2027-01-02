@@ -117,15 +117,67 @@ priv fn strs_of(v: Option<gasho.json.Value>) -> Option<Vec<str>> {
     }
 }
 
+// The file is read as serde reads it: a value of a wrong type, in an optional field too, and null where the field is
+// not an Option, make the session not read (and with it the file). None is that; a field not there is its default.
+
+priv fn opt_str(v: gasho.json.Value, key: str) -> Option<Option<str>> {
+    match v.get(key) {
+        .None => .Some(.None)
+        .Some(x) => if x.is_null() { .Some(.None) } else { .Some(.Some(x.as_str()?.clone())) }
+    }
+}
+
+priv fn def_bool(v: gasho.json.Value, key: str) -> Option<bool> {
+    match v.get(key) {
+        .None => .Some(false)
+        .Some(.Bool(b)) => .Some(b)
+        _ => .None
+    }
+}
+
+priv fn def_arr(v: gasho.json.Value, key: str) -> Option<Vec<gasho.json.Value>> {
+    match v.get(key) {
+        .None => .Some(Vec.new())
+        .Some(.Arr(a)) => .Some(a.clone())
+        _ => .None
+    }
+}
+
+/// The texts and the calls of g2_check (g2/cards.rs): maps of strings, those of `calls` also null.
+priv fn cards_as_kept(v: gasho.json.Value) -> bool {
+    if !gasho.json.is_object(v) { return false }
+    if v.get("texts") is .Some(texts) {
+        match texts {
+            .Obj(all) => {
+                let values = all.values_view()
+                for i in 0..values.len() { if values[i].as_str().is_none() { return false } }
+            }
+            _ => { return false }
+        }
+    }
+    if v.get("calls") is .Some(calls) {
+        match calls {
+            .Obj(all) => {
+                let values = all.values_view()
+                for i in 0..values.len() { if !values[i].is_null() && values[i].as_str().is_none() { return false } }
+            }
+            _ => { return false }
+        }
+    }
+    true
+}
+
 pub fn input_of(v: gasho.json.Value) -> Option<AgyInput> {
     let text = v.str_at("text")?
     let images: Vec<AgyImage> = Vec.new()
-    if v.get("images") is .Some(.Arr(a)) {
-        for x in a {
-            images.push(AgyImage { mime_type: x.str_at("mimeType")?, path: x.str_at("path")?, data: "".clone() })
-        }
+    for x in def_arr(v, "images")? {
+        images.push(AgyImage { mime_type: x.str_at("mimeType")?, path: x.str_at("path")?, data: "".clone() })
     }
-    .Some(AgyInput { id: v.str_at("id"), text: text, images: images, files: strs_of(v.get("files"))?, shell: v.bool_at("shell") ?? false, simplify: v.bool_at("simplify") })
+    let simplify: Option<bool> = match v.get("simplify") {
+        .None => .None
+        .Some(x) => if x.is_null() { .None } else { match x { .Bool(on) => .Some(on), _ => { return .None } } }
+    }
+    .Some(AgyInput { id: opt_str(v, "id")?, text: text, images: images, files: strs_of(v.get("files"))?, shell: def_bool(v, "shell")?, simplify: simplify })
 }
 
 priv fn switched_value(s: gasho.managed.Switched) -> gasho.json.Value {
@@ -137,11 +189,11 @@ priv fn switched_value(s: gasho.managed.Switched) -> gasho.json.Value {
 
 priv fn switched_read(v: gasho.json.Value) -> Option<gasho.managed.Switched> {
     if !gasho.json.is_object(v) { return .None }
-    let tell: Option<gasho.managed.Tell> = match v.str_at("tell") {
+    let tell: Option<gasho.managed.Tell> = match opt_str(v, "tell")? {
         .Some(x) => if x == "rule" { .Some(gasho.managed.Tell.Rule) } else if x == "again" { .Some(gasho.managed.Tell.Again) } else { return .None }
         .None => .None
     }
-    .Some(gasho.managed.Switched { off: v.bool_at("off") ?? false, tell: tell })
+    .Some(gasho.managed.Switched { off: def_bool(v, "off")?, tell: tell })
 }
 
 priv fn subtask_value(s: gasho.managed.Subtask) -> gasho.json.Value {
@@ -160,7 +212,7 @@ priv fn subtask_read(v: gasho.json.Value) -> Option<gasho.managed.Subtask> {
     let access = if a == "read" { gasho.managed.Access.Read } else if a == "ask" { gasho.managed.Access.Ask } else if a == "edit" { gasho.managed.Access.Edit } else if a == "auto" { gasho.managed.Access.Auto } else { return .None }
     let i = v.str_at("isolation")?
     let isolation = if i == "read" { gasho.managed.Isolation.Read } else if i == "worktree" { gasho.managed.Isolation.Worktree } else { return .None }
-    .Some(gasho.managed.Subtask { access: access, isolation: isolation, foreign: v.bool_at("foreign") ?? false, elsewhere: v.bool_at("elsewhere") ?? false, base: v.str_at("base"), commander: v.bool_at("commander") ?? false })
+    .Some(gasho.managed.Subtask { access: access, isolation: isolation, foreign: def_bool(v, "foreign")?, elsewhere: def_bool(v, "elsewhere")?, base: opt_str(v, "base")?, commander: def_bool(v, "commander")? })
 }
 
 priv fn relay_value(r: RelayKept) -> gasho.json.Value {
@@ -203,26 +255,29 @@ priv fn context_of(v: gasho.json.Value) -> Option<gasho.proto.ContextWindow> {
 
 priv fn relay_read(v: gasho.json.Value) -> Option<RelayKept> {
     let r = RelayKept.named(v.str_at("name")?)
-    if v.get("config") is .Some(.Arr(a)) { r.config = a.clone() }
-    if v.get("commands") is .Some(.Arr(a)) {
-        let c: Vec<gasho.proto.SkillInfo> = Vec.new()
-        for x in a { c.push(skill_of(x)?) }
-        r.commands = c
-    }
+    r.config = def_arr(v, "config")?
+    let c: Vec<gasho.proto.SkillInfo> = Vec.new()
+    for x in def_arr(v, "commands")? { c.push(skill_of(x)?) }
+    r.commands = c
     if v.get("context") is .Some(x) {
         if !x.is_null() { r.context = .Some(context_of(x)?) }
     }
-    r.last_said = v.str_at("lastSaid")
+    r.last_said = opt_str(v, "lastSaid")?
     r.asking = strs_of(v.get("asking"))?
-    if v.get("answers") is .Some(.Obj(a)) {
-        let keys = a.keys_view()
-        let vals = a.values_view()
-        for i in 0..keys.len() {
-            let _ = r.answers.put(keys[i].clone(), vals[i].as_str()?)
+    if v.get("answers") is .Some(answers) {
+        match answers {
+            .Obj(a) => {
+                let keys = a.keys_view()
+                let vals = a.values_view()
+                for i in 0..keys.len() {
+                    let _ = r.answers.put(keys[i].clone(), vals[i].as_str()?.clone())
+                }
+            }
+            _ => { return .None }
         }
     }
-    r.writing = v.bool_at("writing") ?? false
-    r.message = v.str_at("message")
+    r.writing = def_bool(v, "writing")?
+    r.message = opt_str(v, "message")?
     .Some(r)
 }
 
@@ -293,55 +348,54 @@ priv fn kept_count(n: u64) -> u64 {
 /// A session of the file; None when a value of it is not as it should be.
 pub fn saved_of(v: gasho.json.Value) -> Option<Saved> {
     let s = Saved.new(v.str_at("sessionId")?, v.str_at("cwd")?)
-    s.name = v.str_at("name")
-    s.title = v.str_at("title")
-    s.auto_name = v.bool_at("autoName") ?? false
+    s.name = opt_str(v, "name")?
+    s.title = opt_str(v, "title")?
+    s.auto_name = def_bool(v, "autoName")?
     s.launched_at = v.i64_at("launchedAt")?
-    s.last_activity_at = v.i64_at("lastActivityAt") ?? 0
+    if v.get("lastActivityAt") is .Some(x) { s.last_activity_at = x.as_i64()? }
     if v.get("launchedBy") is .Some(p) {
         if !p.is_null() { s.launched_by = .Some(parent_of(p)?) }
     }
-    s.level = v.str_at("level")
-    s.model = v.str_at("model")
-    s.profile = v.str_at("profile")
-    s.simplify = v.bool_at("simplify") ?? false
-    if v.get("entries") is .Some(.Arr(a)) {
-        let e: Vec<gasho.proto.TranscriptEntry> = Vec.new()
-        for x in a { e.push(entry_of(x)?) }
-        s.entries = e
+    s.level = opt_str(v, "level")?
+    s.model = opt_str(v, "model")?
+    s.profile = opt_str(v, "profile")?
+    s.simplify = def_bool(v, "simplify")?
+    let e: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    for x in def_arr(v, "entries")? { e.push(entry_of(x)?) }
+    s.entries = e
+    if v.get("cards") is .Some(c) {
+        if !cards_as_kept(c) { return .None }
+        s.cards = gasho.g2.Cards.from_json(c)
     }
-    if v.get("cards") is .Some(c) { s.cards = gasho.g2.Cards.from_json(c) }
-    if v.get("queue") is .Some(.Arr(a)) {
-        let q: Vec<AgyInput> = Vec.new()
-        for x in a { q.push(input_of(x)?) }
-        s.queue = q
-    }
+    let q: Vec<AgyInput> = Vec.new()
+    for x in def_arr(v, "queue")? { q.push(input_of(x)?) }
+    s.queue = q
     s.tools = gasho.mcp.Tools {
-        visuals: v.bool_at("visuals") ?? false,
-        steps: v.bool_at("steps") ?? false,
-        table: v.bool_at("tables") ?? false,
-        g2rusl: v.bool_at("g2rusl") ?? false,
-        no_screen: v.bool_at("noScreen") ?? false,
-        orchestration: v.bool_at("orchestration") ?? false,
+        visuals: def_bool(v, "visuals")?,
+        steps: def_bool(v, "steps")?,
+        table: def_bool(v, "tables")?,
+        g2rusl: def_bool(v, "g2rusl")?,
+        no_screen: def_bool(v, "noScreen")?,
+        orchestration: def_bool(v, "orchestration")?,
     }
     if v.get("switched") is .Some(w) { s.switched = switched_read(w)? }
-    s.orchestration_late = v.bool_at("orchestrationLate") ?? false
-    s.plan = v.bool_at("plan") ?? false
-    s.before_plan = v.str_at("beforePlan")
+    s.orchestration_late = def_bool(v, "orchestrationLate")?
+    s.plan = def_bool(v, "plan")?
+    s.before_plan = opt_str(v, "beforePlan")?
     if v.get("subtask") is .Some(t) {
         if !t.is_null() { s.subtask = .Some(subtask_read(t)?) }
     }
-    s.account = v.str_at("account")
+    s.account = opt_str(v, "account")?
     if v.get("relay") is .Some(r) {
         if !r.is_null() { s.relay = .Some(relay_read(r)?) }
     }
-    s.turn = v.bool_at("turn") ?? false
+    s.turn = def_bool(v, "turn")?
     s.shell_said = strs_of(v.get("shellSaid"))?
     if v.get("dropped") is .Some(x) { s.dropped = kept_count(x.as_u64()?) }
     if v.get("droppedSaid") is .Some(x) { s.dropped_said = kept_count(x.as_u64()?) }
-    s.end_cursor = v.str_at("endCursor")
+    s.end_cursor = opt_str(v, "endCursor")?
     if v.get("endAt") is .Some(x) {
-        if x.as_u64() is .Some(n) { s.end_at = .Some(kept_count(n)) }
+        if !x.is_null() { s.end_at = .Some(kept_count(x.as_u64()?)) }
     }
     .Some(s)
 }

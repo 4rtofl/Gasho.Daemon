@@ -165,10 +165,7 @@ pub fn Sessions.remove(s: Sessions, id: str) -> gasho.proto.CommandResult needs 
     s.inner.with_mutex { mut i =>
         if i.index_of(id) is .Some(k) {
             // Moved out, not copied.
-            match try i.sessions.remove(k) {
-                .Ok(x) => removed = .Some(move x)
-                .Err(_) => {}
-            }
+            removed = i.remove_at(k)
         }
     }
     let x = match move removed { .Some(x) => move x, .None => { return cr_error(NO_SESSION) } }
@@ -663,7 +660,7 @@ pub fn Sessions.reopen(s: Sessions, id: str, chat_folders: gasho.sessions.chat.C
     }
     if s.ensure(id) is .Err(e) {
         s.inner.with_mutex { mut i =>
-            if i.find(id, serial) is .Some(k) { let _ = try i.sessions.remove(k) }
+            if i.find(id, serial) is .Some(k) { let _ = i.remove_at(k) }
         }
         s.changed()
         return .Err(e.clone())

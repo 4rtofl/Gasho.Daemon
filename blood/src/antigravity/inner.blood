@@ -131,6 +131,8 @@ pub struct Session {
 
 pub struct Inner {
     pub sessions: Vec<Session> = Vec.new()
+    /// Where each session of `sessions` is, by its id. `insert` and `remove_at` keep it.
+    pub by_id: Map<str, u64>
     pub serial: u64 = 0
     pub early: Vec<Early> = Vec.new()
     /// The past conversations as the agent last listed them for a folder, and when.
@@ -153,7 +155,7 @@ pub struct Listed {
 }
 
 pub fn Inner.new() -> Inner {
-    Inner { listed: Map.new(), limits: Map.new(), plans: Map.new() }
+    Inner { by_id: Map.new(), listed: Map.new(), limits: Map.new(), plans: Map.new() }
 }
 
 /// The key of an account (None: the default) in `limits` and `plans`.
@@ -170,18 +172,15 @@ pub fn same_opt(a: Option<str>, b: Option<str>) -> bool {
 
 /// Where the session `id` is.
 pub fn Inner.index_of(i: Inner, id: str) -> Option<u64> {
-    for k in 0..i.sessions.len() {
-        if i.sessions[k].info.session_id == id { return .Some(k) }
-    }
-    .None
+    i.by_id.lookup(id)
 }
 
 /// Where the session `id` of the serial `serial` is.
 pub fn Inner.find(i: Inner, id: str, serial: u64) -> Option<u64> {
-    for k in 0..i.sessions.len() {
-        if i.sessions[k].serial == serial && i.sessions[k].info.session_id == id { return .Some(k) }
+    match i.index_of(id) {
+        .Some(k) => if i.sessions[k].serial == serial { .Some(k) } else { .None }
+        .None => .None
     }
-    .None
 }
 
 pub fn Inner.read_of(i: Inner, serial: u64) -> Option<u64> {
@@ -195,7 +194,24 @@ pub fn Inner.read_of(i: Inner, serial: u64) -> Option<u64> {
 pub fn Inner.insert(mut i: Inner, move s: Session) {
     match i.index_of(s.info.session_id) {
         .Some(k) => i.sessions[k] = move s
-        .None => i.sessions.push(move s)
+        .None => {
+            let _ = i.by_id.insert(s.info.session_id.clone(), i.sessions.len())
+            i.sessions.push(move s)
+        }
+    }
+}
+
+/// Takes the session at `k` out; the ones after it move down.
+pub fn Inner.remove_at(mut i: Inner, k: u64) -> Option<Session> {
+    match try i.sessions.remove(k) {
+        .Ok(x) => {
+            let _ = i.by_id.remove(x.info.session_id)
+            for j in k..i.sessions.len() {
+                let _ = i.by_id.insert(i.sessions[j].info.session_id.clone(), j)
+            }
+            .Some(move x)
+        }
+        .Err(_) => .None
     }
 }
 

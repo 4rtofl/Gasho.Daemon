@@ -85,11 +85,14 @@ test "the person is asked with the models that can go on, and no session is star
         ag_used(mut f, [(AG_NEON_NAME, 94.0, 2i64)])
         assert ag_asked_after(mut f, id, "続けて") is .Null
 
+        let used_at = gasho.time.now_ms()
         ag_used(mut f, [(AG_NEON_NAME, 96.0, 2i64), (AG_CARBON_NAME, 10.0, 2i64)])
         let near = ag_asked_after(mut f, id, "続けて")
         assert ag_str(near, "limit.agent") == "antigravity" && ag_str(near, "limit.kind") == "near" && ag_at(near, "limit.percent").starts_with("96")
         assert ag_at(near, "limit.window.minutes") == "300"
-        assert ag_at(near, "limit.resetsAt") != "null"
+        // The time the usage read said: two hours on.
+        let resets = ag_value(ag_at(near, "limit.resetsAt")).as_i64() ?? 0i64
+        assert resets >= used_at + 7200000i64 && resets <= gasho.time.now_ms() + 7200000i64
         // Of the roles' candidates, those that are here: not its own model again.
         assert ag_models(near) == AG_CARBON
 

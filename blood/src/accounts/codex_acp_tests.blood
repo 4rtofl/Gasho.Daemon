@@ -140,3 +140,27 @@ test "with codex acp a login given up is cancelled in it" {
         assert t_asked(t, "$$/cancel_request") == 1
     }
 }
+
+// Rust ends codex-acp by closing its input and giving it 3 seconds (accounts/stdio_rpc.rs): it is not killed at once.
+test "codex acp is given time to end once its input is closed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let bin = "${t.root}/bin/slow-acp"
+        let marker = "${t.root}/bin/ended"
+        let script: str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+done
+sleep 0.3
+echo ended > '@MARKER@'
+"#.clone()
+        if try { gasho.sessions.plan_usage.write_program(bin, script.replace("@MARKER@", marker))? } is .Ok(_) {} else { assert false }
+        match try { start_acp(bin, Vec.new(), gasho.json.object_new(), 10000u64)? } {
+            .Ok(r) => r.close()
+            .Err(_) => assert false
+        }
+        assert t_read(marker) == "ended\n"
+    }
+}

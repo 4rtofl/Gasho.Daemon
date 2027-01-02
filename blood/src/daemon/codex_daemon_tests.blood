@@ -1765,3 +1765,38 @@ test "the folder a thread of codex is started forked or opened again in is told 
         fake.stop()
     }
 }
+
+// Rust answers a command only once the change to the sessions was told (daemon::codex).
+test "the sessions without a removed codex session are told before the result of removing it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "ok") == "true"
+        for _ in 0..4u64 { cd_pump(mut d, mut l, c, 5u64) }
+        let from = lt_mark(d)
+        assert lt_at(cd_ask(mut d, mut l, c, "{\"type\":\"session.remove\",\"requestId\":\"rm\",\"sessionId\":\"thread-1\"}"), "ok") == "true"
+        let all = gasho.hub.outbox_of(d.hub)
+        let told: Option<u64> = .None
+        let answered: Option<u64> = .None
+        for i in from..all.len() {
+            let v = lt_value(all[i])
+            if v.str_at("type") == .Some("sessions".clone()) && told.is_none() { told = .Some(i) }
+            if v.str_at("type") == .Some("command.result".clone()) { answered = .Some(i) }
+        }
+        match told {
+            .Some(t) => match answered {
+                .Some(a) => assert t < a
+                .None => assert false
+            }
+            .None => assert false
+        }
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}

@@ -246,16 +246,7 @@ pub fn add_thread(mut i: Inner, id: str, cwd: str, name: Option<str>, at: i64, a
     let info = gasho.proto.SessionInfo { agent: .Some(gasho.proto.AgentKind.Codex), cwd: cwd.clone(), session_id: id.clone(), status: .Unknown, rc_mode: .None, pr_links: Vec.new(), managed: .Some(true), started_at: .Some(at), last_activity_at: .Some(at) }
     let t = CThread { serial: i.serial, info: move info, launched_at: at, account: account.clone(), usage: .None, queue: Vec.new(), sending: false, auto_name: false, tools: gasho.mcp.Tools {}, orchestration: gasho.managed.Switched {}, subtask: .None, access: .Read, materialized: false, hibernated: .None, leaving: false, waking: false, resume_error: .None, turn_id: .None, last_turn_ended: .None, spent: false, turns_started: 0, sent_text: .None, said: .None, pending: Vec.new(), notified: Set.new(), items: Vec.new(), calls: Vec.new(), background: Vec.new(), was_active: false, told: Set.new(), resume_timer: 0, resume_retry_ms: RETRY_MIN, transcript: .None, cards: gasho.g2.Cards.new(), loading: false, loads: 0, load_error: .None, buffered: Vec.new() }
     t.set_name(name)
-    match i.index_of(id) {
-        .Some(k) => {
-            i.threads[k] = move t
-            k
-        }
-        .None => {
-            i.threads.push(move t)
-            i.threads.len() - 1
-        }
-    }
+    i.put(move t)
 }
 
 /// The inputs still to be typed into the threads: an update waits for them. A hibernated thread's are saved with it,
@@ -1422,7 +1413,7 @@ pub fn Sessions.forget(s: Sessions, id: str, serial: u64, reason: str) needs { s
     s.inner.with_mutex { mut i =>
         if i.find(id, serial) is .Some(k) {
             cwd = .Some(i.threads[k].info.cwd.clone())
-            let _ = try i.threads.remove(k)
+            let _ = i.remove_at(k)
             let kept: Vec<Agent> = Vec.new()
             for a in i.agents { if a.parent != id { kept.push(a.clone()) } }
             i.agents = move kept

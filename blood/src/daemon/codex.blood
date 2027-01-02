@@ -1008,7 +1008,7 @@ priv fn account_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.ses
         .ServerLaunch { key: _, dir: _, chat: _, a: _ } => {}
         .Stop { account, also, reply } => {
             let stopped = s.stop_account(account) + also
-            tell(post, Event.Stopped { account: account.clone(), stopped: stopped, reply: reply.clone() })
+            s.say(gasho.codex.sessions.Happened.Stopped { account: account.clone(), stopped: stopped, reply: reply.clone() })
         }
         .Move { from, to } => s.move_account(from, to)
         .Parent { ids, parent } => s.set_parent(ids, parent)
@@ -1077,7 +1077,7 @@ priv fn hub_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             } else {
                 .None
             }
-            tell(post, Event.Page(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
+            s.say(gasho.codex.sessions.Happened.Page(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
         }
         .SessionSkills(q) => result_of(s, q.request_id, s.skills(q.session_id))
         .SessionInterrupt(q) => result_of(s, q.request_id, s.interrupt(q.session_id))
@@ -1179,7 +1179,6 @@ pub fn detect(bin: str, env: Vec<str>) -> Option<gasho.proto.AgentInfo> needs { 
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Codex).
 pub enum Event {
     Heard(gasho.codex.sessions.Happened)
-    Page(gasho.proto.DaemonToHubTranscriptPage)
     /// The sessions may have changed.
     Loaded
     /// A session was started or opened again: its folder is among those told.
@@ -1194,8 +1193,6 @@ pub enum Event {
     ChatFolder(str)
     /// The turns of a thread whose turn ended, read for its title.
     TitleTurns { session_id: str, turns: Vec<gasho.proto.TranscriptTurn>, reply: str }
-    /// The app-server of an account to be logged out was left; `stopped` of its turns were under way.
-    Stopped { account: str, stopped: u64, reply: gasho.daemon.accounts.Reply }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move e: Event) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -1203,14 +1200,6 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Heard(h) => heard(mut d, mut l, c, move h)
         .Read { session_id, said } => { let _ = d.codex.said.put(session_id.clone(), move said) }
         .PlanLimits { account, result } => gasho.daemon.orchestration.codex_limits_read(mut d, account, result)
-        .Page(p) => {
-            // The titles of the turns are the main thread's.
-            let turns: Option<Vec<gasho.proto.TranscriptTurn>> = match p.turns {
-                .Some(t) => .Some(gasho.daemon.sessions.titled(mut d, p.session_id, t))
-                .None => .None
-            }
-            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: p.request_id.clone(), session_id: p.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
-        }
         .Loaded => d.codex.changed = true
         .Folders => gasho.daemon.sessions.refresh_folders(mut d, mut l)
         .ModelsRead => d.codex.models_changed = true
@@ -1234,11 +1223,10 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             let _ = d.codex.turns.put(session_id.clone(), turns.clone())
             provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, session_id, reply) }
         }
-        .Stopped { account, stopped, reply } => gasho.daemon.accounts.logout_codex(mut d, mut l, account, stopped, reply.clone())
     }
 }
 
-priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move h: gasho.codex.sessions.Happened) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move h: gasho.codex.sessions.Happened) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move h {
         .Changed => d.codex.changed = true
         .Event { event } => {
@@ -1273,6 +1261,15 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             if d.codex.opening.remove(key) is .Some(before) { d.sessions.launch.starting.done(before) }
             let _ = d.codex.opening.put(key.clone(), ticket)
         }
+        .Page(p) => {
+            // The titles of the turns are the main thread's.
+            let turns: Option<Vec<gasho.proto.TranscriptTurn>> = match p.turns {
+                .Some(t) => .Some(gasho.daemon.sessions.titled(mut d, p.session_id, t))
+                .None => .None
+            }
+            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: p.request_id.clone(), session_id: p.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
+        }
+        .Stopped { account, stopped, reply } => gasho.daemon.accounts.logout_codex(mut d, mut l, account, stopped, reply.clone())
         .Answer { request_id, result } => {
             if d.codex.waiting.contains(request_id.clone()) { read_sessions(mut d, c) }
             reply(mut d, request_id, move result)

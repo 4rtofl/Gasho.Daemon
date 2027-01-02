@@ -1146,3 +1146,31 @@ test "a relay whose agent ends ends too and takes its files away" {
         dir.close()?
     }
 }
+
+// As serde reads the Hello of acp_relay.rs: a field of a wrong type is not a Hello.
+test "a Hello with a field of a wrong type is not read" {
+    provide { std.mem.Arena } {
+        let cases: Vec<(str, bool)> = [
+            ("".clone(), true),
+            (",\"version\":\"1\",\"pid\":1,\"nextId\":2,\"lost\":true".clone(), true),
+            (",\"version\":1".clone(), false),
+            (",\"pid\":\"1\"".clone(), false),
+            (",\"nextId\":null".clone(), false),
+            (",\"lost\":1".clone(), false),
+        ]
+        for c in cases {
+            match try gasho.json.parse("{\"protocol\":1${c.0}}") {
+                .Ok(v) => assert hello_of(v).is_some() == c.1
+                .Err(_) => assert false
+            }
+        }
+    }
+}
+
+// Rust reads the relay's lines as text: one that is not UTF-8 is an error.
+test "a first line of a relay that is not UTF-8 is refused" {
+    let good: Vec<u8> = [123u8, 125u8]
+    let bad: Vec<u8> = [123u8, 255u8, 125u8]
+    assert checked_first_line(good.view_of(), Vec.new()) is .Ok(_)
+    assert checked_first_line(bad.view_of(), Vec.new()) is .Err(_)
+}

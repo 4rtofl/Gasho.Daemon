@@ -299,7 +299,7 @@ test "a session removed and opened again while an input switches its level still
         s.s.inner.with_mutex { mut i =>
             if i.index_of(id) is .Some(k) {
                 let saved = i.sessions[k].saved.clone()
-                let _ = try i.sessions.remove(k)
+                let _ = i.remove_at(k)
                 i.serial += 1
                 let serial = i.serial
                 saved.queue = Vec.new()

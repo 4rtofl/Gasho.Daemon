@@ -247,13 +247,21 @@ pub fn known_value(m: KnownModel) -> gasho.json.Value {
 pub fn known_of(v: gasho.json.Value) -> Option<KnownModel> {
     let id = v.str_at("id")?
     let name = v.str_at("name")?
-    let levels: Option<Vec<str>> = .None
-    if v.get("levels") is .Some(.Arr(a)) {
-        let out: Vec<str> = Vec.new()
-        for x in a { out.push(x.as_str()?) }
-        levels = .Some(out)
+    // As serde reads it: a value of a wrong type in an optional field is not a model.
+    let levels: Option<Vec<str>> = match v.get("levels") {
+        .None => .None
+        .Some(.Arr(a)) => {
+            let out: Vec<str> = Vec.new()
+            for x in a { out.push(x.as_str()?.clone()) }
+            .Some(out)
+        }
+        .Some(x) => if x.is_null() { .None } else { return .None }
     }
-    .Some(KnownModel { id: id, name: name, levels: levels, default_level: v.str_at("defaultLevel") })
+    let default_level: Option<str> = match v.get("defaultLevel") {
+        .None => .None
+        .Some(x) => if x.is_null() { .None } else { .Some(x.as_str()?.clone()) }
+    }
+    .Some(KnownModel { id: id, name: name, levels: levels, default_level: default_level })
 }
 
 /// Learns agy's models from configOptions: the list as it gives it, and the thinking levels of its current model (none

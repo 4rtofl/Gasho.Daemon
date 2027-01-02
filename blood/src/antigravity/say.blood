@@ -678,7 +678,14 @@ pub fn Sessions.turn_ended(s: Sessions, id: str, serial: u64, prompt: u64, answe
     s.changed()
     for e in t.events { s.say(Happened.Event(e.clone())) }
     if t.reply is .Some(r) {
-        if !gasho.js.trim(r).is_empty() { s.say(Happened.TurnEnded { id: id.clone(), reply: r.clone() }) }
+        if !gasho.js.trim(r).is_empty() {
+            // The title is made for the last turn of the conversation as it is now (antigravity.rs's turns), which a
+            // turn that a relay went on with after a restart was never told as begun (Happened.Turn).
+            if s.turns(id) is .Some(all) {
+                if !all.is_empty() { s.say(Happened.Latest { id: id.clone(), turn: all[all.len() - 1].clone() }) }
+            }
+            s.say(Happened.TurnEnded { id: id.clone(), reply: r.clone() })
+        }
     }
     s.save()
     s.changed()

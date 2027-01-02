@@ -44,7 +44,7 @@ priv fn would_block(e: std.sys.IoError) -> bool {
 
 /// Starts `<bin> app-server` with `env` alone, and initializes it. `experimental`: this client says it takes the
 /// experimental API (account/read's userId and workspaceRouting), else it tells no capabilities (StdioRpc::spawn_with).
-pub fn start_rpc(bin: str, env: Vec<str>, experimental: bool) -> Rpc needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+pub fn start_rpc(bin: str, env: Vec<str>, experimental: bool) -> Rpc needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     let command = std.sys.command(bin)
     std.sys.arg(mut command, "app-server")
     command.env = .Some(env.clone())
@@ -90,7 +90,7 @@ priv fn spawn_rpc(bin: str, what: str, move command: std.sys.Command, acp: bool)
 }
 
 /// Starts codex-acp with `env` alone, in no folder of a session's, and initializes it with `hello`.
-pub fn start_acp(bin: str, env: Vec<str>, move hello: gasho.json.Value, timeout_ms: u64) -> Rpc needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+pub fn start_acp(bin: str, env: Vec<str>, move hello: gasho.json.Value, timeout_ms: u64) -> Rpc needs { std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     let command = std.sys.command(bin)
     command.env = .Some(env.clone())
     std.sys.in_dir(mut command, "/")
@@ -268,11 +268,27 @@ pub fn Rpc.notification(mut r: Rpc, ms: u64) -> Option<Notification> needs { std
 
 pub fn Rpc.has_ended(r: Rpc) -> bool { r.ended && r.notifications.is_empty() }
 
-/// Stops the app-server, and what it started (its group).
-pub fn Rpc.close(move r: Rpc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let Rpc { child, pid, bin: _, buf: _, scanned: _, next: _, notifications: _, ended: _, acp: _ } = move r
-    let _ = gasho.c.C.kill(-(pid.to_i32()), 9i32)
+/// How long codex-acp may take to end once its input is closed (acp_rpc.rs's END_WAIT).
+const ACP_END_WAIT_NS: u64 = 3000000000u64
+
+/// Stops the app-server, and what it started (its group). codex-acp is spoken to as an agent over ACP is (acp_rpc.rs):
+/// its input is closed, and it is killed only when it has not ended END_WAIT later.
+pub fn Rpc.close(move r: Rpc) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let Rpc { child, pid, bin: _, buf: _, scanned: _, next: _, notifications: _, ended: _, acp } = move r
     let c = move child
+    if acp {
+        c.close_stdin()
+        let ended: bool = match try { c.wait_within(ACP_END_WAIT_NS)? } {
+            .Ok(exit) => exit.is_some()
+            .Err(_) => false
+        }
+        if !ended {
+            gasho.util.log("the agent's process did not end once its input was closed; killing it")
+            let _ = gasho.c.C.kill(pid.to_i32(), 9i32)
+        }
+    } else {
+        let _ = gasho.c.C.kill(-(pid.to_i32()), 9i32)
+    }
     let _ = try c.wait_within(5000000000u64)
     let _ = try c.close_exit()
 }

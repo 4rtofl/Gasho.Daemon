@@ -269,3 +269,25 @@ test "past conversations are listed by agy, and one is opened again with what wa
         s.close()
     }
 }
+
+// As serde reads the saved sessions: a value of a wrong type, in an optional field too, is not a session.
+test "a saved session with a value of a wrong type in an optional field is not read" {
+    provide { std.mem.Arena } {
+        let cases: Vec<(str, bool)> = [
+            ("".clone(), true),
+            (",\"name\":null,\"title\":\"t\",\"autoName\":true,\"queue\":[]".clone(), true),
+            (",\"name\":1".clone(), false),
+            (",\"autoName\":null".clone(), false),
+            (",\"level\":true".clone(), false),
+            (",\"queue\":{}".clone(), false),
+            (",\"entries\":null".clone(), false),
+            (",\"visuals\":\"yes\"".clone(), false),
+        ]
+        for c in cases {
+            match try gasho.json.parse("{\"sessionId\":\"s\",\"cwd\":\"/x\",\"launchedAt\":1${c.0}}") {
+                .Ok(v) => assert saved_of(v).is_some() == c.1
+                .Err(_) => assert false
+            }
+        }
+    }
+}

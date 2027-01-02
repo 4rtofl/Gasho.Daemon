@@ -201,14 +201,22 @@ priv fn hello_of(v: gasho.json.Value) -> Option<Hello> {
         .Some(x) => if x.is_null() { .None } else { .Some(x.clone()) }
         .None => .None
     }
+    // As serde reads it: a field of a wrong type (null too) is not a Hello; one not there is its default.
+    let version: str = match v.get("version") { .Some(x) => x.as_str()?.clone(), .None => "".clone() }
+    let pid: i64 = match v.get("pid") { .Some(x) => x.as_i64()?, .None => 0i64 }
+    let next_id: u64 = match v.get("nextId") { .Some(x) => x.as_u64()?, .None => 0u64 }
+    let lost: bool = match v.get("lost") {
+        .Some(x) => match x { .Bool(b) => b, _ => { return .None } }
+        .None => false
+    }
     .Some(Hello {
         protocol: protocol,
-        version: v.str_at("version") ?? "".clone(),
-        pid: v.i64_at("pid") ?? 0i64,
+        version: version,
+        pid: pid,
         initialize: initialize,
-        next_id: match v.get("nextId") { .Some(n) => n.as_u64() ?? 0u64, .None => 0u64 },
+        next_id: next_id,
         inflight: inflight,
-        lost: v.bool_at("lost") ?? false,
+        lost: lost,
     })
 }
 
@@ -1271,6 +1279,13 @@ priv struct FirstLine {
     leftover: Vec<u8>
 }
 
+priv fn checked_first_line(line: [u8], move leftover: Vec<u8>) -> Result<FirstLine, AttachError> {
+    match try std.text.from_utf8(std.slice.to_vec(line)) {
+        .Ok(t) => .Ok(FirstLine { line: t.clone(), leftover: move leftover })
+        .Err(_) => .Err(.Failed("stream did not contain valid UTF-8".clone()))
+    }
+}
+
 priv fn read_first(fd: i32, wait: u64) -> Result<FirstLine, AttachError> needs { std.sys.Clock, gasho.c.C } {
     let got = std.bytes.Bytes.new()
     let buf = Vec.filled<u8>(65536, 0)
@@ -1279,7 +1294,7 @@ priv fn read_first(fd: i32, wait: u64) -> Result<FirstLine, AttachError> needs {
         let view = got.view_of()
         let end = std.bytes.find_byte(view, 0, view.len(), '\n')
         if end < view.len() {
-            return .Ok(FirstLine { line: std.text.from_utf8_lossy(view[0..end]), leftover: std.slice.to_vec(view[(end + 1)..view.len()]) })
+            return checked_first_line(view[0..end], std.slice.to_vec(view[(end + 1)..view.len()]))
         }
         let now = now_millis()
         if now >= until { break }
@@ -1292,7 +1307,7 @@ priv fn read_first(fd: i32, wait: u64) -> Result<FirstLine, AttachError> needs {
             got.push_bytes(buf[0..n.to_u64()])
         } else if n == 0 {
             if got.len() == 0 { return .Err(.Gone) }
-            return .Ok(FirstLine { line: std.text.from_utf8_lossy(got.view_of()), leftover: Vec.new() })
+            return checked_first_line(got.view_of(), Vec.new())
         } else if !gasho.tn.is_would_block(n) {
             return .Err(.Failed(gasho.tn.os_error(n)))
         }

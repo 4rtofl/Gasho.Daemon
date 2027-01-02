@@ -19,6 +19,8 @@ pub enum Happened {
     Append { id: str, entries: Vec<gasho.proto.TranscriptEntry> }
     /// A turn that the entries just appended began.
     Turn { id: str, turn: gasho.proto.TranscriptTurn }
+    /// The last turn of a conversation, told before its TurnEnded: nothing is sent for it.
+    Latest { id: str, turn: gasho.proto.TranscriptTurn }
     /// A turn that ended as the agent answered its prompt, with what it said last.
     TurnEnded { id: str, reply: str }
     /// A command that a session's agent began to run.
@@ -29,6 +31,11 @@ pub enum Happened {
     ModelsChanged
     /// The screen tools' key of a start is the session's now.
     BindKey { key: str, id: str }
+    /// What a request is answered with. It goes this way so that what was told before it is handled first: the Rust
+    /// version sends the sessions changed by a command before its result.
+    Answer { to: gasho.daemon.sessions.ReplyTo, result: gasho.proto.CommandResult }
+    /// A page of a conversation that was asked (transcript.get), after what was appended before it was read.
+    Page { id: str, p: gasho.proto.DaemonToHubTranscriptPage }
 }
 
 /// The rule a conversation is started with, as it depends on the tools it is given.
