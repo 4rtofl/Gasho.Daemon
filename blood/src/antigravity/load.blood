@@ -531,6 +531,6 @@ pub fn Sessions.shutdown(move s: Sessions) needs { std.sys.Fs, std.sys.Threads, 
         for x in i.sessions { if x.shell != 0 { shells.push(x.shell) } }
     }
     for g in shells { let _ = gasho.c.C.kill(-g, 9i32) }
-    s.join_threads()
+    s.end_threads()
     s.release()
 }

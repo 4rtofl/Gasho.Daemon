@@ -729,6 +729,14 @@ pub extern "C" fn gn_counter_new(value: u64) -> u64 {
     keep(&KEPT, std::sync::atomic::AtomicU64::new(value)) as u64
 }
 
+/// The counter a test keeps its paused clock in (ns, from 1 s): one per `slot`, so that two tests do not share one. A
+/// Blood layer with state cannot be reached by the daemon's threads, so the state is here. For gn_counter_get and set.
+#[unsafe(no_mangle)]
+pub extern "C" fn gn_paused_clock(slot: u64) -> u64 {
+    static CLOCKS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(1_000_000_000) }; 4];
+    &CLOCKS[(slot % 4) as usize] as *const std::sync::atomic::AtomicU64 as u64
+}
+
 /// # Safety
 /// `h` is a handle of gn_counter_new.
 #[unsafe(no_mangle)]

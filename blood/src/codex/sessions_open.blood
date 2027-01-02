@@ -261,7 +261,16 @@ priv fn Sessions.open_link(s: Sessions, account: str) -> gasho.codex.rpc.Rpc nee
     let ears = Ears { s: s.share(), connection: connection, connected: connected }
     let made = gasho.codex.rpc.connect(server.socket, version, gasho.codex.rpc.Hear.threads(move ears))?
     let (rpc, thread) = made.split()
-    s.keep_thread(move thread)
+    match move s.keep_thread(move thread) {
+        .Some(late) => {
+            // Shut down meanwhile.
+            rpc.close()
+            rpc.release()
+            std.sys.Thread.join(move late)
+            fail gasho.codex.rpc.other("Codex との接続が切れました。")
+        }
+        .None => {}
+    }
     gasho.c.C.counter_set(connected, 1)
     if !rpc.open() {
         rpc.release()

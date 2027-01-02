@@ -856,8 +856,8 @@ priv fn tell(p: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.
     let _ = gasho.rt.send(p, gasho.daemon.Event.Codex(move e), { move x => gasho.daemon.drop_event(move x) })
 }
 
-priv fn result_of(p: gasho.rt.Post<gasho.daemon.Event>, request_id: str, move result: gasho.proto.CommandResult) needs { gasho.c.C } {
-    tell(p, Event.Reply { request_id: request_id.clone(), result: move result })
+priv fn result_of(s: gasho.codex.sessions.Sessions, request_id: str, move result: gasho.proto.CommandResult) {
+    s.say(gasho.codex.sessions.Happened.Answer { request_id: request_id.clone(), result: move result })
 }
 
 priv fn job_thread(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
@@ -889,14 +889,14 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
         .Detect { bin, env } => tell(post, Event.Detected(detect(bin, env)))
         .Wake { request_id, session_id } => {
             s.wake(session_id)
-            result_of(post, request_id, success(.Some(session_id.clone())))
+            result_of(s, request_id, success(.Some(session_id.clone())))
         }
         .LookThenAcp { request_id, dir, chat, a, bin, env } => {
             let found = detect(bin, env)
             let status: Option<gasho.proto.AgentStatus> = match found { .Some(i) => .Some(i.status), .None => .None }
             tell(post, Event.Detected(move found))
             if launch_refused(status) is .Some(e) {
-                result_of(post, request_id, failure(e))
+                result_of(s, request_id, failure(e))
                 return
             }
             tell(post, Event.LaunchAcp { request_id: request_id, dir: dir, chat: chat, a: move a })
@@ -911,7 +911,7 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                 status
             }
             if launch_refused(status) is .Some(e) {
-                result_of(post, request_id, failure(e))
+                result_of(s, request_id, failure(e))
                 return
             }
             match try s.launch(a) {
@@ -919,12 +919,12 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                     gasho.util.log("started Codex's thread ${t.thread_id} in $dir${if chat { " as a chat" } else { "" }}")
                     if chat { tell(post, Event.ChatFolder(dir.clone())) }
                     tell(post, .Loaded)
-                    result_of(post, request_id, gasho.proto.CommandResult { ok: true, session_id: .Some(t.thread_id.clone()), warning: t.warning.clone() })
+                    result_of(s, request_id, gasho.proto.CommandResult { ok: true, session_id: .Some(t.thread_id.clone()), warning: t.warning.clone() })
                     tell(post, .Folders)
                 }
                 .Err(e) => {
                     gasho.util.log("could not start a session of Codex ${e.message}")
-                    result_of(post, request_id, failure("Codex のセッションを起動できませんでした：${e.message}"))
+                    result_of(s, request_id, failure("Codex のセッションを起動できませんでした：${e.message}"))
                     // It may have been removed or logged out since it was last looked for.
                     tell(post, Event.Detected(detect(bin, env)))
                 }
@@ -937,18 +937,18 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                 if r.unapplied is .Some(u) { for f in u { all.push(f.clone()) } }
                 r.unapplied = .Some(move all)
             }
-            result_of(post, request_id, move r)
+            result_of(s, request_id, move r)
         }
         .Remove { request_id, session_id } => {
             gasho.util.log("removing Codex's session $session_id; its conversation stays with Codex")
-            result_of(post, request_id, s.remove(session_id))
+            result_of(s, request_id, s.remove(session_id))
         }
-        .Rename { request_id, session_id, name } => result_of(post, request_id, s.rename(session_id, name))
-        .Interrupt { request_id, session_id } => result_of(post, request_id, s.interrupt(session_id))
+        .Rename { request_id, session_id, name } => result_of(s, request_id, s.rename(session_id, name))
+        .Interrupt { request_id, session_id } => result_of(s, request_id, s.interrupt(session_id))
         .Fork { request_id, session_id, name, account } => {
             let forked = fork(s, session_id, name, account)
             let ok = forked.ok
-            result_of(post, request_id, move forked)
+            result_of(s, request_id, move forked)
             if ok { tell(post, .Folders) }
         }
         .Resume { request_id, thread_id, account, folders } => {
@@ -956,12 +956,12 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                 .Ok(id) => {
                     gasho.util.log("opened Codex's thread $id again")
                     tell(post, .Loaded)
-                    result_of(post, request_id, success(.Some(id.clone())))
+                    result_of(s, request_id, success(.Some(id.clone())))
                     tell(post, .Folders)
                 }
                 .Err(e) => {
                     gasho.util.log("could not open Codex's thread $thread_id again ${e.message}")
-                    result_of(post, request_id, failure(e.message))
+                    result_of(s, request_id, failure(e.message))
                 }
             }
         }
@@ -972,7 +972,7 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             }
             let r = success(.None)
             r.history = .Some(move found)
-            result_of(post, request_id, move r)
+            result_of(s, request_id, move r)
         }
         .TitleTurns { session_id, reply } => {
             if s.turns(session_id) is .Some(turns) {
@@ -983,15 +983,15 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             match try s.read_models_now() {
                 .Ok(_) => {
                     tell(post, .ModelsRead)
-                    result_of(post, request_id, success(.None))
+                    result_of(s, request_id, success(.None))
                 }
-                .Err(e) => result_of(post, request_id, failure(e.message))
+                .Err(e) => result_of(s, request_id, failure(e.message))
             }
         }
         .Read { request_id, session_id } => {
             let said = read_conversation(s, session_id)
             tell(post, Event.Read { session_id: session_id.clone(), said: move said })
-            result_of(post, request_id, success(.None))
+            result_of(s, request_id, success(.None))
         }
         .Hub(m) => hub_work(post, s, move m)
         .Task(t) => account_work(post, s, move t)
@@ -1079,26 +1079,26 @@ priv fn hub_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             }
             tell(post, Event.Page(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: q.request_id.clone(), session_id: q.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
         }
-        .SessionSkills(q) => result_of(post, q.request_id, s.skills(q.session_id))
-        .SessionInterrupt(q) => result_of(post, q.request_id, s.interrupt(q.session_id))
-        .SessionStopTask(q) => result_of(post, q.request_id, s.stop_task(q.session_id, q.task_id.clone()))
+        .SessionSkills(q) => result_of(s, q.request_id, s.skills(q.session_id))
+        .SessionInterrupt(q) => result_of(s, q.request_id, s.interrupt(q.session_id))
+        .SessionStopTask(q) => result_of(s, q.request_id, s.stop_task(q.session_id, q.task_id.clone()))
         .SessionRename(q) => {
             let r = match gasho.managed.session_name(q.name) {
                 .Ok(name) => s.rename(q.session_id, name)
                 .Err(e) => failure(e)
             }
-            result_of(post, q.request_id, move r)
+            result_of(s, q.request_id, move r)
         }
-        .SessionRemove(q) => result_of(post, q.request_id, s.remove(q.session_id))
+        .SessionRemove(q) => result_of(s, q.request_id, s.remove(q.session_id))
         .SessionCancelInput(q) => {
             if s.cancel_input(q.session_id, q.input_id) {
                 gasho.util.log("cancelled an input waiting for ${q.session_id}")
-                result_of(post, q.request_id, success(.None))
+                result_of(s, q.request_id, success(.None))
             } else {
-                result_of(post, q.request_id, failure("この指示は、もう送ったため取り消せません。".clone()))
+                result_of(s, q.request_id, failure("この指示は、もう送ったため取り消せません。".clone()))
             }
         }
-        .SessionFork(q) => result_of(post, q.request_id, fork(s, q.session_id, q.name.clone(), q.account.clone()))
+        .SessionFork(q) => result_of(s, q.request_id, fork(s, q.session_id, q.name.clone(), q.account.clone()))
         other => { let _ = other }
     }
 }
@@ -1179,7 +1179,6 @@ pub fn detect(bin: str, env: Vec<str>) -> Option<gasho.proto.AgentInfo> needs { 
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Codex).
 pub enum Event {
     Heard(gasho.codex.sessions.Happened)
-    Reply { request_id: str, result: gasho.proto.CommandResult }
     Page(gasho.proto.DaemonToHubTranscriptPage)
     /// The sessions may have changed.
     Loaded
@@ -1202,11 +1201,6 @@ pub enum Event {
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move e: Event) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
         .Heard(h) => heard(mut d, mut l, c, move h)
-        .Reply { request_id, result } => {
-            // What the sessions tell comes by another thread, and may not have come yet.
-            if d.codex.waiting.contains(request_id.clone()) { read_sessions(mut d, c) }
-            reply(mut d, request_id, move result)
-        }
         .Read { session_id, said } => { let _ = d.codex.said.put(session_id.clone(), move said) }
         .PlanLimits { account, result } => gasho.daemon.orchestration.codex_limits_read(mut d, account, result)
         .Page(p) => {
@@ -1278,6 +1272,10 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             let ticket = d.sessions.launch.starting.begin(cwd)
             if d.codex.opening.remove(key) is .Some(before) { d.sessions.launch.starting.done(before) }
             let _ = d.codex.opening.put(key.clone(), ticket)
+        }
+        .Answer { request_id, result } => {
+            if d.codex.waiting.contains(request_id.clone()) { read_sessions(mut d, c) }
+            reply(mut d, request_id, move result)
         }
         .Started { key } => {
             if d.codex.opening.remove(key) is .Some(ticket) { d.sessions.launch.starting.done(ticket) }

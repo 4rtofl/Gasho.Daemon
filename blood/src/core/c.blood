@@ -85,6 +85,7 @@ pub shareable extern service C {
     fn lock(h: u64) = "gn_lock"
     fn unlock(h: u64) = "gn_unlock"
     fn counter_new(value: u64) -> u64 = "gn_counter_new"
+    fn paused_clock(slot: u64) -> u64 = "gn_paused_clock"
     fn counter_set(h: u64, value: u64) = "gn_counter_set"
     fn counter_get(h: u64) -> u64 = "gn_counter_get"
     // The regex crate (../../native/src/lib.rs); see gasho.re.

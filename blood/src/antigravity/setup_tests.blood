@@ -313,3 +313,34 @@ pub fn FkSetup.event_names(t: FkSetup) -> str {
     for e in t.events { out.push(e.event.clone()) }
     std.text.join(out, ",")
 }
+
+// The Blood version's own: as the same test of the Codex sessions (codex/sessions_tests.blood).
+test "a session asked to wake after the sessions ended does not join itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        let fk = Fk.start()
+        let (s, heard) = fk_plain_sessions(antigravity(), "${dir.path()}/sessions.json", fk)
+        let late: Vec<Sessions> = Vec.new()
+        late.push(s.share())
+        let hold = s.inner.share()
+        s.shutdown()
+        hold.with_mutex { mut i =>
+            // The work waits for `hold`, so the other holder has given up before it ends.
+            late[0].spawn_work(gasho.antigravity.Work.Wake { id: "none".clone() })
+            match late.try_pop() {
+                .Some(x) => x.release()
+                .None => {}
+            }
+        }
+        match late.into_empty() {
+            .Ok(_) => {}
+            .Err(rest) => rest.drain_with({ move x => x.release() })
+        }
+        hold.release_mutex()
+        std.sys.Clock.sleep(std.time.millis(500i64))
+        // The stand-in ends once the sessions' last holder (that work, if it was kept) has given up its launcher.
+        fk.stop()
+        heard.close_drain({ move h => let _ = h })
+        match try dir.close() { .Ok(_) => {}, .Err(_) => { assert false } }
+    }
+}

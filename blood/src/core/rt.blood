@@ -159,8 +159,25 @@ pub fn cancel<E: ?Discard + std.Portable>(mut l: Loop<E>, name: str, arg: str) {
 /// Waits for the next thing to handle.
 pub fn next<E: ?Discard + std.Portable>(mut l: Loop<E>) -> Next<E> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net } {
     loop {
+        // A wait without a limit returns only with something to handle.
+        match step(mut l, .None) {
+            .Some(n) => return move n,
+            .None => {}
+        }
+    }
+}
+
+/// What there is to handle now, waiting at most `wait_ns` for what a thread sends or a descriptor: for a test that moves
+/// `std.sys.Clock` itself (std.sim.SimClock), which a timer's wait cannot do.
+pub fn next_within<E: ?Discard + std.Portable>(mut l: Loop<E>, wait_ns: u64) -> Option<Next<E>> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net } {
+    step(mut l, .Some(wait_ns))
+}
+
+priv fn step<E: ?Discard + std.Portable>(mut l: Loop<E>, limit: Option<u64>) -> Option<Next<E>> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net } {
+    let waited = false
+    loop {
         match l.ch.try_recv() {
-            .Ok(e) => { return .Event(e) }
+            .Ok(e) => { return .Some(.Event(e)) }
             .Err(_) => {}
         }
         let now = std.sys.Clock.now()
@@ -182,15 +199,20 @@ pub fn next<E: ?Discard + std.Portable>(mut l: Loop<E>) -> Next<E> needs { std.s
                 } else {
                     l.timers[i].due = now + l.timers[i].every
                 }
-                return .Timer { name: name, arg: arg }
+                return .Some(.Timer { name: name, arg: arg })
             }
             wait = .Some(l.timers[i].due - now)
         }
         match try std.sys.Signals.try_recv(l.signals) {
-            .Ok(s) => if s is .Some(sig) { return .Signal(sig) },
+            .Ok(s) => if s is .Some(sig) { return .Some(.Signal(sig)) },
             .Err(_) => {}
         }
-        if l.ready.try_pop() is .Some(token) { return .Ready(token) }
+        if l.ready.try_pop() is .Some(token) { return .Some(.Ready(token)) }
+        if limit is .Some(most) {
+            if waited { return .None }
+            waited = true
+            wait = .Some(if wait is .Some(w) { if w < most { w } else { most } } else { most })
+        }
         let events: Vec<std.sys.PollEvent> = Vec.new()
         try std.sys.Poll.wait(mut l.poller, mut events, wait)
         let waiting = std.bytes.Bytes.new()
