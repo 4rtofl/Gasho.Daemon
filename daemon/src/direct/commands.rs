@@ -19,10 +19,12 @@ const MAX_PATH: usize = 1024;
 const MAX_FILES: usize = 5;
 const MAX_FILES_BYTES: usize = 10 << 20;
 const MAX_WRITE_BYTES: usize = 1 << 20;
+/// The id of a permission: "permission-profile:" and a profile's name is the longest.
+const MAX_PERMISSION: usize = 128;
 
 /// The commands passed on to gasho-daemon. Not the grants of Senjus' screens, of which a screen connected directly is told
 /// none.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 46] = [
     "daemon.update",
     "session.launch",
     "session.input",
@@ -31,6 +33,7 @@ const COMMANDS: [&str; 45] = [
     "session.stopTask",
     "session.rename",
     "session.pin",
+    "session.setPermissions",
     "session.switchAccount",
     "session.handoff",
     "session.fork",
@@ -98,7 +101,8 @@ pub fn answered_within(kind: &str) -> Duration {
         "automation.remove" | "session.remove" | "session.end" => 30,
         "session.input" | "worktree.remove" => 150,
         "session.interrupt" | "session.stopTask" => 60,
-        "session.fork" | "session.handoff" => 90,
+        // It waits for what is being sent to the session, or for the session being opened again.
+        "session.fork" | "session.handoff" | "session.setPermissions" => 90,
         "repo.clone" => 630,
         "repo.cloneable" => 65,
         "github.refs.resolve" => 35,
@@ -195,6 +199,15 @@ fn base64_bytes(data: &str) -> usize {
     (data.len() * 3 / 4).saturating_sub(data.bytes().rev().take_while(|b| *b == b'=').count())
 }
 
+/// The form of a permission's id (PermissionOption.id): whether the session offers it is gasho-daemon's to say.
+fn is_permission(id: &str) -> bool {
+    id.len() <= MAX_PERMISSION
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+}
+
 fn input(cmd: &Value) -> Result<(), String> {
     let text = cmd["text"].as_str().unwrap_or_default();
     let none = Vec::new();
@@ -264,6 +277,9 @@ pub fn check(kind: &str, cmd: &Value, request: &Value) -> Result<(), String> {
         "session.input" => input(cmd),
         "schedule.create" => input(cmd),
         "session.rename" => line(&cmd["name"], "名前", MAX_NAME).map(|_| ()),
+        "session.setPermissions" if !cmd["permission"].as_str().is_some_and(is_permission) => {
+            Err("権限の指定が正しくありません。".into())
+        }
         "session.fork" if cmd.get("name").is_some() => line(&cmd["name"], "名前", MAX_NAME).map(|_| ()),
         "worktree.remove" => {
             folder(&cmd["path"]).map_err(|_| "worktree のフォルダーを絶対パスで指定してください。".into())
@@ -367,6 +383,7 @@ pub fn summary(kind: &str, cmd: &Value, machine: &Value) -> String {
         "schedule.edit" | "schedule.cancel" => vec![text("id").into()],
         "session.rename" | "session.fork" => vec![js::trim(text("name")).into()],
         "session.pin" => vec![named(), if cmd["pinned"] == true { "[pin]" } else { "[unpin]" }.into()],
+        "session.setPermissions" => vec![named(), tag("permission")],
         "session.remove" | "session.switchAccount" | "session.handoff" | "session.interrupt" | "session.stopTask" => {
             vec![named()]
         }

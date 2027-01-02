@@ -33,8 +33,8 @@ use futures_util::future::Shared;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, BackgroundTask, BackgroundTaskKind, CodexLimits,
     CommandResult, ContextWindow, EffortLevel, HookEvent, Int, PastConversation, PermissionDecision,
-    PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
-    SessionStatus, SkillInfo, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction,
+    PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionPermissions,
+    SessionProfile, SessionStatus, SkillInfo, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction,
     TranscriptEntryRole, TranscriptTurn, WaitingInput,
 };
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,9 @@ use serde_json::{Map, Value, json};
 
 use crate::acp_relay::{AgentCommand, AttachError, Attached, Relays};
 use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
+use crate::codex_acp::{ModeOption, may_narrow, permissions_of};
 use crate::codex_map::{TURN_ERROR, stringify_pretty};
+use crate::codex_permissions::{NOT_CODEX, NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
 use crate::g2::cards::{Cards, Order, is_check};
@@ -253,6 +255,9 @@ impl AgySwitch {
 
 /// The mode in which agy and Qwen Code only plan.
 const PLAN: &str = "plan";
+/// The select in which codex-acp has Codex's Plan, apart from the modes of its permissions (seen of 2.18.0), by its
+/// category.
+const COLLABORATION: &str = "collaboration_mode";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -541,6 +546,18 @@ struct Saved {
     plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before_plan: Option<String>,
+    /// A session of Codex: the mode the person chose for its permissions (set_permissions), set again when it is opened
+    /// again and in its forks, whether it is in Plan or not. It goes before `before_plan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_mode: Option<String>,
+    /// `chosen_mode` may narrow it, and codex-acp did not take it: nothing is sent before it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mode_unsettled: bool,
+    /// A session of Codex: the mode it was last in, and those it was offered, which are told while it is hibernated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mode_options: Vec<ModeOption>,
     /// It is a subtask that another session gave: what it is kept to, its mode for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subtask: Option<Subtask>,
@@ -692,6 +709,10 @@ struct Session {
     sending: bool,
     /// Inputs switching the thinking level first: what waits is not sent until they have.
     holding: usize,
+    /// Held while its permissions are changed, while it is opened again, and while an input is sent: nothing is sent
+    /// with permissions that are being changed, nor with those that the person narrowed in vain. Never taken before the
+    /// session is waited for to open (ensure), which takes it.
+    permitting: Arc<tokio::sync::Mutex<()>>,
     /// The subagents it started (as_codex), by their sessions' ids, in the order they started.
     children: indexmap::IndexMap<String, Child>,
     /// The command after "!" running (its process group), if any.
@@ -770,6 +791,7 @@ impl Session {
             resume_error: None,
             sending: false,
             holding: 0,
+            permitting: Arc::default(),
             children: Default::default(),
             shell: None,
             told: HashMap::new(),
@@ -963,6 +985,7 @@ impl Session {
         let mode = self.mode();
         self.config = list.clone();
         self.note_mode(mode);
+        self.note_permission();
         self.info.model = self.select("model").map(|(current, _)| current);
         if remember {
             self.saved.model.clone_from(&self.info.model);
@@ -986,9 +1009,17 @@ impl Session {
         if self.opening.is_some() {
             return;
         }
-        let Some(mode) = self.mode() else { return };
+        // A Plan of its own leaves the mode as it is: there is none to go back to.
+        let apart = self.plan_category() == COLLABORATION;
+        let Some((mode, _)) = self.select(self.plan_category()) else {
+            return;
+        };
         let plan = mode == PLAN;
-        if !plan {
+        // It left Plan by itself, for another mode than the person chose: it is put in that before the next input.
+        if !plan && !apart && self.saved.plan && self.saved.chosen_mode.as_ref().is_some_and(|c| *c != mode) {
+            self.saved.mode_unsettled = true;
+        }
+        if !plan || apart {
             self.saved.before_plan = None;
         } else if !self.saved.plan {
             self.saved.before_plan = before;
@@ -1000,6 +1031,70 @@ impl Session {
     /// A select of configOptions by its category: its current value, and its choices (value, name).
     fn select(&self, category: &str) -> Option<(String, Vec<(String, String)>)> {
         select_of(&self.config, category)
+    }
+
+    /// The select that has its Plan: one of its own, or its mode.
+    fn plan_category(&self) -> &'static str {
+        if self.select(COLLABORATION).is_some() {
+            COLLABORATION
+        } else {
+            "mode"
+        }
+    }
+
+    /// Takes what a session of Codex may do without asking (its mode, but for Plan), and what it is offered.
+    fn note_permission(&mut self) {
+        if self.info.agent != Some(AgentKind::Codex) {
+            return;
+        }
+        let Some((mode, offered)) = self.select("mode") else {
+            return;
+        };
+        let offered = offered.into_iter().filter(|(id, _)| id != PLAN);
+        self.saved.mode_options = offered.map(|(id, name)| ModeOption { id, name }).collect();
+        if mode != PLAN {
+            self.saved.last_mode = Some(mode);
+        }
+    }
+
+    /// Whether the agent has the session: it is open, though what opened it may not have said so yet (`opening`).
+    fn runs(&self) -> bool {
+        !self.hibernated && self.rpc.as_ref().is_some_and(|r| r.open())
+    }
+
+    /// The mode of its permissions: the one it goes back to while its mode is Plan, and the one it is given again while
+    /// it does not run.
+    fn permission_mode(&self) -> Option<String> {
+        let saved = &self.saved;
+        let told = self.mode().filter(|m| self.runs() && m != PLAN);
+        told.or_else(|| {
+            let plans = self.runs().then(|| saved.before_plan.clone()).flatten();
+            saved.chosen_mode.clone().or(plans).or_else(|| saved.last_mode.clone())
+        })
+    }
+
+    /// Why the person may not change its permissions: a chat has those of a chat, and what another session gave has
+    /// those it was given (Subtask).
+    fn unchangeable(&self) -> Option<&'static str> {
+        if self.info.agent != Some(AgentKind::Codex) {
+            Some(NOT_CODEX)
+        } else if self.saved.profile.is_some() {
+            Some(OF_CHAT)
+        } else if self.saved.subtask.is_some() {
+            Some(OF_SUBTASK)
+        } else {
+            None
+        }
+    }
+
+    /// SessionInfo.permissions, of a session of Codex whose mode is known.
+    fn permissions(&self) -> Option<SessionPermissions> {
+        if self.info.agent != Some(AgentKind::Codex) {
+            return None;
+        }
+        let mode = self.permission_mode()?;
+        let changeable = self.unchangeable().is_none();
+        Some(permissions_of(Some(&mode), &self.saved.mode_options, changeable))
     }
 
     /// Records the compaction of the conversation, as a session of Codex marks it.
@@ -2449,10 +2544,14 @@ impl AgySessions {
         })
     }
 
-    /// How far the session `id` goes without asking the person, by the mode it is in.
+    /// How far the session `id` goes without asking the person, by the mode it is in; one of Codex's that does not run, by
+    /// the one it is put in when it is opened again.
     pub fn access(&self, id: &str) -> Access {
-        let mode = self.lock().sessions.get(id).and_then(|s| s.select("mode"));
-        Access::of_acp(mode.as_ref().map(|(current, _)| current.as_str()))
+        let mode = self.lock().sessions.get(id).and_then(|s| match s.info.agent {
+            Some(AgentKind::Codex) if !s.runs() => s.permission_mode(),
+            _ => s.mode(),
+        });
+        Access::of_acp(mode.as_deref())
     }
 
     /// The account of Antigravity the session `id` actually runs with, or `None` when `id` is not a session here.
@@ -2582,6 +2681,7 @@ impl AgySessions {
             .map(|s| {
                 let mut info = s.info.clone();
                 info.orchestration = s.orchestration().filter(|on| *on);
+                info.permissions = s.permissions();
                 if self.o.flavor.as_codex {
                     info.codex_limits = inner.limits.get(&s.saved.account).cloned();
                 }
@@ -2979,38 +3079,46 @@ impl AgySessions {
             }
             mode
         };
-        self.go_to_mode(id, serial, mode).await
+        self.go_to("mode", id, serial, mode, false).await
     }
 
-    /// Puts the session in Plan, or back in the mode it was in before.
+    /// Puts the session in Plan, or back in the mode it was in before: the one the person chose since, if they did.
     async fn set_plan(&self, id: &str, serial: u64, on: bool) -> Result<(), String> {
+        let permitting = self.permitting(id);
+        let _held = permitting.lock().await;
         let kept = self.kept_mode(id);
-        let mode = {
+        let (category, mode) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            if on {
+            let category = s.plan_category();
+            let mode = if on {
                 PLAN.to_string()
             } else if !s.saved.plan {
                 return Ok(());
+            } else if category == COLLABORATION {
+                "default".to_string()
             } else if let Some(mode) = kept {
                 mode.to_string()
             } else {
                 // Not known of one that was in Plan already when Gasho first heard of its mode: one that asks.
-                s.saved.before_plan.clone().unwrap_or_else(|| "default".into())
-            }
+                let before = s.saved.chosen_mode.as_ref().or(s.saved.before_plan.as_ref());
+                before.cloned().unwrap_or_else(|| "default".into())
+            };
+            (category, mode)
         };
-        self.go_to_mode(id, serial, &mode).await
+        self.go_to(category, id, serial, &mode, false).await
     }
 
-    /// Puts the session in the agent's `mode`, unless it is in it already; refused as set_mode says.
-    async fn go_to_mode(&self, id: &str, serial: u64, mode: &str) -> Result<(), String> {
+    /// Puts the session in the agent's `mode`, a choice of its select `category`, unless it is in it already; refused as
+    /// set_mode says. `again`: also when it says it is.
+    async fn go_to(&self, category: &str, id: &str, serial: u64, mode: &str, again: bool) -> Result<(), String> {
         let (rpc, config_id) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             let (current, choices) = s
-                .select("mode")
+                .select(category)
                 .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
-            if current == mode {
+            if current == mode && !again {
                 return Ok(());
             }
             if !choices.iter().any(|(v, _)| v == mode) {
@@ -3024,7 +3132,7 @@ impl AgySessions {
                 .clone()
                 .filter(|r| r.open())
                 .ok_or_else(|| self.o.flavor.disconnected())?;
-            (rpc, s.config_id("mode").unwrap_or("mode".into()))
+            (rpc, s.config_id(category).unwrap_or(category.into()))
         };
         let answer = rpc
             .request(
@@ -3042,7 +3150,7 @@ impl AgySessions {
         let (current, _) = inner
             .session(id, serial)
             .ok_or(NO_SESSION)?
-            .select("mode")
+            .select(category)
             .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
         if current != mode {
             return Err(format!(
@@ -3052,6 +3160,94 @@ impl AgySessions {
             ));
         }
         Ok(())
+    }
+
+    /// The session's own (Session::permitting).
+    fn permitting(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let inner = self.lock();
+        inner.sessions.get(id).map(|s| s.permitting.clone()).unwrap_or_default()
+    }
+
+    /// Puts the session in `mode`, which the person chose for its permissions. Its caller holds its `permitting`. Also
+    /// when codex-acp says it is in it: of a conversation it opened again, it tells the nearest of its modes.
+    async fn permit(&self, id: &str, serial: u64, mode: &str) -> Result<(), String> {
+        self.go_to("mode", id, serial, mode, true).await?;
+        if let Some(s) = self.lock().session(id, serial) {
+            s.saved.chosen_mode = Some(mode.into());
+            s.saved.mode_unsettled = false;
+        }
+        Ok(())
+    }
+
+    /// session.setPermissions, of a session of Codex: puts it in one of the modes codex-acp offers it
+    /// (SessionPermissions.options), from its next turn on. One that does not run is put in it when it is opened again:
+    /// it is changed only once that is written to the file. So is one whose mode is Plan, when it leaves that.
+    pub async fn set_permissions(self: &Arc<Self>, id: &str, permission: &str) -> CommandResult {
+        let permitting = self.permitting(id);
+        let _held = permitting.lock().await;
+        let (serial, now, before) = {
+            let mut inner = self.lock();
+            let Some(s) = inner.sessions.get_mut(id) else {
+                return error(NO_SESSION);
+            };
+            if let Some(why) = s.unchangeable() {
+                return error(why);
+            }
+            if !s.saved.mode_options.iter().any(|o| o.id == permission) {
+                return error(NOT_OFFERED);
+            }
+            let now = s.permission_mode();
+            let waits = !s.runs() || s.mode().as_deref() == Some(PLAN);
+            let before = waits.then(|| (s.saved.chosen_mode.clone(), s.saved.mode_unsettled));
+            if waits {
+                s.saved.chosen_mode = Some(permission.into());
+                s.saved.mode_unsettled = false;
+            }
+            (s.serial, now, before)
+        };
+        let name = self.o.flavor.name;
+        if let Some((chosen, unsettled)) = before {
+            if let Err(e) = self.try_save().await {
+                log!("could not keep the permissions of {name}'s session {id} {e}");
+                if let Some(s) = self.lock().session(id, serial) {
+                    s.saved.chosen_mode = chosen;
+                    s.saved.mode_unsettled = unsettled;
+                }
+                // Another save may have written them meanwhile.
+                self.save().await;
+                self.changed();
+                return error(format!("権限を保存できなかったため、変えていません：{e}"));
+            }
+            log!("{name}'s session {id} is {} once it goes on", aside(permission));
+            self.changed();
+            return result(true);
+        }
+        let changed = self.permit(id, serial, permission).await;
+        match &changed {
+            Ok(()) => log!("{name}'s session {id} is {} from its next turn on", aside(permission)),
+            Err(e) => {
+                log!("could not make {name}'s session {id} {} {e}", aside(permission));
+                if may_narrow(now.as_deref(), permission)
+                    && let Some(s) = self.lock().session(id, serial)
+                {
+                    s.saved.chosen_mode = Some(permission.into());
+                    s.saved.mode_unsettled = true;
+                }
+            }
+        }
+        let kept = self.try_save().await;
+        self.changed();
+        match (changed, kept) {
+            (Err(e), _) => error(format!("{name} のセッションの権限を変えられませんでした：{e}")),
+            (Ok(()), Err(e)) => {
+                log!("could not keep the permissions of {name}'s session {id} {e}");
+                CommandResult {
+                    warning: Some(format!("{NOT_KEPT}：{e}")),
+                    ..result(true)
+                }
+            }
+            (Ok(()), Ok(())) => result(true),
+        }
     }
 
     /// Switches the session to agy's `model`, and remembers it to set it again. Why not, as a line of the log has it
@@ -3190,6 +3386,8 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
+        let permitting = self.permitting(id);
+        let _held = permitting.lock().await;
         let (cwd, fresh, chat, tools, late, account, writes_refused) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
@@ -3362,8 +3560,16 @@ impl AgySessions {
             );
         }
         // agy opens it again in its default mode.
-        let mut planning = self.lock().session(id, serial).is_some_and(|s| s.saved.plan);
-        if planning && let Err(e) = self.go_to_mode(id, serial, PLAN).await {
+        let plan = self
+            .lock()
+            .session(id, serial)
+            .filter(|s| s.saved.plan)
+            .map(|s| s.plan_category());
+        // Whether its mode is Plan now: one that has its Plan apart (codex-acp's) is put in its mode too.
+        let mut planning = plan == Some("mode");
+        if let Some(category) = plan
+            && let Err(e) = self.go_to(category, id, serial, PLAN, false).await
+        {
             log!("could not put {}'s session {id} in Plan again {e}", self.o.flavor.name);
             planning = false;
             if let Some(s) = self.lock().session(id, serial) {
@@ -3384,6 +3590,21 @@ impl AgySessions {
                 self.let_go(id, rpc, true).await;
                 return failed;
             }
+        }
+        // What the person chose for its permissions: it does not go on with any other, wider or narrower. In Plan, it
+        // is put in that as it leaves it (set_plan).
+        let chosen = self
+            .lock()
+            .session(id, serial)
+            .and_then(|s| s.saved.chosen_mode.clone())
+            .filter(|_| !planning);
+        if let Some(mode) = chosen
+            && let Err(e) = self.permit(id, serial, &mode).await
+        {
+            let why = format!("選ばれている権限（{}）にできませんでした：{e}", aside(&mode));
+            let failed = self.failed_to_open(id, serial, why);
+            self.let_go(id, rpc, true).await;
+            return failed;
         }
         log!("{}'s session {id} runs again", self.o.flavor.name);
         self.save().await;
@@ -3683,6 +3904,13 @@ impl AgySessions {
     /// Sends what waits in the session's queue, one after the other.
     async fn send_waiting(self: &Arc<Self>, id: &str) {
         loop {
+            let permitting = self.permitting(id);
+            let _held = permitting.lock().await;
+            if let Err((serial, why)) = self.settle(id).await {
+                self.not_sent(id, serial, &format!("{NOT_NARROWED}：{why}"));
+                self.save().await;
+                continue;
+            }
             let (rpc, input, serial, prompt) = {
                 let mut inner = self.lock();
                 let Some(s) = inner.sessions.get_mut(id) else { return };
@@ -3719,7 +3947,37 @@ impl AgySessions {
         }
     }
 
-    /// An input that is not sent: the conversation says why.
+    /// Puts the session, when an input is to be sent to it, in the mode the person chose to narrow it when codex-acp did
+    /// not take that. When it does not now either, the input is taken off the queue: the session's serial, and why.
+    async fn settle(&self, id: &str) -> Result<(), (u64, String)> {
+        let unsettled = {
+            let inner = self.lock();
+            inner.sessions.get(id).and_then(|s| {
+                let sends = !s.sending && s.holding == 0 && s.connected() && !s.saved.queue.is_empty();
+                // Plan changes nothing: it goes to the mode chosen as it leaves it.
+                let due = s.saved.mode_unsettled && s.mode().as_deref() != Some(PLAN);
+                let mode = s.saved.chosen_mode.clone()?;
+                (sends && due).then_some((s.serial, mode))
+            })
+        };
+        let Some((serial, mode)) = unsettled else {
+            return Ok(());
+        };
+        let Err(e) = self.permit(id, serial, &mode).await else {
+            return Ok(());
+        };
+        // One whose process ended meanwhile is given it as it is opened again, and sent what waits then.
+        let mut inner = self.lock();
+        match inner.session(id, serial).filter(|s| s.connected()) {
+            Some(s) => {
+                s.saved.queue.pop_front();
+                Err((serial, e))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// An input that is not sent: the conversation says why (`why`: as a line of the log has it, `util::aside`).
     fn not_sent(&self, id: &str, serial: u64, why: &str) {
         let appended = {
             let mut inner = self.lock();
@@ -3729,7 +3987,7 @@ impl AgySessions {
                 TranscriptEntryRole::System,
                 vec![TranscriptBlock::Text {
                     cards: None,
-                    text: why.into(),
+                    text: shown(why),
                 }],
                 false,
             ));
@@ -4306,6 +4564,7 @@ impl AgySessions {
                         o["currentValue"] = json!(mode);
                     }
                     s.note_mode(before);
+                    s.note_permission();
                     changed = true;
                 }
                 _ => {}
@@ -5185,6 +5444,7 @@ impl AgySessions {
             model,
             level,
             profile,
+            chosen_mode,
         ) = {
             let inner = self.lock();
             let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
@@ -5211,6 +5471,7 @@ impl AgySessions {
                 s.saved.model.clone(),
                 s.saved.level.clone(),
                 s.saved.profile.clone(),
+                s.saved.chosen_mode.clone(),
             )
         };
         let account = account.or(own);
@@ -5244,6 +5505,20 @@ impl AgySessions {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name))?
             .to_string();
+        let mut config = forked.get("configOptions").cloned().unwrap_or(Value::Null);
+        // What the person chose for the session goes for its copy, which is no session here before it has it.
+        if let Some(mode) = &chosen_mode {
+            match self.permit_fork(&rpc, &fork, &config, mode).await {
+                Ok(told) => config = told,
+                Err(e) => {
+                    self.let_go(&fork, rpc, true).await;
+                    return Err(format!(
+                        "フォーク先を、フォーク元で選ばれている権限（{}）にできなかったため、フォークしていません：{e}",
+                        aside(mode)
+                    ));
+                }
+            }
+        }
         if let (Some(key), Some(keys)) = (mcp.as_ref().and_then(GashoMcp::key), &self.o.screen_keys) {
             keys.bind(key, &fork);
         }
@@ -5266,23 +5541,25 @@ impl AgySessions {
             account,
             dropped,
             dropped_said,
+            chosen_mode,
             ..Saved::default()
         };
-        let config = forked.get("configOptions").unwrap_or(&Value::Null);
-        let (serial, heard, learnt) = {
+        let (serial, heard, learnt, ran) = {
             let mut inner = self.lock();
             let heard = inner.take_early(&rpc, &fork);
             inner.serial += 1;
             let serial = inner.serial;
             let mut s = Session::new(serial, saved, self.o.flavor.kind);
-            s.apply_config(config, false);
+            s.apply_config(&config, false);
+            // Before what it heard is: that may tell the model the agent made it with, which it is to leave.
+            let ran = (s.saved.model.clone(), s.saved.level.clone());
             if rpc.open() {
                 s.rpc = Some(rpc.clone());
                 s.hibernated = false;
             }
             inner.sessions.insert(fork.clone(), s);
-            let learnt = learn(&mut inner.models, config, false);
-            (serial, heard, learnt)
+            let learnt = learn(&mut inner.models, &config, false);
+            (serial, heard, learnt, ran)
         };
         // The copy has the process now.
         drop(starting);
@@ -5293,11 +5570,7 @@ impl AgySessions {
             self.on_incoming(&rpc, m);
         }
         // On the model and at the level of the session, as it is opened again.
-        let (model, level) = self
-            .lock()
-            .session(&fork, serial)
-            .map(|s| (s.saved.model.clone(), s.saved.level.clone()))
-            .unwrap_or_default();
+        let (model, level) = ran;
         let (model_set, level_set) = self
             .switch(&fork, serial, model.as_deref(), level.as_deref(), false)
             .await;
@@ -5321,13 +5594,50 @@ impl AgySessions {
         Ok(fork)
     }
 
-    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one.
+    /// Puts the copy `fork`, just made and no session here yet, in `mode`, of those its configOptions (`config`) offer.
+    /// Its configOptions then, which say that it is in it; why not, as a line of the log has it (`util::aside`).
+    async fn permit_fork(&self, rpc: &Arc<AcpRpc>, fork: &str, config: &Value, mode: &str) -> Result<Value, String> {
+        let name = self.o.flavor.name;
+        let list = config.as_array().map_or(&[][..], Vec::as_slice);
+        let (_, choices) = select_of(list, "mode").ok_or_else(|| format!("{name} にモードの設定がありません。"))?;
+        if !choices.iter().any(|(v, _)| v == mode) {
+            return Err(format!("この {name} には {} のモードがありません。", aside(mode)));
+        }
+        let select = list.iter().find(|o| str_at(o, "category") == Some("mode"));
+        let config_id = select.and_then(|o| str_at(o, "id")).unwrap_or("mode");
+        let answer = rpc
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": fork, "configId": config_id, "value": mode }),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await
+            .map_err(|e| refused_at(self.o.flavor, "session/set_config_option", &e))?;
+        let told = answer.get("configOptions").cloned().unwrap_or(Value::Null);
+        let now = select_of(told.as_array().map_or(&[][..], Vec::as_slice), "mode").map(|(current, _)| current);
+        if now.as_deref() != Some(mode) {
+            return Err(format!(
+                "{name} が、切り替えのあとも {} のモードのままです。",
+                aside(now.unwrap_or_default())
+            ));
+        }
+        Ok(told)
+    }
+
     async fn save(&self) {
+        if let Err(e) = self.try_save().await {
+            log!("could not save {} {e}", self.o.file.display());
+        }
+    }
+
+    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one; why it could not
+    /// be written.
+    async fn try_save(&self) -> Result<(), String> {
         let _one = self.saving.lock().await;
         let exiting = self.exiting.load(std::sync::atomic::Ordering::SeqCst);
         let list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved_now(exiting)).collect();
-        let Ok(text) = serde_json::to_string(&list) else { return };
-        write_over(&self.o.file, text).await;
+        let text = serde_json::to_string(&list).map_err(|e| json_error(&e))?;
+        write_over(&self.o.file, text).await.map_err(|e| e.to_string())
     }
 
     /// Keeps what is known of agy's models (antigravity-models.json).
@@ -5336,22 +5646,20 @@ impl AgySessions {
         let Ok(text) = serde_json::to_string(&self.lock().models) else {
             return;
         };
-        write_over(&self.models_file(), text).await;
+        let file = self.models_file();
+        if let Err(e) = write_over(&file, text).await {
+            log!("could not save {} {e}", file.display());
+        }
     }
 }
 
 /// Writes a file of gasho-daemon's (only its user reads it): renamed over the file, so that an exit while writing
 /// leaves the last one.
-async fn write_over(file: &std::path::Path, text: String) {
+async fn write_over(file: &std::path::Path, text: String) -> std::io::Result<()> {
     let tmp = file.with_extension("json.tmp");
-    let write = async {
-        tokio::fs::write(&tmp, text).await?;
-        gasho_os::fs::make_private(&tmp)?;
-        tokio::fs::rename(&tmp, file).await
-    };
-    if let Err(e) = write.await {
-        log!("could not save {} {e}", file.display());
-    }
+    tokio::fs::write(&tmp, text).await?;
+    gasho_os::fs::make_private(&tmp)?;
+    tokio::fs::rename(&tmp, file).await
 }
 
 /// `mcpServers` of session/new, session/load and session/resume: Gasho's MCP server, when it is given.

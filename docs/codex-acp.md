@@ -37,6 +37,8 @@ gasho-daemon setting off codex-acp
 - Gasho の決まりは `session/new`・`session/load` の `systemPrompt` で、Gasho の MCP サーバーは `mcpServers` で渡します。
 - 放っておいたセッションは休止し（`session/close`）、次の入力で `session/load` で開き直します。codex-acp が再生する会話は、Gasho が持つ会話に重ねません。
 - 画面で「!」に続けて打ったコマンドは、Codex ではなく gasho-daemon が、セッションのフォルダーで、利用者のシェルで走らせます。コマンドと出力は会話に出て、次のメッセージの前に添えて Codex に届きます。「止める」で止まります。`gasho-daemon session send` から送った「!」の文は、そのまま Codex に届きます。
+- 権限の変更（`session.setPermissions`、4rtofl/Gasho.Epic#1842）は、`session/set_config_option` の `mode` で送ります。選べるのは、codex-acp がそのセッションに出している mode（利用者の権限プロファイルの `permission-profile:<ID>` も含む）だけです。選んだ mode は、休止から戻すとき、Gasho の再起動のあと、フォークのときに、会話を送る前にもう一度渡します。渡せないときは、セッションを休止のままにし（フォークは作らず）、理由を出します。狭める変更を codex-acp が断ったときは、受け付けられるまで次の入力を送りません。
+- codex-acp 2.18.0 の Plan は、mode ではなく `collaboration_mode` にあるので、権限を変えても Plan は変わらず、Plan を切り替えても権限は変わりません。Plan が mode の 1 つになっている版では、Plan のあいだに選んだ権限は、Plan を抜けたときの mode になります。
 
 ## 過去の会話（4rtofl/Gasho.Daemon#347）
 

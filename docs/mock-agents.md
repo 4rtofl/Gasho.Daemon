@@ -272,6 +272,8 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 モックは、ゴールに向けて続けて動くことはせず、覚えるだけです。ゴールの覚えと、Codex の Fast・Plan は、モックのプロセスが動いているあいだだけ残ります。
 
+権限の変更（`session.setPermissions`、4rtofl/Gasho.Epic#1842）は、Codex のモックだけが受けます。`thread/settings/update` の `sandboxPolicy`・`approvalPolicy`・`approvalsReviewer` を覚え、`thread/settings/updated` と、`thread/resume` などの答えで伝えます。これも、モックのプロセスが動いているあいだだけ残り、フォークしたスレッドは初めの権限（`workspaceWrite` と `on-request`）で始まります。権限を変えても、モックの歩みは変わりません。
+
 #### 確かめる手順
 
 1. オーケストレーションを On にせずに、新しいセッションを起動し、`/mock:switches` を送る。Plan はオフ、ゴールは「なし」、オーケストレーションの道具は「なし」と答える
