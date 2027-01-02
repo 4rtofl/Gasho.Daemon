@@ -11,7 +11,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gasho_log::{Level, Line, Query, Reader, line_text};
 
@@ -374,6 +374,13 @@ fn the_days_and_times_of_the_command_are_those_of_the_clocks_where_they_change()
     ];
     let line = |at: &&str| format!("{{\"at\":\"{at}\",\"level\":\"info\",\"from\":\"x\",\"text\":\"t\"}}\n");
     let dir = folder_with(&home, "20260906-000.jsonl", &times.iter().map(line).collect::<String>());
+    // Not read for lines of long after it was written: that is at the end of 2027.
+    let file = File::options()
+        .write(true)
+        .open(dir.join("20260906-000.jsonl"))
+        .unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_830_000_000))
+        .unwrap();
     let run = |zone: &str, args: &[&str]| {
         let mut c = home.command(&[&["logs", "--json"][..], args].concat());
         c.env("TZ", zone).env("GASHO_DAEMON_RUNLOG", &dir).output().unwrap()
