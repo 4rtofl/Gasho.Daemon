@@ -416,6 +416,51 @@ fn a_subtask_in_a_folder_not_trusted_waits_for_the_person_and_the_session_that_g
     });
 }
 
+// 4rtofl/Gasho.Daemon#686: the trust the daemon gives a subtask by itself is not the person's yes to a fork worktree.
+#[test]
+fn a_subtask_does_not_start_by_itself_in_a_fork_worktree() {
+    rt().block_on(async {
+        let w = Work::with_app().await;
+        let git = |args: &[&str]| w.other.run(&w.f.folder, args);
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=Ama",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "first",
+        ]);
+        git(&["update-ref", "refs/worktree/gasho/fork", "HEAD"]);
+        let own =
+            json!({ "name": "own-work", "prompt": "調べる", "isolation": "read", "agent": "claude", "model": "opus" });
+        let (_, text) = w.call("orchestration_delegate", json!({ "tasks": [own] })).await;
+        assert!(text.contains("fork の PR"), "{text}");
+        assert!(w.claude.starts().is_empty());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#686
+#[test]
+fn one_yes_of_the_person_starts_a_subtask_in_a_fork_worktree() {
+    rt().block_on(async {
+        let mut w = Work::with_app().await;
+        w.other
+            .run(&w.other.repo, &["update-ref", "refs/worktree/gasho/fork", "HEAD"]);
+        w.delegate(json!([w.task("read")])).await;
+        let card = w.cards().remove(0);
+        assert!(card["warnings"].to_string().contains("fork の PR"), "{card}");
+        assert!(w.claude.starts().is_empty());
+        let r = w.answer(&card, true).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(w.cards().is_empty());
+        assert_eq!(w.claude.starts().len(), 1);
+    });
+}
+
 // 2
 #[test]
 fn a_subtask_that_needs_no_trust_starts_without_waiting_for_the_answer_about_another() {

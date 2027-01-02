@@ -693,6 +693,89 @@ fn a_session_that_cannot_come_back_says_why_keeps_the_input_and_comes_back_when_
     });
 }
 
+fn git_in(folder: &str, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=Ama", "-c", "user.email=a@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Makes the session's folder a worktree marked as a fork's, whose HEAD the person has said yes to.
+fn confirmed_fork(folder: &str) {
+    git_in(folder, &["init", "-q", "-b", "main"]);
+    git_in(folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git_in(folder, &["update-ref", "refs/worktree/gasho/fork", "HEAD"]);
+    git_in(folder, &["update-ref", "refs/worktree/gasho/confirmed", "HEAD"]);
+}
+
+fn moved(folder: &str) {
+    git_in(folder, &["commit", "-q", "--allow-empty", "-m", "more from the fork"]);
+}
+
+// 4rtofl/Gasho.Daemon#686, 5
+#[test]
+fn a_hibernated_session_of_a_fork_worktree_comes_back_at_the_head_the_person_said_yes_to() {
+    rt().block_on(async {
+        let s = setup().await;
+        confirmed_fork(&s.folder);
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        assert!(input(&s.d, SID, "続き").await.ok);
+        waking(&s.d).await;
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#686, 5
+#[test]
+fn a_hibernated_session_of_a_fork_worktree_stays_asleep_once_the_head_moves() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        confirmed_fork(&s.folder);
+        s.d.hibernate_idle().await;
+        moved(&s.folder);
+        // Trusted when it was started: that is not a yes to what the folder has now.
+        s.d.managed().get_mut(SID).unwrap().trusted = true;
+        s.term.agents(json!([]));
+        assert!(input(&s.d, SID, "失いたくない発言").await.ok);
+        waking(&s.d).await;
+        assert!(s.term.t().started.is_empty());
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(shown["resumeError"].as_str().unwrap().contains("fork の PR"), "{shown}");
+        assert_eq!(shown["pendingInputs"], 1);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#686, 5: the other ways a conversation starts again.
+#[test]
+fn neither_a_fork_nor_reopening_starts_claude_code_in_a_fork_worktree_whose_head_moved() {
+    rt().block_on(async {
+        const CLOSED: &str = "99999999-2222-3333-4444-777777777777";
+        let s = setup().await;
+        confirmed_fork(&s.folder);
+        moved(&s.folder);
+        let line = json!({ "type": "user", "uuid": "u1", "timestamp": crate::util::iso_time(now_ms()), "cwd": s.folder, "message": { "role": "user", "content": "前の会話" } });
+        let closed = s.claude_dir.join("projects").join("p").join(format!("{CLOSED}.jsonl"));
+        std::fs::write(closed, format!("{line}\n")).unwrap();
+        for r in [s.d.fork(SID, None, None, None).await, s.d.resume(CLOSED, None).await] {
+            assert!(!r.ok);
+            assert!(r.error.as_deref().unwrap().contains("fork の PR"), "{:?}", r.error);
+        }
+        assert!(s.term.t().started.is_empty());
+    });
+}
+
 #[test]
 fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can_still_be_read() {
     rt().block_on(async {

@@ -16,6 +16,7 @@ use crate::screen::tests::{
     PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
 };
 
+mod fork;
 mod in_use;
 mod plugins;
 mod trust;
@@ -253,6 +254,8 @@ struct FakeStart {
     /// The screen stays blank this long after the start, before its first dialog (or prompt box) is drawn.
     blank_for: Option<Duration>,
     blank_until: Mutex<Option<Instant>>,
+    /// No terminal can be started.
+    fails: bool,
 }
 
 impl FakeStart {
@@ -281,6 +284,7 @@ impl FakeStart {
             no_status: false,
             blank_for: None,
             blank_until: Mutex::new(None),
+            fails: false,
         }
     }
 
@@ -315,6 +319,9 @@ impl FakeStart {
 
 impl SessionTerminal for FakeStart {
     fn start(&self, o: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        if self.fails {
+            return Box::pin(async { Err("no terminal".to_string()) });
+        }
         self.started.lock().unwrap().push(o);
         *self.blank_until.lock().unwrap() = self.blank_for.map(|b| Instant::now() + b);
         let pid = *self.pid.lock().unwrap();

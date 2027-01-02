@@ -322,6 +322,35 @@ async fn a_schedule_runs_once_for_the_last_time_passed_in_its_folder() {
     assert!(!dir.path().join("gh-calls").exists());
 }
 
+// 4rtofl/Gasho.Daemon#686, 6
+#[tokio::test]
+async fn an_automation_starts_nothing_in_a_fork_worktree_and_records_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    *d.automations.started.lock().unwrap() = None;
+    d.state.lock().unwrap().can_launch = true;
+    let t = crate::worktrees::tests::setup();
+    t.run(&t.wip, &["update-ref", "refs/worktree/gasho/fork", "HEAD"]);
+    let mut a = triage();
+    a["folder"] = json!({ "type": "path", "path": t.wip.to_string_lossy() });
+    add(&d, a).await;
+    answer(
+        dir.path(),
+        pr_with_reviews(12, "feat/1", json!([review("R8", "判定: ❌ Reject", now_ms() + 1000)])),
+    );
+    d.look_at_automations().await;
+    let r = runs(&d);
+    assert_eq!(
+        (r[0].skipped, r[0].session_id.as_deref()),
+        (Some(AutomationSkip::LaunchFailed), None)
+    );
+    assert!(
+        r[0].error.as_deref().unwrap().contains("fork の PR"),
+        "{:?}",
+        r[0].error
+    );
+}
+
 #[tokio::test]
 async fn a_session_that_cannot_start_is_recorded_with_why() {
     let dir = tempfile::tempdir().unwrap();
