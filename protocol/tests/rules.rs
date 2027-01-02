@@ -6,7 +6,8 @@
 // fail the whole message, an optional field that is absent stays apart from one that is empty, and an integer may come
 // as a finite number, which is rounded.
 use gasho_protocol::{
-    DaemonToHub, EffortLevel, FromHost, HubToDaemon, InputFeature, Int, PluginAnyTree, SessionStatus, ToHost,
+    DaemonToHub, EffortLevel, FromHost, HubToDaemon, InputFeature, Int, OrchestrationDefaults, PluginAnyTree,
+    SessionStatus, ToHost,
 };
 use serde_json::{Value, json};
 
@@ -45,6 +46,20 @@ fn a_field_not_known_is_left_out_of_the_settings_of_the_orchestration_and_the_re
         "models":[{"agent":"claude","model":"opus","tags":[],"note":"","x":1}],
         "roles":[{"name":"r","x":1,"candidates":[{"agent":"claude","model":"opus","x":1}]}]}}"#;
     assert_eq!(h2d(added).unwrap(), h2d(known).unwrap());
+}
+
+// 4rtofl/Gasho.Daemon#655: an older gasho-daemon tells of neither.
+#[test]
+fn the_defaults_of_the_orchestration_are_read_with_a_commander_and_effort_levels_of_candidates_and_without() {
+    let candidate = json!({ "agent": "codex", "model": "gpt-6-luna" });
+    let without = json!({ "models": [], "roles": [{ "name": "r", "candidates": [candidate] }] });
+    let mut with = without.clone();
+    with["commander"] = json!({ "agent": "antigravity", "model": "gemini-4-neon" });
+    with["roles"][0]["candidates"][0]["effort"] = json!("xhigh");
+    for told in [without, with] {
+        let read: OrchestrationDefaults = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), told);
+    }
 }
 
 #[test]

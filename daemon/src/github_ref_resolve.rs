@@ -27,8 +27,9 @@ use crate::claude_tmp::is_session_id;
 use crate::js;
 use crate::log;
 use crate::plan_usage::{Ask, run_claude};
+use crate::util::aside;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// How many bare `#number` items one `github.refs.resolve` may ask at most.
@@ -381,7 +382,8 @@ async fn ask_haiku(
                 "Haiku could not resolve github refs (killed {}, code {:?}, {}) {why}",
                 asked.killed,
                 asked.code,
-                asked.spawn_error.as_deref().unwrap_or("started")
+                asked.spawn_error.as_deref().unwrap_or("started"),
+                why = aside(why)
             );
             Err("Haiku の応答からリポジトリを推定できませんでした。".into())
         }

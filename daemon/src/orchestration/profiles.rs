@@ -8,9 +8,9 @@
 // changed of it goes over it (Guide; 4rtofl/Gasho.Epic#1736).
 use gasho_protocol::AgentKind::{self, Antigravity, Claude, Codex};
 use gasho_protocol::{
-    Int, OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsLimits, OrchestrationDefaultsRolesItem,
-    OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort, OrchestrationLevel as Level,
-    OrchestrationModel, OrchestrationProfile, OrchestrationSettings, OrchestrationSettingsCommander,
+    Int, OrchestrationCandidate, OrchestrationDefaults, OrchestrationDefaultsCommander, OrchestrationDefaultsLimits,
+    OrchestrationDefaultsRolesItem, OrchestrationDefaultsRolesItemRecommended as Recommended, OrchestrationEffort,
+    OrchestrationLevel as Level, OrchestrationProfile, OrchestrationSettings, OrchestrationSettingsCommander,
 };
 
 /// What a model is good at: tags, and a line.
@@ -135,112 +135,80 @@ struct Kind {
     name: &'static str,
     /// The effort level to start at when none is asked for, and the one to ask for when the work is hard.
     recommended: Option<(Level, Option<Level>)>,
-    /// The models to give it to, the best first.
-    candidates: &'static [(AgentKind, &'static str)],
+    /// The models to give it to, the best first, each with the effort level it is kept to, if any.
+    candidates: &'static [(AgentKind, &'static str, Option<OrchestrationEffort>)],
 }
 
-/// The kinds of work: those of a change to code in their order, then the others. The first model and the effort level of
-/// each of the former are the person's choice (4rtofl/Gasho.Epic#1736).
+/// The kinds of work: those of a change to code in their order, then the others. The models are the person's choice
+/// (4rtofl/Gasho.Epic#2269), as is the recommended effort level of each of the former (4rtofl/Gasho.Epic#1736).
 const ROLES: &[Kind] = &[
     Kind {
         name: "コード調査",
         recommended: Some((Level::Low, None)),
         candidates: &[
-            (Claude, "opus"),
-            (Claude, "fable"),
-            (Codex, "gpt-6.3-astra"),
-            (Antigravity, "gemini-4-carbon"),
-            (Codex, "gpt-6.2-astra"),
-            (Codex, "gpt-6-astra"),
-            (Codex, "gpt-6.2-sol"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "sonnet"),
+            (Claude, "opus", None),
+            (Codex, "gpt-6.2-sol", None),
+            (Antigravity, "gemini-helium", None),
         ],
     },
     Kind {
         name: "設計",
         recommended: Some((Level::High, None)),
         candidates: &[
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "fable"),
-            (Codex, "gpt-6.3-astra"),
-            (Antigravity, "gemini-4-carbon"),
-            (Claude, "opus"),
-            (Codex, "gpt-6.2-astra"),
-            (Codex, "gpt-6-astra"),
-            (Codex, "gpt-6.2-sol"),
-            (Claude, "sonnet"),
+            (Antigravity, "gemini-4-neon", None),
+            (Claude, "opus", Some(OrchestrationEffort::High)),
+            (Codex, "gpt-6.2-sol", Some(OrchestrationEffort::High)),
         ],
     },
     Kind {
         name: "設計レビュー",
         recommended: Some((Level::Medium, None)),
         candidates: &[
-            (Codex, "gpt-6.3-astra"),
-            (Claude, "opus"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "fable"),
-            (Codex, "gpt-6.2-astra"),
-            (Codex, "gpt-6-astra"),
-            (Codex, "gpt-6.2-sol"),
-            (Claude, "sonnet"),
+            (Codex, "gpt-6.3-astra", None),
+            (Claude, "opus", None),
+            (Antigravity, "gemini-4-neon", None),
         ],
     },
     Kind {
         name: "実装",
         recommended: Some((Level::Medium, Some(Level::Xhigh))),
         candidates: &[
-            (Claude, "opus"),
-            (Codex, "gpt-6.3-astra"),
-            (Antigravity, "gemini-4-carbon"),
-            (Codex, "gpt-6.2-sol"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "sonnet"),
-            (Codex, "gpt-6.2-astra"),
-            (Codex, "gpt-6-astra"),
-            (Codex, "gpt-6.1-sol"),
+            (Claude, "opus", None),
+            (Antigravity, "gemini-helium", None),
+            (Codex, "gpt-6.2-sol", None),
         ],
     },
     Kind {
         name: "コードレビュー",
         recommended: Some((Level::Medium, None)),
         candidates: &[
-            (Codex, "gpt-6.3-astra"),
-            (Claude, "opus"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "fable"),
-            (Codex, "gpt-6.2-astra"),
-            (Codex, "gpt-6-astra"),
-            (Codex, "gpt-6.2-sol"),
-            (Claude, "sonnet"),
+            (Codex, "gpt-6.3-astra", None),
+            (Claude, "opus", None),
+            (Antigravity, "gemini-4-neon", None),
         ],
     },
     Kind {
         name: "UI・フロントエンド",
         recommended: None,
         candidates: &[
-            (Codex, "gpt-6.3-astra"),
-            (Claude, "opus"),
-            (Antigravity, "gemini-4-carbon"),
-            (Codex, "gpt-6.1-terra"),
-            (Antigravity, "gemini-4-neon"),
-            (Claude, "sonnet"),
+            (Claude, "opus", None),
+            (Codex, "gpt-6.2-sol", None),
+            (Antigravity, "gemini-4-neon", None),
         ],
     },
     Kind {
         name: "軽量作業",
         recommended: None,
         candidates: &[
-            (Claude, "haiku"),
-            (Codex, "gpt-6-luna"),
-            (Antigravity, "gemini-helium"),
-            (Antigravity, "gemini-4-hydrogen"),
-            (Codex, "gpt-6.1-terra"),
-            (Claude, "sonnet"),
-            (Codex, "gpt-6.2-sol"),
+            (Claude, "sonnet", None),
+            (Codex, "gpt-6-luna", Some(OrchestrationEffort::Xhigh)),
+            (Antigravity, "gemini-4-hydrogen", None),
         ],
     },
 ];
+
+/// What a session with the orchestration tools is started with: the person's choice (4rtofl/Gasho.Epic#2269).
+const COMMANDER: (AgentKind, &str) = (Antigravity, "gemini-4-neon");
 
 /// The shares used from which a model is spared: the person's choice (4rtofl/Gasho.Epic#1737).
 const LIMITS: OrchestrationDefaultsLimits = OrchestrationDefaultsLimits {
@@ -250,7 +218,13 @@ const LIMITS: OrchestrationDefaultsLimits = OrchestrationDefaultsLimits {
 
 /// All of the data above, as the Gasho server is told it (capabilities' orchestrationDefaults).
 pub fn defaults() -> OrchestrationDefaults {
+    let (agent, model) = COMMANDER;
     OrchestrationDefaults {
+        commander: Some(OrchestrationDefaultsCommander {
+            agent,
+            account: None,
+            model: Some(model.into()),
+        }),
         models: PROFILES
             .iter()
             .map(|p| OrchestrationProfile {
@@ -269,10 +243,11 @@ pub fn defaults() -> OrchestrationDefaults {
                 candidates: r
                     .candidates
                     .iter()
-                    .map(|(agent, model)| OrchestrationModel {
+                    .map(|(agent, model, effort)| OrchestrationCandidate {
                         agent: *agent,
                         account: None,
                         model: model.to_string(),
+                        effort: *effort,
                     })
                     .collect(),
             })
@@ -299,8 +274,8 @@ pub struct Guide {
     profiles: Vec<OrchestrationProfile>,
     pub roles: Vec<Role>,
     pub limits: OrchestrationDefaultsLimits,
-    /// What the person starts a session with the orchestration tools with, when they chose that.
-    pub commander: Option<OrchestrationSettingsCommander>,
+    /// What the person starts a session with the orchestration tools with: Gasho's own until they choose one.
+    pub commander: OrchestrationSettingsCommander,
 }
 
 impl Default for Guide {
@@ -312,7 +287,8 @@ impl Default for Guide {
 impl Guide {
     /// The settings are the same for every working server, and may come from another version's roles and effort levels: a
     /// role that is not Gasho's and has no candidates is one that no model is there for, and an effort level not known
-    /// here is as absent.
+    /// here is as absent. One set for a role goes before those Gasho has for its candidates, but for "recommended",
+    /// which every role of Gasho's is at.
     pub fn new(settings: OrchestrationSettings) -> Self {
         let own = defaults();
         let mut profiles = settings.models.unwrap_or_default();
@@ -324,16 +300,7 @@ impl Guide {
                 name: r.name,
                 effort: OrchestrationEffort::Recommended,
                 recommended: r.recommended,
-                candidates: r
-                    .candidates
-                    .into_iter()
-                    .map(|m| OrchestrationCandidate {
-                        agent: m.agent,
-                        account: m.account,
-                        model: m.model,
-                        effort: None,
-                    })
-                    .collect(),
+                candidates: r.candidates,
             })
             .collect();
         let known = |e: &OrchestrationEffort| *e != OrchestrationEffort::Unrecognized;
@@ -350,6 +317,11 @@ impl Guide {
             let role = &mut roles[at];
             if let Some(e) = set.effort.filter(known) {
                 role.effort = e;
+                if e != OrchestrationEffort::Recommended {
+                    for c in &mut role.candidates {
+                        c.effort = None;
+                    }
+                }
             }
             if let Some(mut candidates) = set.candidates {
                 for c in &mut candidates {
@@ -368,7 +340,11 @@ impl Guide {
             profiles,
             roles,
             limits,
-            commander: settings.commander,
+            commander: settings.commander.unwrap_or_else(|| OrchestrationSettingsCommander {
+                agent: COMMANDER.0,
+                account: None,
+                model: Some(COMMANDER.1.into()),
+            }),
         }
     }
 

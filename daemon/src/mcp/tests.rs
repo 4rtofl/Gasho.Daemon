@@ -394,6 +394,38 @@ fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
     assert_eq!(off["errors"][0]["path"], "component");
 }
 
+// 4rtofl/Gasho.Daemon#430, 10: with "browser" alone, and none of them by itself
+#[test]
+fn the_browser_tools_are_served_with_browser_alone() {
+    use crate::browser::tools as browser;
+    let on = Tools {
+        browser: true,
+        ..VISUALS
+    };
+    assert_eq!(on.words(), "visuals,browser");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    assert!(on.rule().ends_with(browser::RULE_TEXT) && !VISUALS.rule().contains(browser::RULE_TEXT));
+    let served = |tools: Tools| {
+        let a = ask_of(tools, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        let list = a["result"]["tools"].as_array().unwrap().clone();
+        list.iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let has = |tools: Tools| browser::NAMES.iter().all(|n| served(tools).iter().any(|s| s == n));
+    assert!(has(on));
+    assert!(!served(Tools::ALL).iter().any(|n| n.starts_with("browser_")));
+    // Beside the interactive cards of a reply, each has its own.
+    let both = Tools { g2rusl: true, ..on };
+    assert_eq!(both.words(), "visuals,browser,g2rusl");
+    assert_eq!(Tools::of_args(&["--tools".into(), both.words()]), both);
+    let cards = ["g2_guide", "g2_check"];
+    assert!(has(both) && cards.iter().all(|n| served(both).iter().any(|s| s == n)));
+    assert!(both.rule().contains(browser::RULE_TEXT) && both.rule().contains(crate::g2::RULE_TEXT));
+    // Started again: its own, whatever one started now has.
+    assert!(on.again(Tools::ALL).browser && !Tools::ALL.again(on).browser);
+}
+
 // 4rtofl/Gasho.Daemon#500: the orchestration tools and their paragraph of the rule, with "orchestration" alone: a session
 // whose start did not ask for them is given what it was given before.
 #[test]
@@ -433,4 +465,69 @@ fn the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone() {
     // A session that starts again keeps its own, whatever a session started now is given.
     assert_eq!(on.again(now), on);
     assert_eq!(off.again(on), off);
+}
+
+// 4rtofl/Gasho.Daemon#632: Claude Code loads the tools for writing a reply from the start, and the others when it looks
+// for them.
+#[test]
+fn the_tools_for_a_reply_alone_are_marked_to_load_from_the_start() {
+    let on = Tools {
+        screen: true,
+        table: true,
+        g2rusl: true,
+        orchestration: true,
+        ..Tools::ALL
+    };
+    let list = ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"].clone();
+    let list = list.as_array().unwrap();
+    let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, on.names());
+    let (marked, others): (Vec<&Value>, Vec<&Value>) =
+        list.iter().partition(|t| t["_meta"]["anthropic/alwaysLoad"] == true);
+    let mut marked: Vec<&str> = marked.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    marked.sort_unstable();
+    assert_eq!(
+        marked,
+        ["g2_check", "g2_guide", "set_steps", "visual_check", "visual_guide"]
+    );
+    // The others say nothing of it, not even false.
+    assert_eq!(
+        others.len(),
+        crate::senju::tools::NAMES.len() + crate::orchestration::NAMES.len()
+    );
+    for t in others {
+        assert!(t["_meta"].get("anthropic/alwaysLoad").is_none(), "{t}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1842: an agent would widen its own permissions.
+#[test]
+fn no_tool_changes_the_permissions_of_a_session() {
+    let all = Tools {
+        screen: true,
+        ..Tools::ALL
+    }
+    .asked(&StartOptions {
+        browser: true,
+        orchestration: true,
+        ..StartOptions::default()
+    });
+    let listed = ask_of(all, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for t in tools {
+        let name = t["name"].as_str().unwrap();
+        assert!(!name.to_lowercase().contains("permission"), "{name}");
+        let takes = t["inputSchema"]["properties"].as_object();
+        assert!(takes.is_none_or(|p| !p.contains_key("permission")), "{name}");
+    }
+    for name in ["session.setPermissions", "session_set_permissions", "set_permissions"] {
+        let arguments = json!({ "sessionId": "s", "permission": "full-access" });
+        let params = json!({ "name": name, "arguments": arguments });
+        let a = ask_of(
+            all,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params }),
+        );
+        assert_eq!(a["error"]["code"], -32602, "{name}");
+    }
 }

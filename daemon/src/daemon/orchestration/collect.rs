@@ -268,7 +268,14 @@ impl Daemon {
         let me = self.parent_at(me).map_or_else(|| me.to_string(), |p| p.session_id);
         // What each that has ended answered: read once.
         let mut ended: HashMap<String, State> = HashMap::new();
+        // Those that did not start, and those still starting, have no session to ask for.
+        let all = call.sessions.is_none();
+        let givers = [Some(me.clone()), self.handoffs.sending(&me)];
+        let givers = || givers.iter().flatten();
         loop {
+            // Before the sessions: one that starts meanwhile is looked for once more.
+            let starting = all && givers().any(|by| self.subtasks.starting(by));
+            let trusts = if all { self.trusts_of(&me, false) } else { Vec::new() };
             let mut found = self.subtasks_of(&me);
             if let Some(ids) = &call.sessions {
                 let ids: Vec<String> = ids.iter().map(|id| self.reroutes.now(id)).collect();
@@ -297,20 +304,20 @@ impl Daemon {
                 };
                 states.push(state);
             }
-            // Those that did not start, and those still starting, have no session to ask for.
-            let givers = [Some(me.clone()), self.handoffs.sending(&me)];
-            let givers = givers.iter().flatten();
-            let starting = call.sessions.is_none() && givers.clone().any(|by| self.subtasks.starting(by));
-            let failed = call.sessions.is_none() && givers.clone().any(|by| self.subtasks.failed(by));
-            let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
-            let working = starting || states.contains(&State::Working);
-            let one_ended = failed || states.iter().any(|s| *s != State::Working);
+            let failed = all && givers().any(|by| self.subtasks.failed(by));
+            let every = || states.iter().chain(trusts.iter().map(|(_, s)| s));
+            let waits = every().any(|s| matches!(s, State::Waiting(_)));
+            let working = starting || every().any(|s| *s == State::Working);
+            let one_ended = failed || every().any(|s| *s != State::Working);
             let over = !working || (call.wait_for == WaitFor::Any && one_ended);
             if waits || over || Instant::now() >= until {
-                let unstarted = match &call.sessions {
-                    None => givers.flat_map(|by| self.subtasks.take_unstarted(by)).collect(),
-                    Some(_) => Vec::new(),
-                };
+                let mut unstarted = Vec::new();
+                if all {
+                    for (name, error) in givers().flat_map(|by| self.subtasks.take_unstarted(by)) {
+                        unstarted.push((name, error.map_or(State::Working, State::Failed)));
+                    }
+                    unstarted.extend(self.trusts_of(&me, true));
+                }
                 return Ok(told(&found, states, unstarted, call.reply_from).await);
             }
             tokio::time::sleep_until(until.min(Instant::now() + LOOK_EVERY)).await;
@@ -318,12 +325,12 @@ impl Daemon {
     }
 }
 
-/// orchestration_collect's answer. `unstarted`: the subtasks without a session, with why (none: still starting).
-/// `from`: how much of the reply was read before (Collect::reply_from).
+/// orchestration_collect's answer. `unstarted`: the subtasks without a session, which are never State::Done nor
+/// State::Cut. `from`: how much of the reply was read before (Collect::reply_from).
 async fn told(
     found: &[(SessionInfo, Subtask)],
     states: Vec<State>,
-    unstarted: Vec<(String, Option<String>)>,
+    unstarted: Vec<(String, State)>,
     from: Option<usize>,
 ) -> Value {
     let replies = states
@@ -331,7 +338,8 @@ async fn told(
         .filter(|s| matches!(s, State::Done(_) | State::Cut(_, Some(_))))
         .count();
     let each = REPLY_AT_LEAST.max(REPLIES / replies.max(1));
-    let waits = states.iter().any(|s| matches!(s, State::Waiting(_)));
+    let mut all = states.iter().chain(unstarted.iter().map(|(_, s)| s));
+    let waits = all.any(|s| matches!(s, State::Waiting(_)));
     let one = async |(info, kept): &(SessionInfo, Subtask), state: State| {
         let mut o = json!({
             "session": info.session_id,
@@ -380,9 +388,10 @@ async fn told(
         o
     };
     let mut subtasks: Vec<Value> = join_all(found.iter().zip(states).map(|(f, s)| one(f, s))).await;
-    subtasks.extend(unstarted.into_iter().map(|(name, error)| match error {
-        None => json!({ "name": name, "status": "working" }),
-        Some(e) => json!({ "name": name, "status": "failed", "error": e }),
+    subtasks.extend(unstarted.into_iter().map(|(name, state)| match state {
+        State::Waiting(reason) => json!({ "name": name, "status": "waiting", "reason": reason }),
+        State::Failed(e) => json!({ "name": name, "status": "failed", "error": e }),
+        _ => json!({ "name": name, "status": "working" }),
     }));
     let mut answer = json!({ "subtasks": subtasks });
     if waits {

@@ -5,7 +5,8 @@
 // How the agents, Git and the GitHub CLI are installed on this machine, and what is read of them
 // (4rtofl/Gasho.Epic#2163); daemon/tools.rs answers the Gasho server with it.
 //
-// Each is installed the way its maker documents, for the user gasho-daemon runs as, into ~/.local/bin:
+// Each is installed the way its maker documents, for the user gasho-daemon runs as, into ~/.local/bin (on Windows, where
+// its maker puts it: tools/windows.rs):
 //   Claude Code     https://code.claude.com/docs/en/setup
 //   Codex           https://github.com/openai/codex
 //   Antigravity CLI https://antigravity.google/docs/getting-started?tab=cli
@@ -13,7 +14,7 @@
 //   GitHub CLI      https://github.com/cli/cli#installation (the release's own archive, which needs no administrator)
 //   Git             https://git-scm.com/install/linux, https://git-scm.com/install/mac
 // Git comes from the system's packages, and the installers need a downloader and tar: what only an administrator can
-// install is never tried, and the command to run is given instead.
+// install is never tried, and the command to run is given instead. On Windows nothing needs one.
 //
 // The installers run without a terminal (a session of their own, nothing on stdin), so that one that asks something,
 // as sudo does for a password, ends instead of waiting for an answer.
@@ -26,7 +27,10 @@ use gasho_protocol::{AgentStatus, GitIdentity, SetupToolId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::util::{Run, RunError, run};
+use crate::util::{Run, RunError, aside, run};
+
+#[cfg(windows)]
+mod windows;
 
 /// How long an installer may take: they download some hundreds of MB.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -58,22 +62,34 @@ pub struct Sources {
     pub qwen: String,
     /// The GitHub CLI's releases.
     pub gh: String,
+    /// The releases of Git for Windows, as GitHub's API tells them. Read on Windows alone.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub git: String,
 }
 
 impl Sources {
     pub fn official() -> Sources {
+        let script = |unix: &str, windows: &str| if cfg!(windows) { windows } else { unix }.to_string();
         Sources {
             home: crate::util::home_dir(),
             path: std::env::var("PATH").unwrap_or_default(),
             os: std::env::consts::OS,
-            // SAFETY: geteuid only reads.
-            root: unsafe { libc::geteuid() } == 0,
-            claude: "https://claude.ai/install.sh".into(),
-            codex: "https://chatgpt.com/codex/install.sh".into(),
-            antigravity: "https://antigravity.google/cli/install.sh".into(),
-            qwen: "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh"
-                .into(),
+            root: gasho_os::machine::is_root(),
+            claude: script("https://claude.ai/install.sh", "https://claude.ai/install.ps1"),
+            codex: script(
+                "https://chatgpt.com/codex/install.sh",
+                "https://chatgpt.com/codex/install.ps1",
+            ),
+            antigravity: script(
+                "https://antigravity.google/cli/install.sh",
+                "https://antigravity.google/cli/install.ps1",
+            ),
+            qwen: script(
+                "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh",
+                "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1",
+            ),
             gh: "https://github.com/cli/cli/releases".into(),
+            git: "https://api.github.com/repos/git-for-windows/git/releases".into(),
         }
     }
 
@@ -81,8 +97,7 @@ impl Sources {
     pub fn which(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(&self.path)
             .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.join(name))
-            .find(|f| f.is_file() && crate::install::executable(f))
+            .find_map(|d| gasho_os::process::find_program(&d.join(name).to_string_lossy(), None))
     }
 
     /// Where the installers put their programs.
@@ -110,7 +125,8 @@ impl Sources {
                 env.insert(k.into(), v);
             }
         }
-        env.insert("HOME".into(), self.home.to_string_lossy().into_owned());
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        env.insert(home.into(), self.home.to_string_lossy().into_owned());
         env.insert("PATH".into(), self.path.clone());
         env.insert("TERM".into(), "dumb".into());
         env.insert("NO_COLOR".into(), "1".into());
@@ -168,6 +184,9 @@ pub struct Needs {
 
 /// What `tool`, which is not installed, needs from an administrator first; None when gasho-daemon can install it.
 pub fn needs(o: &Sources, tool: SetupToolId) -> Option<Needs> {
+    if o.os == "windows" {
+        return None;
+    }
     let missing = |what: &str, package: &str| {
         let command = admin_command(o, package);
         let how = match command {
@@ -221,43 +240,58 @@ pub fn own_bin(state_dir: &Path) -> PathBuf {
     state_dir.join(FOLDER).join("bin")
 }
 
-/// Puts `own_bin` at the end of this process's PATH. gasho-daemon finds the tools on the PATH it was started with, which
-/// may lack ~/.local/bin, where the installers put them. The folder is not there until a tool has been installed from
-/// Gasho, so this changes nothing of what is found before; a tool found elsewhere on PATH is still taken from there.
-/// Called before any other thread runs.
+/// The folders gasho-daemon looks for the tools in after those of PATH.
+fn folders(state_dir: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return windows::folders(state_dir);
+    #[cfg(not(windows))]
+    vec![own_bin(state_dir)]
+}
+
+/// Puts `folders` at the end of this process's PATH, which the sessions get too. gasho-daemon finds the tools on the
+/// PATH it was started with, which may lack where the installers put them. The folders are not there until a tool has
+/// been installed, so this changes nothing of what is found before; a tool found elsewhere on PATH is still taken from
+/// there. Called before any other thread runs.
 pub fn own_bin_on_path(state_dir: &Path) {
-    let bin = own_bin(state_dir);
     let path = std::env::var("PATH").unwrap_or_default();
-    if crate::installer::on_path(&bin, &path) || !bin.is_absolute() || bin.to_string_lossy().contains(':') {
+    let more: Vec<PathBuf> = folders(state_dir)
+        .into_iter()
+        .filter(|f| f.is_absolute() && !crate::installer::on_path(f, &path))
+        .collect();
+    if more.is_empty() {
         return;
     }
-    let path = if path.is_empty() {
-        bin.display().to_string()
-    } else {
-        format!("{path}:{}", bin.display())
+    let all = std::env::split_paths(&path).filter(|d| !path.is_empty() || !d.as_os_str().is_empty());
+    // One with the sign between the folders in it cannot be there.
+    let Ok(path) = std::env::join_paths(all.chain(more)) else {
+        return;
     };
     // SAFETY: called at the start of main, before any other thread runs.
     unsafe { std::env::set_var("PATH", path) };
 }
 
 /// When gasho-daemon does not find `program` (a name on PATH) but it is where the installers put it: links it in
-/// `own_bin`. Gives whether it is found now.
+/// `own_bin`. Gives whether it is found now. On Windows, where the installers put them is on PATH itself (`folders`): a
+/// link would be a copy that no update reaches where links are not allowed.
 pub fn link(o: &Sources, state_dir: &Path, program: &str) -> Result<bool, String> {
     if crate::machine::found(program) {
         return Ok(true);
     }
-    let there = o.bin().join(program);
-    if program.contains('/') || !there.is_file() || !crate::install::executable(&there) {
+    if cfg!(windows) {
+        return Ok(false);
+    }
+    let there = o.bin().join(gasho_os::fs::program_file(program));
+    if program.contains(std::path::is_separator) || !there.is_file() || !crate::install::executable(&there) {
         return Ok(false);
     }
     let dir = own_bin(state_dir);
-    let to = dir.join(program);
+    let to = dir.join(gasho_os::fs::program_file(program));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     match std::fs::remove_file(&to) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", to.display())),
         _ => {}
     }
-    std::os::unix::fs::symlink(&there, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    gasho_os::fs::link_file(&there, &to).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(crate::machine::found(program))
 }
 
@@ -266,13 +300,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(state_dir: &Path) -> Result<Scratch, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = state_dir.join(FOLDER).join(crate::managed::random_uuid());
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Scratch(dir))
     }
 }
@@ -316,6 +345,8 @@ async fn fetched(url: String, limit: u64) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?
 }
 
+const NOT_FROM_HERE: &str = "Gasho からは入れられません。";
+
 /// Installs `tool` the way its maker documents. `began` is called once it is fetched and is being installed.
 pub async fn install(
     o: &Sources,
@@ -329,36 +360,49 @@ pub async fn install(
         SetupToolId::Antigravity => &o.antigravity,
         SetupToolId::Qwen => &o.qwen,
         SetupToolId::Gh => return install_gh(o, state_dir, began).await,
-        SetupToolId::Git | SetupToolId::Unrecognized => return Err("Gasho からは入れられません。".into()),
+        #[cfg(windows)]
+        SetupToolId::Git => return windows::install_git(o, state_dir, began).await,
+        #[cfg(not(windows))]
+        SetupToolId::Git => return Err(NOT_FROM_HERE.into()),
+        SetupToolId::Unrecognized => return Err(NOT_FROM_HERE.into()),
     };
     let scratch = Scratch::new(state_dir)?;
     let script = fetched(url.clone(), SCRIPT_LIMIT).await?;
-    let file = scratch.0.join("install.sh");
+    let file = scratch.0.join(if cfg!(windows) { "install.ps1" } else { "install.sh" });
     std::fs::write(&file, script).map_err(|e| format!("{}: {e}", file.display()))?;
     began();
-    run_installer(o, tool, &file, &scratch.0.join("said")).await
+    run_installer(o, installer(o, tool, &file)?, &scratch.0.join("said")).await
+}
+
+/// What runs the installer of `tool`.
+#[cfg(not(windows))]
+fn installer(o: &Sources, tool: SetupToolId, script: &Path) -> Result<tokio::process::Command, String> {
+    let shell = o
+        .which(shell_of(tool))
+        .ok_or_else(|| format!("{} がありません。", shell_of(tool)))?;
+    let mut c = tokio::process::Command::new(shell);
+    c.arg(script).env_clear().envs(o.env());
+    Ok(c)
+}
+
+#[cfg(windows)]
+fn installer(o: &Sources, _tool: SetupToolId, script: &Path) -> Result<tokio::process::Command, String> {
+    Ok(windows::installer(o, script))
 }
 
 /// Runs an installer without a terminal. What it says goes to the file `said`, not through a pipe, which a program it
 /// leaves running would keep open.
-async fn run_installer(o: &Sources, tool: SetupToolId, script: &Path, said: &Path) -> Result<(), String> {
-    let shell = o
-        .which(shell_of(tool))
-        .ok_or_else(|| format!("{} がありません。", shell_of(tool)))?;
+async fn run_installer(o: &Sources, mut c: tokio::process::Command, said: &Path) -> Result<(), String> {
     let out = std::fs::File::create(said).map_err(|e| format!("{}: {e}", said.display()))?;
     let err = out.try_clone().map_err(|e| format!("{}: {e}", said.display()))?;
-    let mut c = tokio::process::Command::new(shell);
-    c.arg(script)
-        .current_dir(&o.home)
-        .env_clear()
-        .envs(o.env())
+    c.current_dir(&o.home)
         // Codex's installer asks nothing with it (it would on a terminal).
         .env("CODEX_NON_INTERACTIVE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
-    in_own_session(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("導入を始められませんでした：{e}"))?;
+    // In a session of its own: without a terminal, /dev/tty included, and ended as a whole by kill_group.
+    let mut child = gasho_os::process::spawn_session(&mut c).map_err(|e| format!("導入を始められませんでした：{e}"))?;
     let group = child.id();
     let status = match tokio::time::timeout(INSTALL_TIMEOUT, child.wait()).await {
         Ok(status) => status.map_err(|e| e.to_string())?,
@@ -396,24 +440,9 @@ fn last_said(text: &str) -> String {
     last.chars().skip(skip).collect()
 }
 
-/// Has a command run in a session of its own: without a terminal, /dev/tty included, and ended as a whole by
-/// kill_group.
-fn in_own_session(c: &mut tokio::process::Command) {
-    // SAFETY: setsid is async-signal-safe.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
-        // SAFETY: kill(2) with the group of our child, which in_own_session made; it only sends a signal.
-        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        gasho_os::process::signal_group(pid as i32, gasho_os::process::SIGKILL);
     }
 }
 
@@ -455,10 +484,10 @@ fn gh_latest(releases: &str) -> Result<String, String> {
 fn fetch_gh(releases: &str, os: &str) -> Result<(String, Vec<u8>), String> {
     let arch = gh_arch().ok_or("この working server の CPU で動く GitHub CLI がありません。")?;
     let version = gh_latest(releases)?;
-    let (os, kind) = if os == "macos" {
-        ("macOS", "zip")
-    } else {
-        ("linux", "tar.gz")
+    let (os, kind) = match os {
+        "macos" => ("macOS", "zip"),
+        "windows" => ("windows", "zip"),
+        _ => ("linux", "tar.gz"),
     };
     let name = format!("gh_{version}_{os}_{arch}");
     let base = format!("{releases}/download/v{version}");
@@ -471,16 +500,25 @@ fn fetch_gh(releases: &str, os: &str) -> Result<(String, Vec<u8>), String> {
         .find(|(_, f)| f.trim() == file)
         .map(|(sum, _)| sum.to_ascii_lowercase())
         .ok_or_else(|| format!("GitHub CLI {version} に {file} がありません。"))?;
-    let archive = fetch(&format!("{base}/{file}"), ARCHIVE_LIMIT)?;
+    Ok((name, fetch_checked(&format!("{base}/{file}"), &file, &listed)?))
+}
+
+/// What GET `url` gives, the file `file` of a release, whose SHA-256 the release says is `listed`.
+fn fetch_checked(url: &str, file: &str, listed: &str) -> Result<Vec<u8>, String> {
+    let archive = fetch(url, ARCHIVE_LIMIT)?;
     let sum: String = Sha256::digest(&archive).iter().map(|b| format!("{b:02x}")).collect();
     if sum != listed {
         return Err(format!("{file} の SHA-256 が、リリースの一覧と合いません。"));
     }
-    Ok((name, archive))
+    Ok(archive)
 }
 
 /// Writes the gh of the archive `archive` (of the folder `name` in it) to `to`.
 async fn unpack_gh(name: &str, archive: Vec<u8>, dir: &Path, to: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if name.contains("_windows_") {
+        return windows::unpack_gh(archive, dir, to).await;
+    }
     let inside = format!("{name}/bin/gh");
     if name.contains("_macOS_") {
         let zip = dir.join("gh.zip");
@@ -505,7 +543,6 @@ async fn unpack_gh(name: &str, archive: Vec<u8>, dir: &Path, to: &Path) -> Resul
 }
 
 async fn install_gh(o: &Sources, state_dir: &Path, began: impl Fn() + Send + Sync) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new(state_dir)?;
     let (releases, os) = (o.gh.clone(), o.os);
     let (name, archive) = tokio::task::spawn_blocking(move || fetch_gh(&releases, os))
@@ -520,10 +557,14 @@ async fn install_gh(o: &Sources, state_dir: &Path, began: impl Fn() + Send + Syn
     // open too until its exec, and Linux runs no program that is open to write (4rtofl/Gasho.Epic#1590).
     let aside = bin.join(format!(".gh.{}.tmp", crate::managed::random_uuid()));
     let placed = async {
-        let (from, to) = (program.to_string_lossy(), aside.to_string_lossy());
-        run("cp", &[&from, &to], &Run::default()).await.map_err(|e| e.message)?;
-        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        std::fs::rename(&aside, bin.join("gh")).map_err(|e| e.to_string())
+        if cfg!(windows) {
+            std::fs::copy(&program, &aside).map_err(|e| e.to_string())?;
+        } else {
+            let (from, to) = (program.to_string_lossy(), aside.to_string_lossy());
+            run("cp", &[&from, &to], &Run::default()).await.map_err(|e| e.message)?;
+        }
+        gasho_os::fs::make_program(&aside).map_err(|e| e.to_string())?;
+        std::fs::rename(&aside, bin.join(gasho_os::fs::program_file("gh"))).map_err(|e| e.to_string())
     };
     placed.await.map_err(|e| {
         let _ = std::fs::remove_file(&aside);
@@ -636,7 +677,7 @@ const CODE_TIMEOUT: Duration = Duration::from_secs(30);
 /// and waits for the person (https://cli.github.com/manual/gh_auth_login).
 pub async fn gh_login_start(o: &Sources, gh: &str) -> Result<GhLogin, String> {
     use tokio::io::AsyncBufReadExt;
-    let mut c = tokio::process::Command::new(gh);
+    let mut c = tokio::process::Command::new(gasho_os::process::program(gh));
     c.args([
         "auth",
         "login",
@@ -654,8 +695,8 @@ pub async fn gh_login_start(o: &Sources, gh: &str) -> Result<GhLogin, String> {
     .stdout(Stdio::null())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-    in_own_session(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("gh を起動できませんでした：{e}"))?;
+    // In a session of its own: without a terminal, /dev/tty included, and ended as a whole by kill_group.
+    let mut child = gasho_os::process::spawn_session(&mut c).map_err(|e| format!("gh を起動できませんでした：{e}"))?;
     let err = child.stderr.take().ok_or("gh の出力を読めません。")?;
     let mut lines = tokio::io::BufReader::new(err).lines();
     let read = async {
@@ -742,6 +783,19 @@ pub fn for_log(text: &str) -> String {
     crate::accounts::redacted(&words)
 }
 
+/// A failure of these in a line of the log: this module's own words, up to the first "：" or line break, and then what a
+/// program or a server said, which the files of the log do not keep.
+pub fn logged(why: &str) -> String {
+    let text = for_log(why);
+    match text.find(['：', '\n']) {
+        Some(at) => {
+            let end = at + text[at..].chars().next().map_or(0, char::len_utf8);
+            format!("{}{}", &text[..end], aside(&text[end..]))
+        }
+        None => text,
+    }
+}
+
 // ---- Git ----
 
 /// Git here, when there is one to run. macOS has a /usr/bin/git that only offers to install the Command Line Tools while
@@ -819,5 +873,5 @@ pub fn qwen_login(home: &Path) -> AgentStatus {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

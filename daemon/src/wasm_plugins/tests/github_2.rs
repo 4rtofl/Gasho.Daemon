@@ -180,6 +180,15 @@ async fn what_was_written_to_github_is_in_the_log_too_without_the_texts_it_wrote
     for text in ["--title handle", title] {
         assert!(!logged.iter().any(|l| l.contains(text)), "{text}");
     }
+    // The files of the log have which command each was, and not what the plugin said of it (4rtofl/Gasho.Daemon#637).
+    let kept = crate::util::KEPT.lock().unwrap().clone();
+    for command in ["gh issue edit（o/r）", "gh issue close（o/r）"] {
+        let line = format!("plugin probe: {command}");
+        assert!(kept.iter().any(|(_, _, l)| *l == line), "{line}");
+    }
+    for text in ["#17 のラベルを変える", noted, title] {
+        assert!(!kept.iter().any(|(_, _, l)| l.contains(text)), "{text}");
+    }
 }
 
 // 3: the Gasho server logs the call of a "write" method itself: only what the plugin says of a write is added.

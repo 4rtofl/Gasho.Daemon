@@ -31,7 +31,7 @@ releases=$1 from=$2 to=$3
 here=$(cd "$(dirname "$0")" && pwd)
 fail() {
   printf '✗ %s\n' "$*" >&2
-  [ "$(uname -s)" = Darwin ] && tail -n 80 "$HOME/Library/Logs/gasho-daemon.log" >&2
+  [ "$(uname -s)" = Darwin ] && tail -n 80 "$HOME/Library/Logs/gasho-daemon.log" "$HOME/Library/Logs/gasho/gasho-daemon/"*.jsonl >&2
   exit 1
 }
 

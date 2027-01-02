@@ -15,16 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gasho_os::ipc::{LocalListener, LocalStream, MAX_PATH_BYTES};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 
 use crate::terminal::BoxFuture;
 
 pub const CONTROL_SOCKET: &str = "control.sock";
 
-/// Unix sockets take a path of about 100 bytes at most (104 on macOS).
-const MAX_SOCKET_PATH: usize = 100;
 /// At most this much of a request is read (an input is at most MAX_INPUT characters).
 const MAX_REQUEST: usize = 1024 * 1024;
 /// How long a request may take by default.
@@ -47,19 +45,18 @@ pub fn failure(error: &str) -> Value {
 /// one that still answers belongs to another gasho-daemon with the same state folder, and is left alone (then this
 /// one has no control socket).
 pub async fn start_control_server(file: &Path, handle: Handler) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if file.as_os_str().len() > MAX_SOCKET_PATH {
+    if file.as_os_str().len() > MAX_PATH_BYTES {
         return Err(format!(
             "the path of the control socket is too long: {}",
             file.display()
         ));
     }
-    if UnixStream::connect(file).await.is_ok() {
+    if LocalStream::connect(file).await.is_ok() {
         return Err(format!("another gasho-daemon answers on {}", file.display()));
     }
     let _ = std::fs::remove_file(file);
-    let listener = UnixListener::bind(file).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let listener = LocalListener::bind(file).map_err(|e| e.to_string())?;
+    gasho_os::fs::make_private(file).map_err(|e| e.to_string())?;
     tokio::spawn(async move {
         while let Ok((c, _)) = listener.accept().await {
             let handle = handle.clone();
@@ -69,7 +66,7 @@ pub async fn start_control_server(file: &Path, handle: Handler) -> Result<(), St
     Ok(())
 }
 
-async fn serve(c: UnixStream, handle: Handler) {
+async fn serve(c: LocalStream, handle: Handler) {
     let (read, mut write) = c.into_split();
     let mut reader = BufReader::new(read.take(MAX_REQUEST as u64 + 1));
     let mut line = Vec::new();
@@ -302,7 +299,7 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 put("force", json!(true));
             }
         }
-        "daemon.status" => put("op", json!(op)),
+        "daemon.status" | "direct.enable" | "direct.disable" | "direct.status" => put("op", json!(op)),
         // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
         op @ (crate::senju::tools::CALL_OP | crate::orchestration::CALL_OP) => {
             return crate::daemon::screen::parse_call(op, &r);
@@ -399,7 +396,7 @@ fn not_running(file: &Path) -> String {
 /// Sends one request to the daemon's control socket and returns its answer.
 pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Result<Value, String> {
     let go = async {
-        let mut c = UnixStream::connect(file).await.map_err(|e| match e.kind() {
+        let mut c = LocalStream::connect(file).await.map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => not_running(file),
             _ => e.to_string(),
         })?;
@@ -1173,5 +1170,5 @@ pub fn boxed<'a, T>(f: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> 
     Box::pin(f)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -101,6 +101,19 @@ export interface FolderRepo {
   worktreeCount: Int;
 }
 
+/** Why a session's sandbox could not start (SessionInfo.sandboxProblem). */
+export type SandboxProblemKind = "bwrap" | "setup";
+
+/**
+ * The sandbox of a Codex session could not start on this machine (4rtofl/Gasho.Epic#1841).
+ * Absent while the sandbox works, is not used, could not be probed, and from an older gasho-daemon.
+ */
+export interface SandboxProblem {
+  kind: SandboxProblemKind;
+  /** The clipped stderr of the failed probe, when non-empty. */
+  detail?: string;
+}
+
 export interface SessionInfo {
   /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation. */
   sessionId: string;
@@ -181,6 +194,12 @@ export interface SessionInfo {
    */
   orchestration?: boolean;
   /**
+   * Sessions of Codex started from Gasho: how far the agent goes without asking the person, and what it can be changed to
+   * (session.setPermissions, 4rtofl/Gasho.Epic#1842). Absent for the other agents, and from a gasho-daemon that does not
+   * say canSetPermissions.
+   */
+  permissions?: SessionPermissions;
+  /**
    * Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`).
    * Absent while it is not, and from an older gasho-daemon.
    */
@@ -239,6 +258,8 @@ export interface SessionInfo {
   hibernation?: "hibernated" | "resuming";
   /** Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept. */
   resumeError?: string;
+  /** The sandbox of a session of Codex could not start on this machine: see SandboxProblem for when it is absent. */
+  sandboxProblem?: SandboxProblem;
   /**
    * Sessions started with `gasho-daemon session launch` from another session's Claude Code (a session's Agent sets
    * up a worktree and starts a session in it; see the skill gasho:launch-gasho-session): that session. Absent for
@@ -264,6 +285,13 @@ export interface SessionInfo {
    * answered, or the limit is reset.
    */
   handoff?: SessionHandoff;
+  /**
+   * A session with the orchestration tools that gave subtasks of Claude Code in folders the person has not trusted:
+   * what they are asked before each starts (session.trustFolder; 4rtofl/Gasho.Epic#2185), the oldest first. Each is
+   * gone once it is answered from any screen, or the session ends. Absent when nothing is asked, and from a
+   * gasho-daemon before it was added.
+   */
+  trustRequests?: TrustRequest[];
   /**
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
@@ -366,6 +394,50 @@ export interface SessionAwaiting {
   at: Int;
 }
 
+/**
+ * How far an agent goes without asking the person, from the narrowest: "read" changes nothing, "ask" asks before each
+ * change, "edit" changes its own folder by itself, "auto" goes anywhere.
+ */
+export type PermissionAccess = "read" | "ask" | "edit" | "auto";
+
+/** One of the permissions a session can be changed to (SessionPermissions.options). */
+export interface PermissionOption {
+  /**
+   * What session.setPermissions takes: "read-only", "ask", "workspace-write", "full-access-ask" and "full-access" over
+   * Codex's app-server, and the ids codex-acp offers over codex-acp (with "permission-profile:<id>").
+   */
+  id: string;
+  access: PermissionAccess;
+  /** Its place among the session's permissions, a larger one going further. Absent when it cannot be told. */
+  rank?: Int;
+  /** What the agent calls it, when it gives it a name. */
+  label?: string;
+  /** Codex's sandbox policy ("readOnly", "workspaceWrite", "dangerFullAccess"), when it can be told. */
+  sandbox?: string;
+  /** Codex's approval policy ("untrusted", "on-request", "never"), when it can be told. */
+  approval?: string;
+}
+
+/** What a session may do now (SessionInfo.permissions). */
+export interface SessionPermissions {
+  /**
+   * The id of the permission it has. Absent when it is none of those Gasho knows (a permission profile, the granular
+   * approval policy, an external sandbox): `sandbox` and `approval` tell what it has then.
+   */
+  current?: string;
+  access: PermissionAccess;
+  /** PermissionOption.rank of the current one. */
+  rank?: Int;
+  /** Codex's sandbox policy, as it names it. */
+  sandbox?: string;
+  /** Codex's approval policy, as it names it. */
+  approval?: string;
+  /** What the agent calls the current one. */
+  label?: string;
+  /** What it can be changed to, the narrowest first. Absent when it cannot be changed: a chat, or a subtask. */
+  options?: PermissionOption[];
+}
+
 /** A permission Claude Code asks for before using a tool. */
 export interface PermissionRequestInfo {
   /** Given by gasho-daemon; answers name it. */
@@ -379,7 +451,7 @@ export interface PermissionRequestInfo {
   /**
    * What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests
    * a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that
-   * gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
+   * gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
    */
   always?: string;
   /**
@@ -414,6 +486,11 @@ export interface PermissionRequestInfo {
    * the rest, and from a gasho-daemon before it was added.
    */
   screen?: ScreenAsk;
+  /**
+   * A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The
+   * answers are "allow" (while the tab is at the site), "always" (this session) and "deny".
+   */
+  browser?: BrowserAsk;
 }
 
 /** Why a question can no longer be answered from Gasho: Claude Code asks it in the terminal. */
@@ -856,6 +933,69 @@ export interface MachineMemory {
 }
 
 /**
+ * A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is
+ * here: gasho-daemon never repeats an earlier value.
+ */
+export interface MonitorGpu {
+  /** The same GPU's in every sample: its PCI address on Linux ("0000:01:00.0", lowercase), "apple" on Apple silicon. */
+  id: string;
+  /** Up to 100 characters. */
+  name?: string;
+  vendor?: "nvidia" | "amd" | "intel" | "apple" | "other";
+  /** How busy it is, 0 to 100. */
+  usage?: number;
+  /** Its own memory, in bytes. */
+  memoryUsed?: Int;
+  memoryTotal?: Int;
+  /** The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read. */
+  clockMhz?: Int;
+  clockMaxMhz?: Int;
+  /**
+   * Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it
+   * takes an administrator. unsupported: this GPU, or its driver, does not tell it.
+   */
+  unreadable?: "driver" | "permission" | "unsupported";
+}
+
+/** A file system of a working server, in bytes. */
+export interface MonitorDisk {
+  /** Where it is mounted ("/"). Up to 100 characters. */
+  mount: string;
+  /** Its kind ("ext4", "apfs"). */
+  fs?: string;
+  total: Int;
+  used: Int;
+}
+
+/** A network interface of a working server. */
+export interface MonitorNet {
+  name: string;
+  rxBytesPerSec: Int;
+  txBytesPerSec: Int;
+}
+
+/**
+ * What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read
+ * is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.
+ */
+export interface MonitorSample {
+  /** When it was read (ms since the epoch, the working server's clock). */
+  at: Int;
+  /** `usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute. */
+  cpu?: { usage: number; cores?: number[]; load1?: number };
+  /** In bytes. `used` is MachineMemory.used. */
+  memory?: { total: Int; used: Int; swapTotal?: Int; swapUsed?: Int };
+  /** Up to 16. Absent: they could not be told; []: there is none. */
+  gpus?: MonitorGpu[];
+  /** The largest first, up to 8. Neither those in memory nor those over the network. */
+  disks?: MonitorDisk[];
+  /** What the physical disks read and write, all together. */
+  diskIo?: { readBytesPerSec: Int; writeBytesPerSec: Int };
+  /** What the physical interfaces receive and send: all together, and each (up to 8). */
+  net?: { rxBytesPerSec: Int; txBytesPerSec: Int; interfaces?: MonitorNet[] };
+}
+
+/**
  * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
  * (`qwen --acp`).
  */
@@ -879,8 +1019,8 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
  * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
- * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take
- * session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
+ * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, gasshoMode, plan, goal, orchestration: its
+ * sessions take session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
  * CatalogModel's of Claude Code).
  */
 export type AgentOperation =
@@ -889,6 +1029,7 @@ export type AgentOperation =
   | "ultracode"
   | "fast"
   | "simplify"
+  | "gasshoMode"
   | "plan"
   | "goal"
   | "orchestration"
@@ -990,7 +1131,8 @@ export interface OrchestrationCandidate extends OrchestrationModel {
  * A role as the person set it. With the name of one of gasho-daemon's own (OrchestrationDefaults.roles), what is given
  * replaces that of it, and what is absent stays; with another name it is a role of the person's, which needs
  * `candidates`. `candidates`: the models to give its work to, the best first. The effort level is the candidate's, else
- * the role's, else "recommended".
+ * the role's, else "recommended". An `effort` other than "recommended" without `candidates` also replaces those that
+ * gasho-daemon has for its own candidates of the role.
  *
  * @additionalProperties true
  */
@@ -1030,16 +1172,19 @@ export interface OrchestrationSettings {
 }
 
 /**
- * What gasho-daemon itself knows of the models and the roles. The effort level of each role is "recommended":
- * `recommended.effort` when the session that gives the subtask says none, and `recommended.hard` is what that session is
- * told to say for hard work. Without `recommended`, a subtask that is said none starts at its model's own.
+ * What gasho-daemon itself knows of the models and the roles. `commander`: as that of OrchestrationSettings, until the
+ * person chooses one (absent from an older gasho-daemon). The effort level of each role is "recommended", but for a
+ * candidate with one of its own: `recommended.effort` when the session that gives the subtask says none, and
+ * `recommended.hard` is what that session is told to say for hard work. Without `recommended`, a subtask that is said
+ * none starts at its model's own.
  */
 export interface OrchestrationDefaults {
+  commander?: { agent: AgentKind; account?: string; model?: string };
   models: OrchestrationProfile[];
   roles: {
     name: string;
     recommended?: { effort: OrchestrationLevel; hard?: OrchestrationLevel };
-    candidates: OrchestrationModel[];
+    candidates: OrchestrationCandidate[];
   }[];
   /** Absent from a gasho-daemon that goes by no usage limit. */
   limits?: { worker: Int; commander: Int };
@@ -1076,6 +1221,24 @@ export interface SessionHandoff {
   limit: OrchestrationLimit;
   /** The models that can take the work on now, the one to suggest first; none may be left. */
   candidates: OrchestrationModel[];
+}
+
+/** Whether to trust a folder in Claude Code and start the subtask that was given in it. */
+export interface TrustRequest {
+  /** Names it in session.trustFolder. What Claude Code points out of the folder is asked about anew when it changes. */
+  id: string;
+  /** The name of the subtask's session. */
+  name: string;
+  /** The folder, by its real path. */
+  folder: string;
+  /**
+   * What Claude Code pointed out of the folder as it asked (as it wrote it, in English, a paragraph each), such as the
+   * repository that is trusted with it and the permissions its settings allow in advance; empty when it did nothing of
+   * the sort.
+   */
+  warnings: string[];
+  /** When the person was first asked (ms since the epoch). */
+  at: Int;
 }
 
 /**
@@ -1245,6 +1408,26 @@ export interface SetupTool {
   identity?: GitIdentity;
 }
 
+/** The kind of a machine's OS. */
+export type MachineOs = "macos" | "linux" | "windows";
+
+/**
+ * The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows
+ * those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by
+ * the Gasho server to the browsers and the apps, never to a gasho-daemon.
+ */
+export interface MachineHost {
+  /**
+   * The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits,
+   * random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent
+   * when it could not be kept.
+   */
+  mark?: string;
+  os?: MachineOs;
+  /** What a Linux calls itself ("Ubuntu": NAME of its os-release). */
+  osName?: string;
+}
+
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
   /** Id issued when the machine was registered. */
@@ -1254,6 +1437,8 @@ export interface MachineInfo {
   connected: boolean;
   lastSeen: Int;
   daemonVersion?: string;
+  /** The machine it runs on, as it last told, also while it is offline. Absent from an older gasho-daemon or Gasho server. */
+  host?: MachineHost;
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
   /**
@@ -1319,6 +1504,11 @@ export interface MachineInfo {
   /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
   canPinSessions?: boolean;
   /**
+   * Whether gasho-daemon changes the permissions of a session of Codex (session.setPermissions, 4rtofl/Gasho.Epic#1842)
+   * and sends SessionInfo.permissions. Absent from an older one.
+   */
+  canSetPermissions?: boolean;
+  /**
    * Whether gasho-daemon takes plugin.request's `caller` and gives it to the part as call-context.caller
    * (4rtofl/Gasho.Epic#1176). Absent from an older one, which the Gasho server sends no call of a hub part
    * (daemons.call) to.
@@ -1341,6 +1531,11 @@ export interface MachineInfo {
   canLaunchG2rusl?: boolean;
   /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
   canBrowser?: boolean;
+  /**
+   * Whether gasho-daemon reads what the hardware monitor shows (monitor.watch, 4rtofl/Gasho.Epic#2234). Absent from an
+   * older one, and from an older Gasho server.
+   */
+  canMonitor?: boolean;
   /** Whether gasho-daemon takes session.launch's `browser`. Absent from an older one, which refuses a launch with it. */
   canLaunchBrowser?: boolean;
   /**
@@ -1767,6 +1962,8 @@ export interface ServerInfo {
    * says so while something is being written in it.
    */
   web?: string;
+  /** The machine it runs on: a working server whose `host` has the same mark is on it. Absent from an older one. */
+  host?: MachineHost;
   update: HubUpdateInfo;
   /** The agent a new session starts with, the same for every browser (absent from an older Gasho server: Claude Code). */
   defaultAgent?: AgentKind;
@@ -1903,6 +2100,61 @@ export interface PairResponse {
 export interface PairingCode {
   code: string;
   expiresAt: Int;
+}
+
+/**
+ * POST /api/handover, with the registration of the working server as `Authorization: Bearer <machineId>.<token>`: what
+ * gasho-daemon kept while the screens were connected to it directly, without a Gasho server (4rtofl/Gasho.Epic#2164),
+ * handed to the Gasho server it was registered with. The Gasho server keeps all of it or none, what it has already stays
+ * as it is, and the same one taken twice changes nothing more (Gasho.Hub's docs/direct-handover.md). A Gasho server
+ * without it answers 404, and gasho-daemon keeps what it has.
+ */
+export interface HandoverRequest {
+  /**
+   * The settings, by the keys the Gasho server keeps them under (its table meta), as it writes them: a key it does not
+   * take is left out.
+   */
+  meta: Record<string, string>;
+  /** The headings of the sidebar's worktrees, in their order (ServerInfo.headings). */
+  headings: WorktreeHeading[];
+  /** The heading each worktree of this working server was put under, by its folder (MachineInfo.worktreeHeadings). */
+  worktreeHeadings: Record<string, string>;
+  /** The names of its worktrees, by their folder (MachineInfo.worktreeNames). */
+  worktreeNames: Record<string, string>;
+  /** Absent while nobody has changed them. */
+  sidebarItems?: SidebarItemsPrefs;
+}
+
+/**
+ * POST /api/direct/register, answered by gasho-daemon on its direct way alone (daemon/src/direct): a screen connected
+ * directly has this working server registered with a Gasho server, by a code it made there for a working server, and what
+ * gasho-daemon kept handed to it.
+ */
+export interface DirectRegisterRequest {
+  /** The Gasho server's URL (http(s)://host:port). */
+  server: string;
+  /** Not needed when this working server is registered with `server` already: what is kept is handed over again. */
+  code?: string;
+  /** The working server's name; its host name without one. */
+  name?: string;
+  /** As `register --allow-http`: also over http to a public IP address. */
+  allowHttp?: boolean;
+}
+
+/**
+ * Response of POST /api/direct/register. Once `handedOver`, gasho-daemon closes its direct way and connects to the Gasho
+ * server. Otherwise `error` says why, the direct way stays open, and it may be asked again.
+ */
+export interface DirectRegisterResponse {
+  registered: boolean;
+  handedOver: boolean;
+  error?: string;
+  /**
+   * Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to
+   * find again what it keeps by it.
+   */
+  machine?: string;
+  machineBefore?: string;
 }
 
 /** A branch or tag that points at a commit. */
@@ -2114,6 +2366,11 @@ export interface SenjuInfo {
   version?: string;
   platform?: SenjuPlatform;
   /**
+   * The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and
+   * the apps, as `update`.
+   */
+  host?: MachineHost;
+  /**
    * Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server
    * recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
    */
@@ -2263,7 +2520,15 @@ export interface ScreenResult {
 
 // gasho-senju -> gasho-hub (over the WebSocket it connects with its device's token, as gasho-daemon does)
 export type SenjuToHub =
-  | { type: "hello"; deviceId: string; token: string; senjuVersion: string; platform: SenjuPlatform }
+  /** `host`: the machine it runs on. A Gasho server that does not know it passes it by. */
+  | {
+      type: "hello";
+      deviceId: string;
+      token: string;
+      senjuVersion: string;
+      platform: SenjuPlatform;
+      host?: MachineHost;
+    }
   /**
    * Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. `update`: as
    * SenjuInfo.update, from a gasho-senju that takes update (also one that cannot be updated: canUpdate false, with the
@@ -3762,6 +4027,12 @@ export type PluginCaller = "app" | "hub" | "daemon" | "automation";
 /** What a Gasho server takes beyond what every one does (hub.features). */
 export type HubFeature = "sessions.changed" | "plugin.hub";
 
+/**
+ * What an app takes beyond what every one does (features): "machine.sessions" (only the sessions that changed, rather
+ * than the whole machine), "session.trustFolder" (it shows SessionInfo.trustRequests, and sends what the person answers).
+ */
+export type AppFeature = "machine.sessions" | "session.trustFolder";
+
 /** A hub part to run (plugin.start). */
 export interface HubPartStart {
   plugin: string;
@@ -4125,6 +4396,12 @@ export type BrowserRefusalReason =
   | "noSession"
   | "failed";
 
+/** What a question with `browser` asks for (PermissionRequestInfo.browser). */
+export interface BrowserAsk {
+  /** Scheme, host (Punycode) and port only: "https://docs.example.com". */
+  site: string;
+}
+
 /** SessionInfo.browser: the session has a browser. */
 export interface SessionBrowser {
   tabs: Int;
@@ -4294,6 +4571,8 @@ export type DaemonToHub =
       canCancelInput?: boolean;
       /** Answers session.pin. */
       canPinSessions?: boolean;
+      /** Answers session.setPermissions, and sends SessionInfo.permissions. */
+      canSetPermissions?: boolean;
       /**
        * Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the
        * Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.
@@ -4372,6 +4651,12 @@ export type DaemonToHub =
       canReadFileEncodings?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
+      /** Takes session.launch's `browser`: the browser tools of a session's agent. */
+      canLaunchBrowser?: boolean;
+      /** Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234). */
+      canMonitor?: boolean;
+      /** The machine it runs on. A Gasho server that does not know it passes it by. */
+      host?: MachineHost;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -4462,6 +4747,12 @@ export type DaemonToHub =
    */
   | { type: "memory"; memory?: MachineMemory }
   /**
+   * What the hardware monitor read (4rtofl/Gasho.Epic#2234): every 2 seconds while monitor.set says `on`, and never
+   * otherwise. The Gasho server passes it on to the screens that watch this working server (machine.monitor), and keeps
+   * nothing of it.
+   */
+  | { type: "monitor"; sample: MonitorSample }
+  /**
    * The answer to usage.get: the plan's usage limits, or why they could not be read. `agent` and `account` are those of
    * usage.get, absent when it had none (the default account of Claude Code). Claude Code's limits are in `usage`,
    * Codex's in `codex`, Antigravity's in `antigravity`.
@@ -4525,8 +4816,22 @@ export type HubToDaemon =
    * this, and an older Gasho server does not send it, so it gets the whole list (sessions). 4rtofl/Gasho.Epic#927.
    */
   | { type: "hub.features"; features: HubFeature[] }
+  /**
+   * What the apps connected to the Gasho server take (features), each that any of them takes: sent after welcome, and
+   * whenever it changes as they connect, say it and leave. Without "session.trustFolder" no subtask waits for the
+   * person to trust its folder: it fails. gasho-daemon forgets it at each welcome; an older one ignores this, and an
+   * older Gasho server does not send it. 4rtofl/Gasho.Epic#2185.
+   */
+  | { type: "app.features"; features: AppFeature[] }
   /** Sends the whole list of sessions again (sessions): a Gasho server that could not apply a sessions.changed. */
   | { type: "sessions.get" }
+  /**
+   * Reads this working server for the hardware monitor and sends it (monitor), or stops both: whether a screen watches
+   * it (monitor.watch). Sent only to a gasho-daemon that says canMonitor, and may say again what it said before.
+   * gasho-daemon starts each connection with it off, and stops by itself when it loses the Gasho server.
+   * 4rtofl/Gasho.Epic#2234.
+   */
+  | { type: "monitor.set"; on: boolean }
   /**
    * What the working server's own launches of Claude Code (`gasho-daemon session launch`, which do not pass through the
    * Gasho server) start with: its default effort level and model (ServerInfo.defaultEffort, defaultModel). Sent after
@@ -4731,6 +5036,11 @@ export type HubToClient =
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
   | { type: "machine.memory"; machine: string; memory?: MachineMemory }
   /**
+   * What the hardware monitor read of a working server, to the screens that watch it only (monitor.watch), every 2
+   * seconds; without `sample`, none follows until it connects again: gasho-daemon went offline.
+   */
+  | { type: "machine.monitor"; machine: string; sample?: MonitorSample }
+  /**
    * The answer to token.days.get: the last year's tokens per day, by machine id. `reported`: a working server has told
    * its days (an older gasho-daemon does not).
    */
@@ -4825,6 +5135,12 @@ export type ClientToHub =
    * says it is sent every transcript.append, as is one connected again until it says it again.
    */
   | { type: "transcript.watch"; sessions: { machine: string; sessionId: string }[] }
+  /**
+   * The working server whose hardware monitor the page shows now (MachineInfo.canMonitor; one at a time), in place of
+   * the one it said before; without `machine`, none. Not answered: machine.monitor follows. Said again after connecting
+   * again. An older Gasho server does not answer this. 4rtofl/Gasho.Epic#2234.
+   */
+  | { type: "monitor.watch"; machine?: string }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**
@@ -4945,11 +5261,11 @@ export type ClientToHub =
    */
   | { type: "presence"; visible: boolean }
   /**
-   * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
-   * changed, rather than the whole machine). An older Gasho server ignores it. `beta`: the Beta features an app of
+   * What this page takes beyond what every page does, said when it connects. An older Gasho server ignores it, and a
+   * feature it does not know. `beta`: the Beta features an app of
    * before knows, which the Gasho server answers with beta; a new one does not say it.
    */
-  | { type: "features"; features: "machine.sessions"[]; beta?: string[] }
+  | { type: "features"; features: AppFeature[]; beta?: string[] }
   /** Sends the working server again with machine (a page that missed a machine.sessions). */
   | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
@@ -5000,10 +5316,11 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export type SwitchField = "model" | "effort" | "ultracode" | "fast" | "plan" | "goal" | "orchestration";
 
 /**
- * What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified
- * (session.input's `simplify`).
+ * What gasho-daemon can do with an input besides typing it: switch these, carry files, have the replies simplified
+ * (session.input's `simplify`), and put the session in the Gassho mode (session.input's and session.launch's
+ * `gasshoMode`).
  */
-export type InputFeature = SwitchField | "files" | "simplify";
+export type InputFeature = SwitchField | "files" | "simplify" | "gasshoMode";
 
 /** A model as Claude Code's /model picker names it on a working server ("Opus 5.5"; for "default", the model it stands for). */
 export interface ModelOption {
@@ -5062,6 +5379,8 @@ export type SessionCommand =
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
    * canLaunchTables: an older one refuses a session.launch with it.
+   * `browser`: give the session's agent the browser tools (IntegratedBrowser), kept as `tables` is. Absent, it is not
+   * given them. Only to a gasho-daemon that says canLaunchBrowser.
    * `g2rusl`: give the session G2RUSL, the interactive cards of a reply (g2_guide and g2_check, and the rule's paragraph
    * on them; 4rtofl/Gasho.Epic#1460), kept with it as `tables` is; from a screen that draws them (Gasho Canary). Absent,
    * it is not given them. Only to a gasho-daemon that says canLaunchG2rusl.
@@ -5069,6 +5388,8 @@ export type SessionCommand =
    * orchestration_* tools of Gasho's MCP server, and the rule on them), kept with the session as `tables` is; for Claude
    * Code, Codex and Antigravity. Absent, it is not given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says
    * canLaunchOrchestration: an older one refuses a session.launch with it.
+   * `gasshoMode`: start the session in the Gassho mode (session.input's `gasshoMode`). Absent, it is not in it. Only to
+   * a gasho-daemon whose `features` has it.
    */
   | {
       type: "session.launch";
@@ -5081,8 +5402,10 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      browser?: boolean;
       g2rusl?: boolean;
       orchestration?: boolean;
+      gasshoMode?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -5145,6 +5468,10 @@ export type SessionCommand =
    * interactive cards, and shorter texts (4rtofl/Gasho.Epic#1460). As it was when absent. It is this session's alone,
    * kept while it hibernates; a new session and a fork begin without it. What the agent is told is not shown as the
    * person's message. Only to an agent whose `operations` has it.
+   * `gasshoMode`: from this input on, the agent's replies have no emoji for decoration but one 🙏, where they ask
+   * something of the person (true), or are as they were before (false) (4rtofl/Gasho.Epic#2263). As it was when absent.
+   * It is this session's alone, kept while it hibernates and in its forks. What the agent is told is not shown as the
+   * person's message. Only to an agent whose `operations` has it.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -5158,6 +5485,7 @@ export type SessionCommand =
       ultracode?: boolean;
       fast?: boolean;
       simplify?: boolean;
+      gasshoMode?: boolean;
       plan?: boolean;
       goal?: boolean;
       orchestration?: boolean;
@@ -5193,6 +5521,14 @@ export type SessionCommand =
    */
   | { type: "session.pin"; sessionId: string; pinned: boolean }
   /**
+   * Changes how far a session of Codex started from Gasho goes without asking the person, keeping its conversation:
+   * `permission` is the id of one of its SessionInfo.permissions.options. It holds from the next turn on, also once the
+   * session is hibernated and brought back, and in its forks. Refused for a chat, a subtask, a session of another agent
+   * and an id the session does not offer. Only the person's choice on a screen sends this: no session, plugin or
+   * command of gasho-daemon does. Answered by a gasho-daemon that says canSetPermissions. 4rtofl/Gasho.Epic#1842.
+   */
+  | { type: "session.setPermissions"; sessionId: string; permission: string }
+  /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
    * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was. `account`:
    * the account the copy runs with (as session.launch's); the session's own when absent.
@@ -5205,6 +5541,13 @@ export type SessionCommand =
    * again for the same reason until the limit is reset. When the new session does not start, nothing changes.
    */
   | { type: "session.handoff"; sessionId: string; handoff: string; to?: OrchestrationModel }
+  /**
+   * The person's answer to one of a session's `trustRequests` (its id), taken once. With `trust`, Claude Code is told
+   * that they trust the folder and the subtask starts there, as it was given; when Claude Code points out something
+   * else of the folder by then, nothing is trusted, and they are asked again under another id. Without, it does not
+   * start, and the folder stays as it is. Only the person's press of a button sends this.
+   */
+  | { type: "session.trustFolder"; sessionId: string; trustRequest: string; trust: boolean }
   /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
@@ -5426,7 +5769,8 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create,
+   * session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the
+   * new session. automation.create,
    * automation.chat: the session of the automation's conversation; automation.run: the session started. session.input:
    * whether the input waits for the session to become idle; session.rename: whether `/rename` does.
    */

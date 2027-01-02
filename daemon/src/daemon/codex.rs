@@ -17,6 +17,7 @@ use gasho_protocol::{
 
 use super::{Daemon, every, spawn};
 use crate::codex::{StartedServers, start_codex_server, stop_codex_server};
+use crate::codex_permissions::NOT_CODEX;
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
@@ -28,7 +29,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
-use crate::util::js_len;
+use crate::util::{aside, js_len, shown};
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
@@ -124,7 +125,7 @@ pub(super) fn codex_parts(
                         let scope = format!("{scope}.scope");
                         let o = crate::util::Run::default();
                         if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
-                            log!("could not stop {scope} {}", e.message);
+                            log!("could not stop {scope} {}", e.logged());
                         }
                     }
                 })
@@ -224,6 +225,8 @@ pub(super) fn codex_parts(
                 .map(|d| d.reading.token_days.lock().unwrap().of(session_id))
                 .unwrap_or_default()
         }),
+        probe_sandbox: cfg!(target_os = "linux"),
+        sandbox_probe_timeout: crate::codex_sandbox::RPC_PROBE_TIMEOUT,
     })
 }
 
@@ -308,9 +311,37 @@ impl Daemon {
                     .answer(&session_id, &permission_id, decision, answers.as_deref());
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
+            // Of every session: one that is not Codex's is refused. Only a screen asks for it: neither the control socket
+            // (on_control), the tools of Gasho's MCP server nor a plugin has a way to.
+            H::SessionSetPermissions {
+                request_id,
+                session_id,
+                permission,
+            } => spawn(self, move |d| async move {
+                let r = d.set_permissions(&session_id, &permission).await;
+                reply(&d, request_id, r);
+            }),
             m => return Some(m),
         }
         None
+    }
+
+    /// session.setPermissions: changes the permissions of a session of Codex, over its app-server (codex_sessions.rs) or
+    /// codex-acp (antigravity.rs), to one of those it offers.
+    async fn set_permissions(&self, session_id: &str, permission: &str) -> CommandResult {
+        if self.codex.has(session_id) {
+            return self.codex.set_permissions(session_id, permission).await;
+        }
+        if let Some(acp) = self.acp_of(session_id) {
+            return acp.set_permissions(session_id, permission).await;
+        }
+        let started = self.managed().find(session_id).is_some();
+        let listed = self.state.lock().unwrap().tracked.contains_key(session_id);
+        error(if started || listed {
+            NOT_CODEX
+        } else {
+            crate::antigravity::NO_SESSION
+        })
     }
 
     /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` and on `model` if given (refused
@@ -459,7 +490,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of Codex over codex-acp {e}");
-                if e == crate::codex_acp::LOGIN {
+                if shown(&e) == crate::codex_acp::LOGIN {
                     spawn(self, |d| async move { d.refresh_codex().await });
                     return error(e);
                 }
@@ -530,7 +561,10 @@ impl Daemon {
         };
         match self.codex.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's thread {session_id} as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 CommandResult {
                     session_id: Some(fork_id),
                     ..result(true)
@@ -570,7 +604,10 @@ impl Daemon {
         };
         match self.codex_acp.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's session {session_id} over codex-acp as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's session {session_id} over codex-acp as \"{}\" ({fork_id})",
+                    aside(&checked)
+                );
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(fork_id),
@@ -655,7 +692,10 @@ impl Daemon {
                     }
                 }
                 Err(e) => {
-                    log!("could not open Codex's thread {thread_id} again over codex-acp {e}");
+                    log!(
+                        "could not open Codex's thread {thread_id} again over codex-acp {e}",
+                        e = aside(&e)
+                    );
                     error(e)
                 }
             };
@@ -721,6 +761,7 @@ impl Daemon {
             effort: switches.agent_effort.clone(),
             shell,
             simplify: switches.simplify,
+            gassho_mode: switches.gassho_mode,
             fast: switches.fast,
             plan: switches.plan,
             goal: switches.goal,
@@ -822,5 +863,5 @@ fn viewable_image(file: &Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

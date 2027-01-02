@@ -7,18 +7,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gasho_protocol::{
-    AgentDefault, AgentModel, BackgroundTaskKind, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo,
-    SessionInfoHibernation, SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction,
-    TranscriptEntryRole,
+    AgentDefault, AgentModel, BackgroundTaskKind, HookEvent, Int, PermissionAccess, PermissionDecision, QuestionAnswer,
+    SandboxProblemKind, SessionInfo, SessionInfoHibernation, SessionPermissions, SessionStatus, TranscriptBlock,
+    TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
-use super::fake::{FakeCodexAcp, MODELS, VERSION_LINE};
-use super::{CODEX, codex_acp_version_of, merge_models};
+use super::fake::{FakeCodexAcp, MODELS, Modes, VERSION_LINE};
+use super::{CODEX, ModeOption, codex_acp_version_of, merge_models, mode_rank, narrows, permissions_of, widens};
 use crate::acp_relay::tests::fake_launch_of;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, SandboxProbe};
+use crate::codex_permissions::{NOT_GIVEN, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK};
+use crate::codex_sandbox::Probed;
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
@@ -44,16 +47,21 @@ struct Setup {
     keep: Option<u64>,
     /// With the keys that the orchestration tools are given with (AgyOptions::screen_keys).
     keyed: bool,
+    /// What the sandbox of the sessions is probed with (AgyOptions::sandbox_probe), as on Linux.
+    sandbox: Option<Sandbox>,
 }
 
 impl Setup {
     fn new() -> Setup {
         // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
-        let dir = tempfile::Builder::new().prefix("gc").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("gc")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
-            cwd: std::fs::canonicalize(&cwd).unwrap().to_string_lossy().into_owned(),
+            cwd: gasho_os::fs::real_path(&cwd).unwrap().to_string_lossy().into_owned(),
             file: dir.path().join("codex-acp-sessions.json"),
             _dir: dir,
             acp: FakeCodexAcp::new(),
@@ -65,6 +73,7 @@ impl Setup {
             relays: PathBuf::new(),
             keep: None,
             keyed: false,
+            sandbox: None,
         };
         s.relays = s._dir.path().join("acp-relays").join("codex");
         s.sessions = s.make();
@@ -171,6 +180,7 @@ impl Setup {
                 }),
             }),
             resolve_account: None,
+            sandbox_probe: self.sandbox.as_ref().map(Sandbox::probe),
         })
     }
 
@@ -277,6 +287,7 @@ fn blank() -> AgyOptions {
         models_changed: Arc::new(|| {}),
         relay: None,
         resolve_account: None,
+        sandbox_probe: None,
     }
 }
 
@@ -771,7 +782,11 @@ async fn an_image_goes_as_an_image_and_a_file_as_a_resource_link() {
     assert_eq!(prompt[1]["type"], json!("resource_link"));
     assert_eq!(
         prompt[1]["uri"],
-        json!(format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd))
+        json!(if cfg!(windows) {
+            format!("file:///{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd.replace('\\', "/"))
+        } else {
+            format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd)
+        })
     );
     assert_eq!(prompt[1]["name"], json!("メモ 1.txt"));
     assert_eq!(prompt[2], json!({ "type": "text", "text": "見て" }));
@@ -970,8 +985,13 @@ async fn the_sessions_kept_come_back_hibernated_after_a_restart_and_open_again_w
 async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_the_next_message() {
     let s = Setup::new();
     let id = s.launch().await;
+    let line = if cfg!(windows) {
+        "(Get-Location).Path; echo おわり"
+    } else {
+        "pwd; echo おわり"
+    };
     let bang = AgyInput {
-        text: "!pwd; echo おわり".into(),
+        text: format!("!{line}"),
         shell: true,
         ..AgyInput::default()
     };
@@ -979,12 +999,10 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("<bash-stdout>"))).await;
     s.idle(&id).await;
     let texts = s.texts(&id);
-    assert!(texts.contains(&(
-        TranscriptEntryRole::User,
-        "<bash-input>pwd; echo おわり</bash-input>".into()
-    )));
+    assert!(texts.contains(&(TranscriptEntryRole::User, format!("<bash-input>{line}</bash-input>"))));
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
     let out = format!(
-        "<bash-stdout>{}\nおわり\n</bash-stdout><bash-stderr></bash-stderr>",
+        "<bash-stdout>{}{end}おわり{end}</bash-stdout><bash-stderr></bash-stderr>",
         s.cwd
     );
     assert!(texts.contains(&(TranscriptEntryRole::User, out.clone())), "{texts:?}");
@@ -996,7 +1014,7 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     let prompt = last_prompt(&s.acp);
     let text = prompt[0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("<bash-input>pwd; echo おわり</bash-input>\n"),
+        text.starts_with(&format!("<bash-input>{line}</bash-input>\n")),
         "{text}"
     );
     assert!(text.contains(&out), "{text}");
@@ -1245,7 +1263,7 @@ fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
 impl Setup {
     /// A folder inside the session's.
     fn inside(&self) -> String {
-        let sub = format!("{}/sub", self.cwd);
+        let sub = format!("{}{}sub", self.cwd, std::path::MAIN_SEPARATOR);
         std::fs::create_dir_all(&sub).unwrap();
         sub
     }
@@ -1853,6 +1871,27 @@ async fn while_replies_are_to_be_simple_a_note_goes_to_codex_acp_after_the_messa
     assert_eq!(last_prompt(&s.acp).len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#651
+#[tokio::test]
+async fn the_fork_of_a_session_over_codex_acp_in_the_gassho_mode_is_in_it_too() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let on = AgyInput {
+        gassho_mode: Some(true),
+        ..input("一つめ")
+    };
+    let note = json!(crate::gassho_mode::note_on());
+    assert!(s.sessions.input(&id, on, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    s.idle(&id).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(s.said_by(&fork, TranscriptEntryRole::User), ["一つめ"]);
+    s.send(&fork, "二つめ").await;
+    until(|| s.texts(&fork).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(last_prompt(&s.acp)[1]["text"], note);
+}
+
 // 4rtofl/Gasho.Daemon#530.
 #[tokio::test]
 async fn a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again() {
@@ -1867,4 +1906,993 @@ async fn a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_sta
         assert_eq!(s.events().iter().filter(|(e, _)| e == "StopFailure").count(), 1);
     }
     assert_eq!(s.acp.received("session/prompt").len(), 1);
+}
+
+// ---- the permissions (session.setPermissions; 4rtofl/Gasho.Epic#1842) ----
+
+/// The permission profile of the person's that the stand-in offers among the modes of Modes::Grouped.
+const PROFILE: &str = "permission-profile:custom";
+
+fn mode(id: &str, name: &str) -> ModeOption {
+    ModeOption {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn offered(p: &SessionPermissions) -> Vec<&str> {
+    let options = p.options.as_deref().unwrap_or_default();
+    options.iter().map(|o| o.id.as_str()).collect()
+}
+
+#[test]
+fn the_permissions_over_codex_acp_are_its_modes_from_the_narrowest_and_a_profile_of_the_persons_last() {
+    for (mode, rank) in [
+        ("read-only", Some(0)),
+        ("default", Some(1)),
+        ("workspace-write", Some(2)),
+        ("agent", Some(3)),
+        ("agent-full-access", Some(4)),
+        ("full-access", Some(4)),
+        (PROFILE, None),
+        ("external-sandbox", None),
+        ("", None),
+    ] {
+        assert_eq!(mode_rank(mode), rank, "{mode}");
+    }
+    let options = [
+        mode("agent-full-access", "Full Access"),
+        mode(PROFILE, "custom"),
+        mode("read-only", "Read Only"),
+        mode("workspace-write", ""),
+    ];
+    let p = permissions_of(Some("workspace-write"), &options, true);
+    assert_eq!(
+        offered(&p),
+        ["read-only", "workspace-write", "agent-full-access", PROFILE]
+    );
+    let all = p.options.as_ref().unwrap();
+    assert_eq!(
+        (all[2].label.as_deref(), all[2].access, all[2].rank),
+        (Some("Full Access"), PermissionAccess::Auto, Some(Int(4)))
+    );
+    // What a profile allows is not known: it has no rank, and is told as the narrowest.
+    assert_eq!(
+        (all[3].label.as_deref(), all[3].access, all[3].rank),
+        (Some("custom"), PermissionAccess::Read, None)
+    );
+    assert_eq!(
+        (p.current.as_deref(), p.access, p.rank, p.label),
+        (Some("workspace-write"), PermissionAccess::Edit, Some(Int(2)), None)
+    );
+    // Not to be changed: told, and nothing is offered.
+    let fixed = permissions_of(Some("read-only"), &options, false);
+    assert_eq!((fixed.options, fixed.label.as_deref()), (None, Some("Read Only")));
+    assert_eq!(permissions_of(Some("agent"), &[], true).options, None);
+}
+
+#[test]
+fn a_mode_narrows_or_widens_another_only_when_that_is_known() {
+    for (now, then, narrower, wider) in [
+        ("agent", "read-only", true, false),
+        ("agent-full-access", "agent", true, false),
+        ("agent", "agent", false, false),
+        ("agent-full-access", "full-access", false, false),
+        ("read-only", "agent", false, true),
+        ("agent", "agent-full-access", false, true),
+        // Whatever a profile allows, it is no less than reading.
+        ("read-only", PROFILE, false, true),
+        ("agent", PROFILE, false, false),
+        (PROFILE, "agent-full-access", false, false),
+        (PROFILE, "read-only", false, false),
+        (PROFILE, PROFILE, false, false),
+    ] {
+        assert_eq!(narrows(Some(now), then), narrower, "{now} {then}");
+        assert_eq!(widens(now, then), wider, "{now} {then}");
+    }
+    assert!(!narrows(None, "read-only"));
+}
+
+impl Setup {
+    /// With the modes of `modes`.
+    fn offering(modes: Modes) -> Setup {
+        let s = Setup::new();
+        s.acp.world.lock().unwrap().modes = modes;
+        s
+    }
+
+    fn permissions(&self, id: &str) -> SessionPermissions {
+        self.info(id).permissions.unwrap()
+    }
+
+    fn current(&self, id: &str) -> Option<String> {
+        self.permissions(id).current
+    }
+
+    async fn permit(&self, id: &str, permission: &str) {
+        let r = self.sessions.set_permissions(id, permission).await;
+        assert!(r.ok && r.warning.is_none(), "{permission}: {r:?}");
+    }
+
+    /// Why it is not changed.
+    async fn not_permitted(&self, id: &str, permission: &str) -> String {
+        let r = self.sessions.set_permissions(id, permission).await;
+        assert!(!r.ok, "{permission}: {r:?}");
+        r.error.unwrap()
+    }
+
+    /// The mode codex-acp has the session in.
+    fn mode(&self, id: &str) -> Option<String> {
+        self.acp.thread(id).unwrap().mode
+    }
+
+    /// The modes it was asked to put a session in, and the prompts it was sent, in order.
+    fn asked(&self) -> Vec<String> {
+        let w = self.acp.world.lock().unwrap();
+        let word = |m: &Value| match m["method"].as_str()? {
+            "session/prompt" => Some("prompt".to_string()),
+            "session/set_config_option" if m["params"]["configId"] == "mode" => {
+                m["params"]["value"].as_str().map(String::from)
+            }
+            _ => None,
+        };
+        w.received.iter().filter_map(word).collect()
+    }
+
+    /// Another client puts the session in `mode`, which codex-acp tells in an update of `kind`.
+    fn put_elsewhere(&self, id: &str, mode: &str, kind: &str) {
+        let config = self.acp.put_elsewhere(id, mode);
+        let update = match kind {
+            "current_mode_update" => json!({ "sessionUpdate": kind, "currentModeId": mode }),
+            _ => json!({ "sessionUpdate": kind, "configOptions": config }),
+        };
+        self.sessions.on_test_update(id, update);
+    }
+
+    fn refuse_mode(&self, mode: Option<&str>) {
+        self.acp.world.lock().unwrap().refuse_mode = mode.map(String::from);
+    }
+
+    async fn plan(&self, id: &str, on: bool, text: &str) {
+        let switch = AgySwitch {
+            plan: Some(on),
+            ..AgySwitch::default()
+        };
+        let r = self.sessions.input(id, input(text), &switch).await;
+        assert!(r.ok && r.unapplied.is_none(), "{r:?}");
+        let reply = format!("応答：{text}");
+        until(|| self.texts(id).iter().any(|(_, t)| t.starts_with(&reply))).await;
+        self.idle(id).await;
+    }
+
+    /// What is kept of the session in the file.
+    fn kept(&self, id: &str) -> Value {
+        let all: Value = serde_json::from_str(&std::fs::read_to_string(&self.file).unwrap()).unwrap();
+        let all = all.as_array().unwrap();
+        all.iter().find(|s| s["sessionId"] == id).cloned().unwrap()
+    }
+
+    /// The file cannot be written while this folder is where it is written first.
+    async fn in_the_way(&self) -> PathBuf {
+        let dir = self.file.with_extension("json.tmp");
+        // Once what is being written is.
+        until(|| std::fs::create_dir(&dir).is_ok()).await;
+        dir
+    }
+}
+
+// 3
+#[tokio::test]
+async fn the_permissions_of_a_session_over_codex_acp_are_changed_to_any_it_offers_and_its_conversation_goes_on() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    let p = s.permissions(&id);
+    assert_eq!(
+        offered(&p),
+        ["read-only", "workspace-write", "agent", "agent-full-access", PROFILE]
+    );
+    assert_eq!(
+        (p.current.as_deref(), p.label.as_deref(), p.access),
+        (Some("agent"), Some("Auto review"), PermissionAccess::Edit)
+    );
+    for (permission, access) in [
+        ("workspace-write", Access::Edit),
+        ("agent-full-access", Access::Auto),
+        ("read-only", Access::Read),
+        (PROFILE, Access::Read),
+    ] {
+        s.permit(&id, permission).await;
+        assert_eq!(
+            s.acp.params("session/set_config_option").last(),
+            Some(&json!({ "sessionId": id, "configId": "mode", "value": permission }))
+        );
+        assert_eq!(s.mode(&id).as_deref(), Some(permission));
+        assert_eq!(s.current(&id).as_deref(), Some(permission));
+        assert_eq!(s.sessions.access(&id), access, "{permission}");
+        assert_eq!(s.kept(&id)["chosenMode"], permission);
+    }
+    s.answered(&id, "二つめ").await;
+    assert_eq!(s.said_by(&id, TranscriptEntryRole::User), ["一つめ", "二つめ"]);
+    assert_eq!(s.acp.params("session/new").len(), 1);
+    assert!(s.acp.params("session/load").is_empty());
+}
+
+// 4
+#[tokio::test]
+async fn a_permission_codex_acp_does_not_offer_the_session_is_refused_and_it_is_asked_nothing() {
+    let s = Setup::offering(Modes::WithPlan);
+    let id = s.launch().await;
+    for wrong in ["workspace-write", "plan", "full-access", PROFILE, "Agent", "agent ", ""] {
+        assert_eq!(s.not_permitted(&id, wrong).await, NOT_OFFERED, "{wrong}");
+    }
+    assert!(!offered(&s.permissions(&id)).contains(&"plan"));
+    assert_eq!(
+        s.not_permitted("019b0000-0000-7000-8000-999999999999", "read-only")
+            .await,
+        crate::antigravity::NO_SESSION
+    );
+    assert!(s.asked().is_empty());
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+}
+
+// 4
+#[tokio::test]
+async fn the_permissions_of_a_chat_and_of_a_subtask_over_codex_acp_show_but_are_not_changed() {
+    let s = Setup::offering(Modes::Grouped);
+    let chat = s.launch_with(None, true).await;
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            elsewhere: false,
+            base: Some("c0ffee".into()),
+            commander: false,
+        }),
+        ..StartOptions::default()
+    };
+    let (subtask, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    let asked = s.asked();
+    for (id, why) in [(&chat, OF_CHAT), (&subtask, OF_SUBTASK)] {
+        let p = s.permissions(id);
+        assert!(p.current.is_some() && p.options.is_none(), "{p:?}");
+        assert_eq!(s.not_permitted(id, "read-only").await, why);
+        assert_eq!(s.not_permitted(id, "agent-full-access").await, why);
+    }
+    assert_eq!(s.asked(), asked);
+}
+
+// 3
+#[tokio::test]
+async fn plan_and_the_permissions_of_a_session_over_codex_acp_leave_each_other_as_they_are() {
+    let mut s = Setup::offering(Modes::Grouped);
+    s.acp.world.lock().unwrap().forgets_modes = true;
+    let id = s.launch().await;
+    let plans = |s: &Setup, id: &str| (s.acp.thread(id).unwrap().plan, s.info(id).plan);
+    s.plan(&id, true, "計画して").await;
+    assert_eq!(plans(&s, &id), (true, Some(true)));
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    // Changed in Plan: at once, and it stays in Plan.
+    s.permit(&id, "workspace-write").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("workspace-write"));
+    assert_eq!(plans(&s, &id), (true, Some(true)));
+    // Both are there again once it is opened again, also by a gasho-daemon that started again.
+    s.sessions.hibernate_idle(0).await;
+    s.answered(&id, "続けて").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("workspace-write"));
+    assert_eq!(plans(&s, &id), (true, Some(true)));
+    s.restart().await;
+    s.answered(&id, "まだ続けて").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("workspace-write"));
+    assert_eq!(plans(&s, &id), (true, Some(true)));
+    // Out of Plan, it is in what was chosen.
+    s.plan(&id, false, "進めて").await;
+    assert_eq!(plans(&s, &id), (false, None));
+    assert_eq!(s.current(&id).as_deref(), Some("workspace-write"));
+    assert_eq!(s.mode(&id).as_deref(), Some("workspace-write"));
+}
+
+// 3
+#[tokio::test]
+async fn permissions_chosen_while_plan_is_the_sessions_mode_go_before_those_it_had_once_it_leaves_plan() {
+    let s = Setup::offering(Modes::WithPlan);
+    let id = s.launch().await;
+    s.plan(&id, true, "計画して").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("plan"));
+    // What it goes back to shows, not Plan.
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    s.permit(&id, "read-only").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("plan"));
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    s.answered(&id, "続けて").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("plan"));
+    s.plan(&id, false, "進めて").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    // Codex leaves Plan by itself, for a mode of its own: what was chosen is set before the next input.
+    s.plan(&id, true, "また計画して").await;
+    s.sessions.on_test_update(
+        &id,
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "agent" }),
+    );
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    s.answered(&id, "まだ進めて").await;
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    let asked = s.asked();
+    assert_eq!(asked[asked.len() - 2..], ["read-only", "prompt"]);
+}
+
+// 2
+#[tokio::test]
+async fn the_permissions_chosen_are_given_to_a_session_over_codex_acp_before_anything_is_sent_to_it_again() {
+    let mut s = Setup::offering(Modes::Grouped);
+    s.acp.world.lock().unwrap().forgets_modes = true;
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.permit(&id, PROFILE).await;
+    s.sessions.hibernate_idle(0).await;
+    // It shows what it goes on with, and what it can be changed to.
+    assert_eq!(s.current(&id).as_deref(), Some(PROFILE));
+    assert_eq!(offered(&s.permissions(&id)).len(), 5);
+    s.answered(&id, "二つめ").await;
+    assert_eq!(s.asked(), ["prompt", PROFILE, PROFILE, "prompt"]);
+    s.restart().await;
+    assert_eq!(s.current(&id).as_deref(), Some(PROFILE));
+    assert_eq!(offered(&s.permissions(&id)).len(), 5);
+    s.answered(&id, "三つめ").await;
+    assert_eq!(s.asked()[4..], [PROFILE, "prompt"]);
+    assert_eq!(s.mode(&id).as_deref(), Some(PROFILE));
+}
+
+// 2
+#[tokio::test]
+async fn a_session_over_codex_acp_that_cannot_be_given_its_permissions_is_not_opened_again_until_it_can() {
+    let s = Setup::offering(Modes::Grouped);
+    s.acp.world.lock().unwrap().forgets_modes = true;
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.permit(&id, "read-only").await;
+    s.sessions.hibernate_idle(0).await;
+    s.refuse_mode(Some("read-only"));
+    let closed = s.acp.world.lock().unwrap().closed.len();
+    s.send(&id, "二つめ").await;
+    until(|| s.info(&id).resume_error.is_some()).await;
+    let why = s.info(&id).resume_error.unwrap();
+    assert!(why.contains("選ばれている権限（read-only）"), "{why}");
+    until(|| s.acp.world.lock().unwrap().closed.len() > closed).await;
+    until(|| s.info(&id).hibernation == Some(SessionInfoHibernation::Hibernated)).await;
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    assert_eq!(s.acp.params("session/prompt").len(), 1);
+    // What was said waits, and is sent once it has them.
+    s.refuse_mode(None);
+    s.sessions.wake(&id);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
+    assert_eq!(s.info(&id).resume_error, None);
+}
+
+// 2
+#[tokio::test]
+async fn the_permissions_of_a_hibernated_session_over_codex_acp_are_changed_only_once_they_are_written() {
+    let mut s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.sessions.hibernate_idle(0).await;
+    s.permit(&id, "agent-full-access").await;
+    assert_eq!(s.kept(&id)["chosenMode"], "agent-full-access");
+    assert_eq!(s.sessions.access(&id), Access::Auto);
+    let way = s.in_the_way().await;
+    let why = s.not_permitted(&id, "read-only").await;
+    assert!(why.contains("保存できなかったため"), "{why}");
+    assert_eq!(s.current(&id).as_deref(), Some("agent-full-access"));
+    assert_eq!(s.sessions.access(&id), Access::Auto);
+    assert_eq!(s.kept(&id)["chosenMode"], "agent-full-access");
+    std::fs::remove_dir(way).unwrap();
+    s.permit(&id, "read-only").await;
+    assert_eq!(s.sessions.access(&id), Access::Read);
+    // Nothing was asked of codex-acp yet.
+    assert_eq!(s.asked(), ["prompt"]);
+    s.restart().await;
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    s.answered(&id, "二つめ").await;
+    assert_eq!(s.asked(), ["prompt", "read-only", "prompt"]);
+}
+
+// 2
+#[tokio::test]
+async fn permissions_that_hold_but_could_not_be_written_are_said_to_be_so() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    let way = s.in_the_way().await;
+    let r = s.sessions.set_permissions(&id, "read-only").await;
+    assert!(r.ok, "{r:?}");
+    assert!(r.warning.unwrap().contains("保存できませんでした"));
+    assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
+    std::fs::remove_dir(way).unwrap();
+}
+
+// 2, 3
+#[tokio::test]
+async fn the_fork_of_a_session_over_codex_acp_has_its_permissions_or_is_not_made() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    // Nothing chosen: the copy is in the mode codex-acp makes it in.
+    let plain = s.sessions.fork(&id, "そのまま", None).await.unwrap();
+    assert_eq!(s.mode(&plain), None);
+    for permission in [PROFILE, "read-only"] {
+        s.permit(&id, permission).await;
+        let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+        assert_eq!(s.mode(&fork).as_deref(), Some(permission));
+        assert_eq!(s.current(&fork).as_deref(), Some(permission));
+        // As chosen for the copy: it is given them again too.
+        assert_eq!(s.kept(&fork)["chosenMode"], permission);
+    }
+    let sessions = s.sessions.sessions().len();
+    s.refuse_mode(Some("read-only"));
+    let why = s.sessions.fork(&id, "写し", None).await.unwrap_err();
+    assert!(crate::util::shown(&why).contains("フォークしていません"), "{why}");
+    assert_eq!(s.sessions.sessions().len(), sessions);
+    let (_, made) = s.acp.world.lock().unwrap().forked.last().cloned().unwrap();
+    assert!(s.acp.world.lock().unwrap().closed.contains(&made));
+    // The session itself goes on.
+    s.answered(&id, "二つめ").await;
+}
+
+// 2
+#[tokio::test]
+async fn an_input_waits_for_the_permissions_of_the_session_over_codex_acp_that_are_being_changed() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    s.acp.world.lock().unwrap().mode_gate = Some(gate.clone());
+    let change = {
+        let (sessions, id) = (s.sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.set_permissions(&id, "read-only").await })
+    };
+    until(|| s.asked() == ["read-only"]).await;
+    let said = {
+        let (sessions, id) = (s.sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.input(&id, input("一つめ"), &AgySwitch::default()).await })
+    };
+    until(|| s.info(&id).pending_inputs.is_some()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(s.asked(), ["read-only"], "it was sent before it was narrowed");
+    gate.notify_one();
+    assert!(change.await.unwrap().ok);
+    assert!(said.await.unwrap().ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    assert_eq!(s.asked(), ["read-only", "prompt"]);
+}
+
+// 2
+#[tokio::test]
+async fn nothing_is_sent_to_a_session_over_codex_acp_that_was_to_be_narrowed_before_it_is() {
+    let mut s = Setup::relayed(None);
+    s.acp.world.lock().unwrap().modes = Modes::Grouped;
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    // Widened in vain: it goes on as it was.
+    s.refuse_mode(Some("agent-full-access"));
+    let why = s.not_permitted(&id, "agent-full-access").await;
+    assert!(why.contains("権限を変えられませんでした"), "{why}");
+    s.answered(&id, "二つめ").await;
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    assert_eq!(s.acp.params("session/prompt").len(), 2);
+
+    s.refuse_mode(Some("read-only"));
+    s.not_permitted(&id, "read-only").await;
+    // It shows what it has.
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    let refused = |s: &Setup| s.texts(&id).iter().filter(|(_, t)| t.contains(NOT_NARROWED)).count();
+    s.send(&id, "三つめ").await;
+    until(|| refused(&s) == 1).await;
+    // Nor does the next gasho-daemon, which goes on with the session that runs in its relay.
+    s.restart().await;
+    assert!(s.info(&id).hibernation.is_none());
+    s.send(&id, "四つめ").await;
+    until(|| refused(&s) == 2).await;
+    assert_eq!(s.acp.params("session/prompt").len(), 2);
+
+    s.refuse_mode(None);
+    s.answered(&id, "五つめ").await;
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    let asked = s.asked();
+    assert_eq!(asked[asked.len() - 2..], ["read-only", "prompt"]);
+}
+
+// 2, 3
+#[tokio::test]
+async fn a_session_over_codex_acp_put_in_another_mode_elsewhere_is_not_put_back_in_one_that_goes_further() {
+    for kind in ["current_mode_update", "config_option_update"] {
+        let s = Setup::offering(Modes::Grouped);
+        s.acp.world.lock().unwrap().forgets_modes = true;
+        let id = s.launch().await;
+        s.answered(&id, "一つめ").await;
+        s.permit(&id, "agent-full-access").await;
+        s.put_elsewhere(&id, "read-only", kind);
+        assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+        // Written at once: a gasho-daemon that starts again reads it.
+        until(|| s.kept(&id)["chosenMode"] == "read-only").await;
+        s.sessions.hibernate_idle(0).await;
+        assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+        assert_eq!(s.sessions.access(&id), Access::Read);
+        s.answered(&id, "二つめ").await;
+        assert_eq!(s.mode(&id).as_deref(), Some("read-only"), "{kind}");
+        let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+        assert_eq!(s.mode(&fork).as_deref(), Some("read-only"), "{kind}");
+
+        // Put in one that goes further, it has that until it is opened again.
+        s.put_elsewhere(&id, "agent-full-access", kind);
+        assert_eq!(s.current(&id).as_deref(), Some("agent-full-access"));
+        s.sessions.hibernate_idle(0).await;
+        s.answered(&id, "三つめ").await;
+        assert_eq!(s.mode(&id).as_deref(), Some("read-only"), "{kind}");
+
+        // Which of these goes further is not known: it stays in the one it was put in last.
+        s.permit(&id, "agent").await;
+        s.put_elsewhere(&id, PROFILE, kind);
+        s.sessions.hibernate_idle(0).await;
+        s.answered(&id, "四つめ").await;
+        assert_eq!(s.mode(&id).as_deref(), Some(PROFILE), "{kind}");
+    }
+}
+
+// 2
+#[tokio::test]
+async fn a_change_codex_acp_did_not_take_is_not_made_any_more_once_the_session_is_narrower_elsewhere() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.permit(&id, "agent-full-access").await;
+    s.refuse_mode(Some("agent"));
+    s.not_permitted(&id, "agent").await;
+    s.put_elsewhere(&id, "read-only", "config_option_update");
+    s.refuse_mode(None);
+    s.answered(&id, "一つめ").await;
+    assert_eq!(s.asked(), ["agent-full-access", "agent", "prompt"]);
+    assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
+}
+
+// 2, 3
+#[tokio::test]
+async fn what_codex_acp_tells_of_the_changes_made_here_leaves_what_was_chosen() {
+    let s = Setup::offering(Modes::Grouped);
+    {
+        let mut w = s.acp.world.lock().unwrap();
+        w.tells_options = true;
+        w.forgets_modes = true;
+    }
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    for permission in ["read-only", PROFILE, "agent", "read-only", "agent-full-access"] {
+        s.permit(&id, permission).await;
+        assert_eq!(s.current(&id).as_deref(), Some(permission));
+        assert_eq!(s.kept(&id)["chosenMode"], permission);
+    }
+    s.plan(&id, true, "計画して").await;
+    s.plan(&id, false, "進めて").await;
+    assert_eq!(s.current(&id).as_deref(), Some("agent-full-access"));
+    s.sessions.hibernate_idle(0).await;
+    s.answered(&id, "二つめ").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("agent-full-access"));
+    // The copy tells first of the mode it was made in.
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(s.mode(&fork).as_deref(), Some("agent-full-access"));
+    assert_eq!(s.current(&fork).as_deref(), Some("agent-full-access"));
+    assert_eq!(s.kept(&fork)["chosenMode"], "agent-full-access");
+}
+
+// 2
+#[tokio::test]
+async fn the_fork_of_a_session_over_codex_acp_has_none_of_the_permissions_that_could_not_be_written() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.permit(&id, "read-only").await;
+    s.sessions.hibernate_idle(0).await;
+    let way = s.in_the_way().await;
+    // Written only once it may be: the session is forked meanwhile.
+    let saves = s.sessions.no_test_saves().await;
+    let change = {
+        let (sessions, id) = (s.sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.set_permissions(&id, "agent-full-access").await })
+    };
+    until(|| s.sessions.test_permitting(&id)).await;
+    let fork = {
+        let (sessions, id) = (s.sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.fork(&id, "写し", None).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // No one sees them before they are written.
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+    assert_eq!(s.sessions.access(&id), Access::Read);
+    assert!(s.acp.params("session/fork").is_empty());
+    drop(saves);
+    assert!(!change.await.unwrap().ok);
+    let fork = fork.await.unwrap().unwrap();
+    assert_eq!(s.mode(&fork).as_deref(), Some("read-only"));
+    for id in [&id, &fork] {
+        assert_eq!(s.current(id).as_deref(), Some("read-only"));
+        assert_eq!(s.sessions.access(id), Access::Read);
+    }
+    std::fs::remove_dir(way).unwrap();
+}
+
+// 2
+#[tokio::test]
+async fn a_mode_refused_to_a_session_whose_own_cannot_be_compared_with_it_is_not_asked_for_again() {
+    let s = Setup::offering(Modes::Grouped);
+    let id = s.launch().await;
+    s.permit(&id, PROFILE).await;
+    for permission in ["agent-full-access", "read-only"] {
+        s.refuse_mode(Some(permission));
+        let why = s.not_permitted(&id, permission).await;
+        assert!(why.contains("権限を変えられませんでした"), "{why}");
+        assert_eq!(s.kept(&id)["chosenMode"], PROFILE);
+    }
+    // codex-acp would take them now: it is not asked to, and the input is sent.
+    s.refuse_mode(None);
+    s.answered(&id, "一つめ").await;
+    assert_eq!(s.asked(), [PROFILE, "agent-full-access", "read-only", "prompt"]);
+    assert_eq!(s.mode(&id).as_deref(), Some(PROFILE));
+}
+
+// 2, 3
+#[tokio::test]
+async fn what_was_chosen_in_plan_is_asked_for_once_when_codex_leaves_plan_by_itself() {
+    let s = Setup::offering(Modes::WithPlan);
+    let id = s.launch().await;
+    s.plan(&id, true, "計画して").await;
+    s.permit(&id, "agent-full-access").await;
+    // Back in the mode it had before Plan, it is to have what was chosen since. Refused, that is said once.
+    s.refuse_mode(Some("agent-full-access"));
+    s.put_elsewhere(&id, "agent", "current_mode_update");
+    s.send(&id, "二つめ").await;
+    let refused = || s.texts(&id).iter().filter(|(_, t)| t.contains(NOT_GIVEN)).count();
+    until(|| refused() == 1).await;
+    s.refuse_mode(None);
+    s.answered(&id, "三つめ").await;
+    assert_eq!(s.asked(), ["plan", "prompt", "agent-full-access", "prompt"]);
+    assert_eq!(s.current(&id).as_deref(), Some("agent"));
+    assert_eq!(refused(), 1);
+
+    s.plan(&id, true, "また計画して").await;
+    s.permit(&id, "agent-full-access").await;
+    s.put_elsewhere(&id, "agent", "current_mode_update");
+    s.answered(&id, "四つめ").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("agent-full-access"));
+    // In a narrower one than it had before Plan, it stays.
+    s.plan(&id, true, "もう一度計画して").await;
+    s.put_elsewhere(&id, "read-only", "current_mode_update");
+    s.answered(&id, "五つめ").await;
+    assert_eq!(s.mode(&id).as_deref(), Some("read-only"));
+    assert_eq!(s.current(&id).as_deref(), Some("read-only"));
+}
+
+// 2, 3
+#[tokio::test]
+async fn what_was_chosen_in_plan_is_still_to_be_set_when_the_mode_it_was_left_for_is_told_of_again() {
+    for (then, asked, mode) in [
+        ("agent", &["agent-full-access", "prompt"][..], "agent-full-access"),
+        // Another mode than that is one it was put in elsewhere.
+        ("read-only", &["prompt"], "read-only"),
+    ] {
+        let s = Setup::offering(Modes::WithPlan);
+        let id = s.launch().await;
+        s.plan(&id, true, "計画して").await;
+        s.permit(&id, "agent-full-access").await;
+        s.put_elsewhere(&id, "agent", "current_mode_update");
+        s.put_elsewhere(&id, then, "config_option_update");
+        s.put_elsewhere(&id, then, "current_mode_update");
+        assert_eq!(s.current(&id).as_deref(), Some(then));
+        s.answered(&id, "進めて").await;
+        assert_eq!(s.asked()[2..], *asked, "{then}");
+        assert_eq!(s.mode(&id).as_deref(), Some(mode));
+        assert_eq!(s.current(&id).as_deref(), Some(mode));
+    }
+}
+
+// 2, 3
+#[tokio::test]
+async fn a_session_first_seen_in_plan_is_not_widened_when_it_leaves_it_for_a_narrower_mode() {
+    for (chosen, left_for, asked) in [
+        ("agent-full-access", "read-only", &["prompt"][..]),
+        // For one that goes further than what was chosen, it is narrowed.
+        ("read-only", "agent", &["read-only", "prompt"]),
+    ] {
+        let s = Setup::offering(Modes::WithPlan);
+        s.acp.add_thread(
+            OLD,
+            &s.cwd,
+            None,
+            "2026-12-19T10:00:00Z",
+            &[("user", "前の会話"), ("agent", "はい")],
+        );
+        // What it was in before Plan, Gasho does not know.
+        s.acp.put_elsewhere(OLD, "plan");
+        s.sessions.history_as(&s.cwd, false, None).await;
+        let id = s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+        s.permit(&id, chosen).await;
+        assert!(s.asked().is_empty());
+        s.put_elsewhere(&id, left_for, "current_mode_update");
+        s.answered(&id, "進めて").await;
+        assert_eq!(s.asked(), asked, "{chosen}");
+        assert_eq!(s.mode(&id).as_deref(), Some("read-only"), "{chosen}");
+        assert_eq!(s.current(&id).as_deref(), Some("read-only"), "{chosen}");
+    }
+}
+
+// ---- whether the sandbox starts (4rtofl/Gasho.Epic#1841) ----
+
+const DENIED: &str = "bwrap: setting up uid map: Permission denied";
+
+/// What a probe asked: (the sandbox_mode, the folder, the account).
+type Asked = (&'static str, String, Option<String>);
+
+/// A stand-in for `codex sandbox`: each probe waits until the test answers it.
+#[derive(Clone, Default)]
+struct Sandbox {
+    /// The probes, in order, and how to answer those not answered yet.
+    asked: Arc<Mutex<Vec<Asked>>>,
+    answers: Arc<Mutex<Vec<Option<oneshot::Sender<Probed>>>>>,
+}
+
+impl Sandbox {
+    fn probe(&self) -> SandboxProbe {
+        let me = self.clone();
+        Arc::new(move |mode: &'static str, cwd: &str, account: Option<&str>| {
+            let (tx, rx) = oneshot::channel();
+            me.answers.lock().unwrap().push(Some(tx));
+            me.asked
+                .lock()
+                .unwrap()
+                .push((mode, cwd.into(), account.map(String::from)));
+            Box::pin(async move { rx.await.unwrap_or(Probed::Unknown) })
+        })
+    }
+
+    fn modes(&self) -> Vec<&'static str> {
+        self.asked.lock().unwrap().iter().map(|(m, _, _)| *m).collect()
+    }
+
+    /// The `n`-th probe (from 0) ends with `code`, having written `stderr`.
+    fn ends(&self, n: usize, code: i32, stderr: &str) {
+        let answer = self.answers.lock().unwrap()[n].take().unwrap();
+        answer.send(Probed::of(code, stderr)).unwrap();
+    }
+}
+
+fn probing() -> (Setup, Sandbox) {
+    let mut s = Setup::new();
+    let sandbox = Sandbox::default();
+    s.sandbox = Some(sandbox.clone());
+    s.sessions = s.make();
+    (s, sandbox)
+}
+
+fn to_mode(s: &Setup, id: &str, mode: &str) {
+    s.sessions.on_test_update(
+        id,
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+    );
+}
+
+async fn pause() {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_sandbox_that_does_not_start_shows_with_the_session_in_each_mode_with_one() {
+    let (s, sandbox) = probing();
+    // With "workspace-write" among its modes.
+    s.acp.world.lock().unwrap().modes = Modes::Grouped;
+    // The launch does not wait for the probe. codex-acp opens a session in "agent".
+    let id = s.launch_as(Some("work")).await;
+    until(|| sandbox.modes() == ["workspace-write"]).await;
+    assert_eq!(
+        sandbox.asked.lock().unwrap()[0],
+        ("workspace-write", s.cwd.clone(), Some("work".into()))
+    );
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    assert_eq!(
+        serde_json::to_value(s.info(&id)).unwrap()["sandboxProblem"],
+        json!({ "kind": "bwrap", "detail": DENIED })
+    );
+    let setup = "error building bubblewrap command: /tmp/codex-1000 must have mode 0700";
+    for (n, mode, asked) in [
+        (1, "read-only", "read-only"),
+        (2, "workspace-write", "workspace-write"),
+        (3, "agent", "workspace-write"),
+    ] {
+        to_mode(&s, &id, mode);
+        // Nothing is known of the sandbox of the mode yet.
+        assert_eq!(s.info(&id).sandbox_problem, None, "{mode}");
+        until(|| sandbox.modes().len() == n + 1).await;
+        assert_eq!(sandbox.modes()[n], asked, "{mode}");
+        sandbox.ends(n, 1, setup);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        let kind = s.info(&id).sandbox_problem.unwrap().kind;
+        assert_eq!(kind, SandboxProblemKind::Setup, "{mode}");
+    }
+    // The mode is the person's: it is not changed for it.
+    assert!(s.acp.params("session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_sandbox_that_starts_or_of_which_nothing_is_told_shows_no_problem() {
+    for (code, stderr) in [(0, DENIED), (1, "execvp /bin/true: No such file or directory"), (2, "")] {
+        let (s, sandbox) = probing();
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        sandbox.ends(0, code, stderr);
+        pause().await;
+        assert_eq!(s.info(&id).sandbox_problem, None, "{code} {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_chat_is_not_probed_nor_a_session_with_full_access_whatever_an_older_probe_tells() {
+    let (s, sandbox) = probing();
+    let chat = s.launch_with(None, true).await;
+    to_mode(&s, &chat, "read-only");
+    pause().await;
+    assert!(sandbox.modes().is_empty());
+
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    // While it is probed.
+    to_mode(&s, &id, "agent-full-access");
+    sandbox.ends(0, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    assert_eq!(sandbox.modes().len(), 1);
+    // And once its problem shows.
+    to_mode(&s, &id, "agent");
+    until(|| sandbox.modes().len() == 2).await;
+    sandbox.ends(1, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    to_mode(&s, &id, "agent-full-access");
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    pause().await;
+    assert_eq!(sandbox.modes().len(), 2);
+}
+
+#[tokio::test]
+async fn over_codex_acp_only_the_newest_probe_tells_when_gasho_puts_a_session_in_another_mode() {
+    let (s, sandbox) = probing();
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Ask,
+            isolation: Isolation::Worktree,
+            foreign: false,
+            elsewhere: false,
+            base: Some("c0ffee".into()),
+            commander: false,
+        }),
+        ..StartOptions::default()
+    };
+    // Put in "read-only" as it starts: probed as its mode changes and as its start ends.
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    until(|| sandbox.modes() == ["read-only", "read-only"]).await;
+    sandbox.ends(1, 0, "");
+    sandbox.ends(0, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_hibernated_session_shows_no_problem_and_is_probed_again_once_it_is_back() {
+    let (s, sandbox) = probing();
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.info(&id).sandbox_problem, None);
+
+    s.sessions.wake(&id);
+    until(|| sandbox.modes().len() == 2).await;
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    s.sessions.wake(&id);
+    until(|| sandbox.modes().len() == 3).await;
+    // The sandbox starts now; the probe from before the session hibernated tells nothing of it.
+    sandbox.ends(2, 0, "");
+    sandbox.ends(1, 1, DENIED);
+    pause().await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    assert_eq!(s.info(&id).hibernation, None);
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_session_that_goes_on_in_its_relay_is_probed_again_after_a_restart() {
+    let mut s = Setup::relayed(None);
+    let sandbox = Sandbox::default();
+    s.sandbox = Some(sandbox.clone());
+    s.sessions = s.make();
+    let id = s.launch().await;
+    until(|| sandbox.modes().len() == 1).await;
+    sandbox.ends(0, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+    s.restart().await;
+    assert_eq!(s.info(&id).hibernation, None);
+    until(|| sandbox.modes().len() == 2).await;
+    assert_eq!(s.info(&id).sandbox_problem, None);
+    sandbox.ends(1, 1, DENIED);
+    until(|| s.info(&id).sandbox_problem.is_some()).await;
+}
+
+// ---- the sandbox of a session whose permissions are changed (4rtofl/Gasho.Epic#1841, 4rtofl/Gasho.Epic#1842) ----
+
+#[tokio::test]
+async fn over_codex_acp_full_access_ends_the_problem_of_the_sandbox_and_other_permissions_have_it_probed() {
+    // It tells of the change before it answers, as 2.18.0 does, or only answers: it is probed once.
+    for tells in [true, false] {
+        let (s, sandbox) = probing();
+        s.acp.world.lock().unwrap().tells_options = tells;
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        sandbox.ends(0, 1, DENIED);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        s.permit(&id, "agent-full-access").await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        s.permit(&id, "read-only").await;
+        until(|| sandbox.modes().len() == 2).await;
+        sandbox.ends(1, 1, DENIED);
+        until(|| s.info(&id).sandbox_problem.is_some()).await;
+        // What is still being probed as it goes without its sandbox tells nothing any more.
+        s.permit(&id, "agent").await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        until(|| sandbox.modes().len() == 3).await;
+        s.permit(&id, "agent-full-access").await;
+        sandbox.ends(2, 1, DENIED);
+        pause().await;
+        assert_eq!(s.info(&id).sandbox_problem, None);
+        assert_eq!(
+            sandbox.modes(),
+            ["workspace-write", "read-only", "workspace-write"],
+            "{tells}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn over_codex_acp_a_session_opened_again_is_probed_only_in_the_mode_chosen_for_it() {
+    for (chosen, probed) in [("agent-full-access", None), ("read-only", Some("read-only"))] {
+        let (s, sandbox) = probing();
+        // Opened again, it is in "agent" until it is put in the one chosen.
+        s.acp.world.lock().unwrap().forgets_modes = true;
+        let id = s.launch().await;
+        until(|| sandbox.modes().len() == 1).await;
+        s.permit(&id, chosen).await;
+        let before = 1 + usize::from(probed.is_some());
+        until(|| sandbox.modes().len() == before).await;
+        s.sessions.hibernate_idle(0).await;
+        s.sessions.wake(&id);
+        until(|| s.asked().len() == 2 && s.info(&id).hibernation.is_none()).await;
+        until(|| probed.is_none() || sandbox.modes().len() > before).await;
+        pause().await;
+        let again = sandbox.modes().split_off(before);
+        assert!(again.iter().all(|m| Some(*m) == probed), "{chosen} {again:?}");
+        assert_eq!(again.is_empty(), probed.is_none(), "{chosen}");
+        if probed.is_some() {
+            sandbox.ends(before + again.len() - 1, 1, DENIED);
+            until(|| s.info(&id).sandbox_problem.is_some()).await;
+        }
+        assert_eq!(s.info(&id).sandbox_problem.is_some(), probed.is_some(), "{chosen}");
+    }
 }

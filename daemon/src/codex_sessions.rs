@@ -21,9 +21,9 @@ use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     AgentDefault, AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent,
-    Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
-    SessionRepo, SessionStatus, SessionWorktree, SwitchField, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
-    TranscriptTurn,
+    Int, PermissionDecision, QuestionAnswer, SandboxProblem, SessionInfo, SessionInfoHibernation, SessionParent,
+    SessionProfile, SessionRepo, SessionStatus, SessionWorktree, SwitchField, TranscriptBlock, TranscriptEntry,
+    TranscriptEntryRole, TranscriptTurn,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,11 @@ use crate::codex_map::{
     skill_input, skill_path, skills_of, slash_name, stringify_pretty, text_of, tool_failed, tool_of, transcript_of,
     user_input, whole_text,
 };
+use crate::codex_permissions::{
+    NOT_KEPT, NOT_NARROWED, NOT_OFFERED, OF_CHAT, OF_SUBTASK, Permission, Preset, Settings, with_defaults,
+};
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
+use crate::codex_sandbox::{self, Probed};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::g2::Cards;
@@ -53,7 +57,7 @@ use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
 use crate::turns::{begun_by, turns_of};
-use crate::util::now_ms;
+use crate::util::{aside, filed, now_ms, shown};
 
 /// Reconnecting: the first wait, and the longest (ms).
 const RETRY_MIN: u64 = 1000;
@@ -163,6 +167,10 @@ pub struct CodexOptions {
     pub tokens: Arc<dyn Fn(String, IndexMap<String, i64>) + Send + Sync>,
     /// What TokenDays has counted for a thread per day: a thread opened again adds to it.
     pub counted_days: Arc<dyn Fn(&str) -> Days + Send + Sync>,
+    /// Whether the threads' sandbox is probed (codex_sandbox.rs): on Linux.
+    pub probe_sandbox: bool,
+    /// How long the app-server may take to answer a probe.
+    pub sandbox_probe_timeout: Duration,
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
@@ -196,6 +204,9 @@ pub struct CodexInput {
     /// 「回答を簡略化」 from this input on (session.input's `simplify`): the thread's own takes it when it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simplify: Option<bool>,
+    /// The Gassho mode from this input on (session.input's `gasshoMode`), likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gassho_mode: Option<bool>,
     /// Fast and Plan to switch to first (session.input's `fast` and `plan`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
@@ -254,10 +265,32 @@ struct Thread {
     tools: Tools,
     /// How the person has switched its orchestration tools, while it has them (`tools`).
     orchestration: Switched,
+    /// It is in the Gassho mode (gassho_mode.rs), and its conversation has the rule of it, as Codex was last told
+    /// (tell_gassho_mode). A fork has both, as it has the conversation.
+    gassho_mode: bool,
+    gassho_told: bool,
+    /// Held while Codex is told of it until `gassho_told` says so, and while the thread is copied: a copy is made of a
+    /// conversation that is as `gassho_told` says.
+    gassho_telling: Arc<tokio::sync::Mutex<()>>,
     /// It is a subtask that another session gave: what it is kept to, given again as its tools are.
     subtask: Option<Subtask>,
     /// How far it goes without asking the person, as Codex last told: Access::Read until it has.
     access: Access,
+    /// Its permissions: what it has, and what the person chose (set_permissions).
+    permission: Permission,
+    /// It is loaded, with what the person chose: what Codex tells of its settings since is what they were changed to.
+    /// Not while it is hibernated or being loaded again: what it is loaded with, no one chose (permit_again).
+    permitted: bool,
+    /// Held while its permissions are changed, while it is loaded again, while it is copied, and from before an input is
+    /// sent until its turn has started: no turn starts with permissions that are being changed, none with those that the
+    /// person narrowed in vain, and no copy is made with any but those the thread has. Taken before `gassho_telling`,
+    /// and never while a connection is waited for, which loads the threads again.
+    permitting: Arc<tokio::sync::Mutex<()>>,
+    /// Its sandbox, as Codex last told; why that could not start, as its last probe told; and the number of that probe,
+    /// so that what an older one tells is left out (schedule_sandbox_probe). None of them is saved.
+    sandbox_policy: Option<Value>,
+    sandbox_problem: Option<SandboxProblem>,
+    sandbox_check_gen: u64,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
     materialized: bool,
@@ -382,6 +415,32 @@ impl Thread {
         added
     }
 
+    /// The sandbox to probe: none of a chat, of a hibernated thread, nor of one that Codex runs without its sandbox.
+    fn sandbox_to_probe(&self) -> Option<&Value> {
+        let probed = self.info.profile != Some(SessionProfile::Chat) && self.hibernated.is_none();
+        self.sandbox_policy
+            .as_ref()
+            .filter(|p| probed && codex_sandbox::needs_probe(p))
+    }
+
+    /// Leaves out what the probe under way will tell, and what the last one told; whether that was a problem.
+    fn forget_sandbox_check(&mut self) -> bool {
+        self.sandbox_check_gen += 1;
+        self.sandbox_problem.take().is_some()
+    }
+
+    /// Takes its sandbox as Codex tells it; whether it is another, of which nothing is known yet.
+    fn take_sandbox_policy(&mut self, settings: &Value) -> bool {
+        let policy = codex_sandbox::policy_of(settings);
+        // Codex tells the fields that what it was given leaves out (permit).
+        if policy.as_ref().map(with_defaults) == self.sandbox_policy.as_ref().map(with_defaults) {
+            return false;
+        }
+        self.sandbox_policy = policy;
+        self.forget_sandbox_check();
+        true
+    }
+
     /// Whether its orchestration tools answer; None without them.
     fn orchestration(&self) -> Option<bool> {
         self.tools.orchestration.then_some(!self.orchestration.off)
@@ -396,6 +455,24 @@ impl Thread {
         if let Some(mode) = settings.pointer("/collaborationMode/mode").and_then(Value::as_str) {
             self.info.plan = (mode == "plan").then_some(true);
         }
+    }
+
+    /// Whether the person may change its permissions: a chat has those of a chat, and what another session gave has
+    /// those it was given (Subtask).
+    fn unchangeable(&self) -> Option<&'static str> {
+        match (&self.info.profile, &self.subtask) {
+            (Some(_), _) => Some(OF_CHAT),
+            (None, Some(_)) => Some(OF_SUBTASK),
+            (None, None) => None,
+        }
+    }
+
+    /// The person chose `preset`, and it has it; whether its sandbox is another now, of which nothing is known yet.
+    fn permit(&mut self, preset: Preset) -> bool {
+        self.permission.chose(preset);
+        self.access = self.permission.access();
+        let given = self.permission.params(&self.info.session_id, preset);
+        self.take_sandbox_policy(&given)
     }
 
     /// What thread/start and thread/resume say of the thread (`r`: their answer).
@@ -432,6 +509,8 @@ impl Thread {
         }
         self.note_switches(r);
         self.access = Access::of_codex(r);
+        self.permission.told(Settings::of(r));
+        self.take_sandbox_policy(r);
         self.info.status = session_status_of(thread.get("status"));
     }
 }
@@ -706,7 +785,7 @@ impl CodexSessions {
 
     /// An input waiting to be typed into the thread `id` (made in `cwd` when there is none), as `input` leaves it
     /// while the thread is busy.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn wait_for_tests(&self, id: &str, cwd: &str, text: &str) {
         let mut inner = self.lock();
         if !inner.threads.contains_key(id) {
@@ -783,6 +862,7 @@ impl CodexSessions {
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
                             table: s.get("tables").and_then(Value::as_bool) == Some(true),
+                            browser: s.get("browser").and_then(Value::as_bool) == Some(true),
                             g2rusl: s.get("g2rusl").and_then(Value::as_bool) == Some(true),
                             orchestration: s.get("orchestration").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
@@ -791,7 +871,14 @@ impl CodexSessions {
                             .get("switched")
                             .and_then(|s| serde_json::from_value(s.clone()).ok())
                             .unwrap_or_default();
+                        t.gassho_mode = s.get("gasshoMode").and_then(Value::as_bool) == Some(true);
+                        t.gassho_told = s.get("gasshoTold").and_then(Value::as_bool) == Some(true);
                         t.subtask = s.get("subtask").and_then(|s| serde_json::from_value(s.clone()).ok());
+                        t.permission = s
+                            .get("permission")
+                            .and_then(|p| serde_json::from_value(p.clone()).ok())
+                            .unwrap_or_default();
+                        t.access = t.permission.access();
                         t.hibernated = s
                             .get("hibernated")
                             .and_then(|h| h.get("at"))
@@ -881,6 +968,11 @@ impl CodexSessions {
         self.tools_of(session_id).table
     }
 
+    /// Whether the thread `session_id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).browser
+    }
+
     /// Whether the thread `session_id` was started with the interactive cards of a reply (Tools::g2rusl).
     pub fn has_g2rusl(&self, session_id: &str) -> bool {
         self.tools_of(session_id).g2rusl
@@ -917,7 +1009,9 @@ impl CodexSessions {
             .values()
             .map(|t| {
                 let mut info = t.info.clone();
+                info.sandbox_problem.clone_from(&t.sandbox_problem);
                 info.orchestration = t.orchestration().filter(|on| *on);
+                info.permissions = Some(t.permission.shown(t.unchangeable().is_none()));
                 info.account = Some(t.account.clone());
                 info.codex_limits = inner.servers.get(&t.account).and_then(|s| s.limits.clone());
                 info.tokens = t.usage.as_ref().and_then(ThreadUsage::tokens);
@@ -984,10 +1078,7 @@ impl CodexSessions {
         if effort.is_some() || model.is_some() || default_effort.is_some() {
             // Codex takes any word and fails the turn on one its model does not have: what it offers is read first.
             let offer = match &config {
-                Ok(config) => list_models(&rpc)
-                    .await
-                    .map(|models| (config, models))
-                    .map_err(|e| e.to_string()),
+                Ok(config) => list_models(&rpc).await.map(|models| (config, models)),
                 Err(e) => Err(e.clone()),
             };
             match offer {
@@ -999,7 +1090,7 @@ impl CodexSessions {
                     }
                     let configured = config.pointer("/config/model").and_then(Value::as_str);
                     (model, default_effort, warning) = usable(&models, configured, model, default_effort);
-                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
+                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model, configured, e)) {
                         return Err(problem);
                     }
                     // Without a level, Codex would take the one of the person's config.
@@ -1010,12 +1101,12 @@ impl CodexSessions {
                 }
                 Err(e) if effort.is_some() || asked.is_some() => {
                     return Err(match asked {
-                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{e}"),
-                        None => e,
+                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{}", e.logged()),
+                        None => e.logged(),
                     });
                 }
                 // The defaults go as they are, rather than a launch failing on them.
-                Err(e) => log!("could not check the defaults of Codex {e}"),
+                Err(e) => log!("could not check the defaults of Codex {e}", e = e.logged()),
             }
         }
         // The rule, and the model and effort level: approvals and the sandbox are as the person set them up for Codex
@@ -1028,9 +1119,10 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
-        // A chat has the web only: no screen tools either.
+        // A chat has the web only: no screen nor browser tools either.
         let mut tools = (self.o.mcp_tools)().asked(options);
         if chat {
+            tools.browser = false;
             tools = tools.without_screen();
         }
         let mcp = self.server(tools, None);
@@ -1042,7 +1134,7 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            keep_to(sub, cwd, config.as_ref().map_err(String::clone)?, &mut params).await;
+            keep_to(sub, cwd, config.as_ref().map_err(RpcError::logged)?, &mut params).await;
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1050,7 +1142,8 @@ impl CodexSessions {
         if let Some(mcp) = &mcp {
             mcp.add_to_codex(&mut params);
         }
-        let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
+        let started = rpc.request("thread/start", params).await;
+        let r = started.map_err(|e| e.at("thread/start"))?;
         let thread_id = self
             .adopt_keyed(
                 mcp.as_ref(),
@@ -1065,9 +1158,16 @@ impl CodexSessions {
                 chat,
                 tools,
                 options.subtask.clone(),
+                Permission::default(),
                 &account,
             )
             .await?;
+        if options.gassho_mode {
+            if let Some(t) = self.lock().threads.get_mut(&thread_id) {
+                t.gassho_mode = true;
+            }
+            self.save().await;
+        }
         Ok(ThreadStarted { thread_id, warning })
     }
 
@@ -1085,6 +1185,9 @@ impl CodexSessions {
         let account = account.unwrap_or(own);
         let _hold = self.hold();
         let rpc = self.ensure(&account).await?;
+        // Until the copy has the permissions of the thread: they are not changed meanwhile.
+        let permitting = self.permitting(source);
+        let unchanged = permitting.lock().await;
         // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
         let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
             Some(base) => ThreadUsage::from_base(base),
@@ -1097,14 +1200,32 @@ impl CodexSessions {
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
-        let subtask = self.keep_subtask(source, &rpc, &mut params).await?;
+        let subtask = self
+            .keep_subtask(source, &rpc, &mut params)
+            .await
+            .map_err(|e| e.logged())?;
         let mcp = self.add_mcp(tools, None, &mut params);
-        let r = match rpc.request("thread/fork", params).await {
+        // As the conversation is when it is copied: the session may be switched before the copy is a session here.
+        let telling = self.gassho_telling(source);
+        let held = telling.lock().await;
+        let (gassho_mode, gassho_told) = self
+            .lock()
+            .threads
+            .get(source)
+            .map(|t| (t.gassho_mode, t.gassho_told))
+            .unwrap_or_default();
+        let forked = rpc.request("thread/fork", params).await;
+        drop(held);
+        let r = match forked {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/fork")),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
+        // What the person chose for the session goes for its copy, which is no session here before it has it.
+        let permission = self.permission_of(source).copied();
+        self.permit_fork(&rpc, &r, &permission).await?;
+        drop(unchanged);
         let id = self
             .adopt_keyed(
                 mcp.as_ref(),
@@ -1119,6 +1240,7 @@ impl CodexSessions {
                 chat,
                 tools,
                 subtask,
+                permission,
                 &account,
             )
             .await?;
@@ -1130,8 +1252,10 @@ impl CodexSessions {
                 .map_or_else(Switched::default, |t| t.orchestration);
             if let Some(t) = inner.threads.get_mut(&id) {
                 t.orchestration = switched;
+                t.gassho_mode = gassho_mode;
+                t.gassho_told = gassho_told;
             }
-            !switched.is_default()
+            !switched.is_default() || gassho_mode || gassho_told
         };
         if switched {
             self.save().await;
@@ -1161,7 +1285,10 @@ impl CodexSessions {
         let chat = match &read {
             Ok(r) => r.get("thread").and_then(|t| str_at(t, "cwd")).is_some_and(chat_folder),
             Err(e) => {
-                log!("could not read the folder of the thread {thread_id} {e}");
+                log!(
+                    "could not read the folder of the thread {thread_id} {e}",
+                    e = e.logged()
+                );
                 false
             }
         };
@@ -1172,7 +1299,7 @@ impl CodexSessions {
         let r = match rpc.request("thread/resume", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/resume")),
         };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
@@ -1183,7 +1310,7 @@ impl CodexSessions {
                 .request("thread/unsubscribe", json!({ "threadId": thread_id }))
                 .await
             {
-                log!("could not leave the thread {thread_id} {e}");
+                log!("could not leave the thread {thread_id} {e}", e = e.logged());
             }
             if unrestricted_chat {
                 return Err("チャットの会話を、チャットの設定で開けませんでした。もう一度試してください。".into());
@@ -1207,13 +1334,14 @@ impl CodexSessions {
             chat,
             Tools::default(),
             None,
+            Permission::default(),
             &account,
         )
         .await
     }
 
     /// A folder's past threads (see threads_listed), connecting to the app-server first.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn past_threads(
         self: &Arc<Self>,
         folder: &str,
@@ -1457,6 +1585,7 @@ impl CodexSessions {
             t.pending.clear();
             t.turn_id = None;
             t.stop_resume_retry();
+            t.forget_sandbox_check();
         }
         let s = inner.server(account);
         let rpc = s.rpc.take();
@@ -1501,7 +1630,7 @@ impl CodexSessions {
             if let Some(c) = &cursor {
                 params["cursor"] = json!(c);
             }
-            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.logged())?;
             let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
             read += page.len();
             for thread in page {
@@ -1522,7 +1651,8 @@ impl CodexSessions {
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
     /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent; a chat when `chat`, with
-    /// Gasho's MCP server with `tools`. It runs with `account`, whose app-server `rpc` is.
+    /// Gasho's MCP server with `tools`. What the person chose in `permission`, it has been given already (permit_fork).
+    /// It runs with `account`, whose app-server `rpc` is.
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
@@ -1537,6 +1667,7 @@ impl CodexSessions {
         chat: bool,
         tools: Tools,
         subtask: Option<Subtask>,
+        permission: Permission,
         account: &str,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
@@ -1557,7 +1688,12 @@ impl CodexSessions {
                 // Only a thread started here without a name is named after its first message; one forked or opened
                 // again has had its first message already.
                 t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
+                t.permission = permission;
                 t.apply_thread(&thread, answer);
+                if let Some(preset) = t.permission.chosen() {
+                    t.permit(preset);
+                }
+                t.permitted = true;
                 t.info.launched_by = launched_by;
                 t.info.profile = chat.then_some(SessionProfile::Chat);
                 t.tools = tools;
@@ -1572,12 +1708,66 @@ impl CodexSessions {
                 .request("thread/name/set", json!({ "threadId": thread_id, "name": name }))
                 .await
         {
-            log!("could not name the thread {thread_id} {e}");
+            log!("could not name the thread {thread_id} {e}", e = e.logged());
         }
         self.describe(&thread_id, serial).await;
         self.save().await;
         self.changed();
+        self.schedule_sandbox_probe(rpc, &thread_id, serial);
         Ok(thread_id)
+    }
+
+    /// Probes the thread's sandbox anew without waiting for it: a command that does nothing is run in it
+    /// (command/exec), and why it did not start, if so, shows with the thread. What an earlier probe tells is left out
+    /// from here on. A thread without a sandbox to probe shows no problem.
+    fn schedule_sandbox_probe(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let (cleared, asked) = {
+            let mut inner = self.lock();
+            let Some(t) = inner.thread(id, serial) else { return };
+            match t.sandbox_to_probe().filter(|_| self.o.probe_sandbox).cloned() {
+                Some(policy) => {
+                    t.sandbox_check_gen += 1;
+                    (false, Some((t.sandbox_check_gen, policy, t.info.cwd.clone())))
+                }
+                None => (t.forget_sandbox_check(), None),
+            }
+        };
+        if cleared {
+            self.changed();
+        }
+        let Some((check, policy, cwd)) = asked else { return };
+        let (me, rpc, id) = (self.clone(), rpc.clone(), id.to_string());
+        tokio::spawn(async move {
+            let params = json!({
+                "command": ["/bin/true"], "cwd": cwd, "sandboxPolicy": policy,
+                "timeoutMs": codex_sandbox::PROBE_TIMEOUT.as_millis() as u64,
+                "outputBytesCap": codex_sandbox::PROBE_OUTPUT_CAP,
+            });
+            let answer = rpc
+                .request_with_timeout("command/exec", params, me.o.sandbox_probe_timeout)
+                .await;
+            let probed = match &answer {
+                Ok(r) => r
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .and_then(|c| i32::try_from(c).ok())
+                    .map_or(Probed::Unknown, |code| {
+                        Probed::of(code, str_at(r, "stderr").unwrap_or_default())
+                    }),
+                Err(e) => {
+                    log!("could not probe the sandbox of Codex's thread {id} {e}", e = e.logged());
+                    Probed::Unknown
+                }
+            };
+            let changed = me
+                .lock()
+                .thread(&id, serial)
+                .filter(|t| t.sandbox_check_gen == check && t.sandbox_to_probe().is_some())
+                .is_some_and(|t| probed.take_into(&id, &mut t.sandbox_problem));
+            if changed {
+                me.changed();
+            }
+        });
     }
 
     /// The tools of Gasho's MCP server the thread was started with.
@@ -1616,7 +1806,7 @@ impl CodexSessions {
 
     /// Gives the params of thread/resume or thread/fork what the thread `id` is kept to, if it is a subtask, which it
     /// would lose; that.
-    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, String> {
+    async fn keep_subtask(&self, id: &str, rpc: &CodexRpc, params: &mut Value) -> Result<Option<Subtask>, RpcError> {
         let Some((sub, cwd)) = self
             .lock()
             .threads
@@ -1660,6 +1850,7 @@ impl CodexSessions {
         chat: bool,
         tools: Tools,
         subtask: Option<Subtask>,
+        permission: Permission,
         account: &str,
     ) -> Result<String, String> {
         let id = self
@@ -1675,6 +1866,7 @@ impl CodexSessions {
                 chat,
                 tools,
                 subtask,
+                permission,
                 account,
             )
             .await?;
@@ -1687,14 +1879,17 @@ impl CodexSessions {
     /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
     /// config, which the thread's would replace) and then `rule`. None when their config cannot be read: the thread
     /// then starts without the rule rather than without theirs.
-    fn developer_instructions(&self, cwd: &str, config: &Result<Value, String>, rule: &str) -> Option<String> {
+    fn developer_instructions(&self, cwd: &str, config: &Result<Value, RpcError>, rule: &str) -> Option<String> {
         match config {
             Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
                 Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
                 _ => Some(rule.to_string()),
             },
             Err(e) => {
-                log!("could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}");
+                log!(
+                    "could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}",
+                    e = e.logged()
+                );
                 None
             }
         }
@@ -1791,7 +1986,7 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("skills/list", json!({ "cwds": [cwd] }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         match listed.await {
             Ok(listed) => CommandResult {
@@ -1829,7 +2024,7 @@ impl CodexSessions {
                     turn
                 }
                 Err(e) => {
-                    log!("session.interrupt failed {e}");
+                    log!("session.interrupt failed {e}", e = e.logged());
                     return error(e.to_string());
                 }
             },
@@ -1843,7 +2038,7 @@ impl CodexSessions {
             .request("turn/interrupt", json!({ "threadId": session_id, "turnId": turn }))
             .await
         {
-            log!("session.interrupt failed {e}");
+            log!("session.interrupt failed {e}", e = e.logged());
             return error(e.to_string());
         }
         result(true)
@@ -1899,7 +2094,7 @@ impl CodexSessions {
                 .request("turn/interrupt", json!({ "threadId": agent.id, "turnId": turn }))
                 .await
             {
-                log!("session.stopTask failed {e}");
+                log!("session.stopTask failed {e}", e = e.logged());
                 return error(e.to_string());
             }
         }
@@ -1922,7 +2117,7 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("thread/name/set", json!({ "threadId": session_id, "name": name }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         if let Err(e) = done.await {
             log!("session.rename failed {e}");
@@ -1957,13 +2152,13 @@ impl CodexSessions {
                     .request("turn/interrupt", json!({ "threadId": session_id, "turnId": turn }))
                     .await
             {
-                log!("could not stop the turn of {session_id} {e}");
+                log!("could not stop the turn of {session_id} {e}", e = e.logged());
             }
             if let Err(e) = rpc
                 .request("thread/unsubscribe", json!({ "threadId": session_id }))
                 .await
             {
-                log!("could not leave the thread {session_id} {e}");
+                log!("could not leave the thread {session_id} {e}", e = e.logged());
             }
         }
         self.forget(session_id, serial, "removed").await;
@@ -2021,7 +2216,7 @@ impl CodexSessions {
             self.read_once(session_id, serial).await
         };
         if let Err(e) = read.await {
-            return (Vec::new(), 0, 0, Some(e));
+            return (Vec::new(), 0, 0, Some(shown(&e)));
         }
         let mut inner = self.lock();
         let Some(t) = inner.thread(session_id, serial) else {
@@ -2134,6 +2329,8 @@ impl CodexSessions {
                 .filter_map(|t| {
                     let rpc = open.get(&t.account)?.clone();
                     t.hibernated = Some(now);
+                    t.permitted = false;
+                    t.forget_sandbox_check();
                     t.leaving = true;
                     Some((t.info.session_id.clone(), t.serial, rpc))
                 })
@@ -2146,7 +2343,7 @@ impl CodexSessions {
         self.changed();
         for (id, serial, rpc) in ready {
             if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
-                log!("could not leave the thread {id} {e}");
+                log!("could not leave the thread {id} {e}", e = e.logged());
             }
             log!("hibernated Codex's thread {id}");
             // An input that came meanwhile waited for this.
@@ -2198,7 +2395,7 @@ impl CodexSessions {
                 Ok(rpc) => rpc,
                 Err(e) => {
                     log!("could not load the thread {id} {e}");
-                    me.wake_failed(&id, serial, &e);
+                    me.wake_failed(&id, serial, &shown(&e));
                     return;
                 }
             };
@@ -2224,7 +2421,8 @@ impl CodexSessions {
 
     // ---- the connection ----
 
-    /// The connection to the app-server of `account`, opened (and the app-server started) if need be.
+    /// The connection to the app-server of `account`, opened (and the app-server started) if need be; or why there is
+    /// none, as a line of the log has it (`util::aside`).
     async fn ensure(self: &Arc<Self>, account: &str) -> Result<Arc<CodexRpc>, String> {
         let opening = {
             let mut inner = self.lock();
@@ -2301,9 +2499,7 @@ impl CodexSessions {
                     }
                 })
             };
-            let rpc = CodexRpc::connect(&socket, &me.o.version, handler)
-                .await
-                .map_err(|e| e.to_string())?;
+            let rpc = CodexRpc::connect(&socket, &me.o.version, handler).await?;
             connected.store(true, Ordering::SeqCst);
             if !rpc.open() {
                 return Err("Codex との接続が切れました。".into());
@@ -2356,7 +2552,7 @@ impl CodexSessions {
         let models: Vec<AgentModel> = match list_models(rpc).await {
             Ok(models) => models.iter().map(CodexModel::agent_model).collect(),
             Err(e) => {
-                log!("could not read the models of Codex {e}");
+                log!("could not read the models of Codex {e}", e = e.logged());
                 return;
             }
         };
@@ -2442,6 +2638,8 @@ impl CodexSessions {
                 t.pending.clear();
                 t.turn_id = None;
                 t.stop_resume_retry();
+                // Probed again once it is loaded again: until that tells, nothing is known of its sandbox.
+                t.forget_sandbox_check();
             }
             account
         };
@@ -2454,6 +2652,8 @@ impl CodexSessions {
     fn resume(self: &Arc<Self>, rpc: Arc<CodexRpc>, id: String, serial: u64) -> BoxFuture<'static, ()> {
         let me = self.clone();
         Box::pin(async move {
+            let permitting = me.permitting(&id);
+            let _held = permitting.lock().await;
             if let Some(t) = me.lock().thread(&id, serial) {
                 t.stop_resume_retry();
             }
@@ -2464,7 +2664,7 @@ impl CodexSessions {
                     me.forget(&id, serial, "gone").await;
                 }
                 Err(e) => {
-                    log!("could not load the thread {id} {e}");
+                    log!("could not load the thread {id} {e}", e = e.logged());
                     let asleep = me.lock().thread(&id, serial).is_some_and(|t| t.hibernated.is_some());
                     if asleep {
                         me.wake_failed(&id, serial, &e.to_string());
@@ -2476,14 +2676,18 @@ impl CodexSessions {
         })
     }
 
+    /// resume's loading; its caller holds the thread's `permitting`.
     async fn try_resume(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+        if let Some(t) = self.lock().thread(id, serial) {
+            t.permitted = false;
+        }
         // A chat goes on with its settings: thread/resume would give it the person's. Gasho's MCP server is given
         // again to a thread started with it.
         let mut params = json!({ "threadId": id, "excludeTurns": true });
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.keep_subtask(id, rpc, &mut params).await.map_err(RpcError::Other)?;
+        self.keep_subtask(id, rpc, &mut params).await?;
         self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
@@ -2505,6 +2709,7 @@ impl CodexSessions {
         if let Some(name) = named {
             self.tell_name(rpc, id, &name);
         }
+        self.permit_again(rpc, id, serial).await?;
         // The turn it works in, or the one it was working in, with how that ended.
         let turn = if active || stopped {
             last_turn(rpc, id).await?
@@ -2549,6 +2754,7 @@ impl CodexSessions {
             self.event(id, serial, event, summary, None);
         }
         self.flush_in_background(id.into(), serial);
+        self.schedule_sandbox_probe(rpc, id, serial);
         Ok(())
     }
 
@@ -2613,7 +2819,10 @@ impl CodexSessions {
 
     /// Tells Codex the name a thread took from its first message, so that its own lists show it too.
     fn tell_name(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, name: &str) {
-        log!("Codex's thread {id} is named \"{name}\" after its first message");
+        log!(
+            "Codex's thread {id} is named \"{}\" after its first message",
+            aside(name)
+        );
         let (rpc, id, name) = (rpc.clone(), id.to_string(), name.to_string());
         let me = self.clone();
         tokio::spawn(async move {
@@ -2621,7 +2830,7 @@ impl CodexSessions {
                 .request("thread/name/set", json!({ "threadId": id, "name": name }))
                 .await
             {
-                log!("could not name the thread {id} {e}");
+                log!("could not name the thread {id} {e}", e = e.logged());
             }
             me.save().await;
             me.changed();
@@ -2675,7 +2884,7 @@ impl CodexSessions {
             return;
         }
         let mut said = Said::default();
-        let (mut flush, mut save, mut resume, mut days) = (false, false, None, None);
+        let (mut flush, mut save, mut probe, mut resume, mut days) = (false, false, false, None, None);
         let serial = {
             let mut inner = self.lock();
             let rpc = inner.rpc_is(rpc).then(|| rpc.clone());
@@ -2698,10 +2907,19 @@ impl CodexSessions {
                 }
                 "thread/settings/updated" => {
                     let settings = params.get("threadSettings").unwrap_or(&Value::Null);
-                    t.access = Access::of_codex(settings);
-                    let before = (t.info.fast, t.info.plan);
+                    let before = (t.info.fast, t.info.plan, t.permission.clone());
+                    if settings.get("sandboxPolicy").is_some() {
+                        // While it is loaded again, it is probed once it has what the person chose (try_resume).
+                        probe = t.take_sandbox_policy(settings) && t.permitted;
+                        // Of one that is not loaded, what the person chose goes: it is given that as it is loaded again
+                        // (permit_again).
+                        if t.permitted {
+                            t.access = Access::of_codex(settings);
+                            t.permission.told_since(Settings::of(settings));
+                        }
+                    }
                     t.note_switches(settings);
-                    save = (t.info.fast, t.info.plan) != before;
+                    save = (t.info.fast, t.info.plan, t.permission.clone()) != before;
                 }
                 "thread/tokenUsage/updated" => {
                     let usage = params.get("tokenUsage").unwrap_or(&Value::Null);
@@ -2795,6 +3013,9 @@ impl CodexSessions {
             let me = self.clone();
             tokio::spawn(async move { me.save().await });
         }
+        if probe {
+            self.schedule_sandbox_probe(rpc, id, serial);
+        }
         self.changed();
     }
 
@@ -2803,7 +3024,7 @@ impl CodexSessions {
     async fn read_limits(self: Arc<Self>, rpc: Arc<CodexRpc>, connection: u64) {
         let answer = rpc.request("account/rateLimits/read", Value::Null).await;
         if let Err(e) = &answer {
-            log!("Codex did not tell the usage limits of its plan {e}");
+            log!("Codex did not tell the usage limits of its plan {e}", e = e.logged());
         }
         self.take_read_limits(connection, answer.ok());
     }
@@ -2987,6 +3208,202 @@ impl CodexSessions {
         self.changed();
     }
 
+    // ---- the permissions (codex_permissions.rs) ----
+
+    /// session.setPermissions: changes how far the thread goes without asking the person, from its next turn on, to
+    /// one of SessionPermissions.options. Its conversation goes on. A hibernated thread is given it when it is loaded
+    /// again: it is changed only once that is written to the file.
+    pub async fn set_permissions(self: &Arc<Self>, session_id: &str, permission: &str) -> CommandResult {
+        let (serial, account, asleep) = {
+            let inner = self.lock();
+            let Some(t) = inner.threads.get(session_id) else {
+                return error(NO_SESSION);
+            };
+            if let Some(why) = t.unchangeable() {
+                return error(why);
+            }
+            (t.serial, t.account.clone(), t.hibernated.is_some())
+        };
+        let Some(preset) = Preset::find(permission) else {
+            return error(NOT_OFFERED);
+        };
+        // Before `permitting` is held: see there.
+        if !asleep && let Err(e) = self.ensure(&account).await {
+            return error(e);
+        }
+        let permitting = self.permitting(session_id);
+        let _held = permitting.lock().await;
+        let (rpc, asleep) = {
+            let mut inner = self.lock();
+            let rpc = inner.rpc_of(&account);
+            let Some(t) = inner.thread(session_id, serial) else {
+                return error(NO_SESSION);
+            };
+            let asleep = t.hibernated.is_some().then(|| {
+                let mut permission = t.permission.clone();
+                permission.chose(preset);
+                permission
+            });
+            (rpc, asleep)
+        };
+        if let Some(permission) = asleep {
+            if let Err(e) = self.save_with(Some((session_id, serial, permission))).await {
+                log!("could not keep the permissions of Codex's thread {session_id} {e}");
+                return error(format!("権限を保存できなかったため、変えていません：{e}"));
+            }
+            log!("Codex's thread {session_id} is {} once it is loaded again", preset.id());
+            self.changed();
+            return result(true);
+        }
+        let Some(rpc) = rpc else {
+            return error("Codex との接続が切れています。つながってから、もう一度選んでください。");
+        };
+        let changed = self.permit(&rpc, session_id, serial, preset).await;
+        if let Err(e) = &changed {
+            log!(
+                "could not make Codex's thread {session_id} {} {e}",
+                preset.id(),
+                e = e.logged()
+            );
+            if let Some(t) = self.lock().thread(session_id, serial) {
+                t.permission.refused(preset);
+            }
+        } else {
+            log!("Codex's thread {session_id} is {} from its next turn on", preset.id());
+        }
+        let kept = self.try_save().await;
+        self.changed();
+        match (changed, kept) {
+            (Err(e), _) => error(format!(
+                "Codex のセッションの権限を変えられませんでした：{}",
+                e.logged()
+            )),
+            (Ok(()), Err(e)) => {
+                log!("could not keep the permissions of Codex's thread {session_id} {e}");
+                CommandResult {
+                    warning: Some(format!("{NOT_KEPT}：{e}")),
+                    ..result(true)
+                }
+            }
+            (Ok(()), Ok(())) => result(true),
+        }
+    }
+
+    /// The thread's own (Thread::permitting).
+    fn permitting(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let inner = self.lock();
+        inner.threads.get(id).map(|t| t.permitting.clone()).unwrap_or_default()
+    }
+
+    fn permission_of(&self, id: &str) -> Permission {
+        let inner = self.lock();
+        inner.threads.get(id).map(|t| t.permission.clone()).unwrap_or_default()
+    }
+
+    /// Has the thread run with `preset` from its next turn on, and its sandbox probed when that is another. The caller
+    /// holds its `permitting`.
+    async fn permit(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        id: &str,
+        serial: u64,
+        preset: Preset,
+    ) -> Result<(), RpcError> {
+        let Some(params) = self.lock().thread(id, serial).map(|t| t.permission.params(id, preset)) else {
+            return Ok(());
+        };
+        // Codex answers "{}", and tells what the thread has (thread/settings/updated) only when that changed: it has
+        // what it was given once it answers without an error.
+        rpc.request(SETTINGS_UPDATE, params).await?;
+        // One that is being loaded again is probed once it is (try_resume).
+        let probe = self
+            .lock()
+            .thread(id, serial)
+            .is_some_and(|t| t.permit(preset) && t.permitted);
+        if probe {
+            self.schedule_sandbox_probe(rpc, id, serial);
+        }
+        Ok(())
+    }
+
+    /// Gives the thread, about to be sent an input, what the person narrowed it to when Codex did not take that.
+    async fn settle(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+        let unsettled = self.lock().thread(id, serial).and_then(|t| t.permission.unsettled());
+        match unsettled {
+            Some(preset) => self.permit(rpc, id, serial, preset).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Gives the thread, just loaded again, what the person chose for it, when Codex says it has anything else. When
+    /// Codex does not take it, the thread is left again as a hibernated one, which says why (wake_failed): it does not
+    /// go on with permissions that the person did not choose, whether wider or narrower.
+    async fn permit_again(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+        let due = self.lock().thread(id, serial).and_then(|t| t.permission.due_now());
+        let Some(preset) = due else {
+            if let Some(t) = self.lock().thread(id, serial) {
+                t.permission.settled();
+                t.permitted = true;
+            }
+            return Ok(());
+        };
+        let Err(e) = self.permit(rpc, id, serial, preset).await else {
+            if let Some(t) = self.lock().thread(id, serial) {
+                t.permitted = true;
+            }
+            return Ok(());
+        };
+        // Loaded again with the next connection, which gives it them: nothing is sent to it before.
+        if matches!(e, RpcError::Closed(_)) {
+            return Err(e);
+        }
+        if let Some(t) = self.lock().thread(id, serial) {
+            t.was_active |= t.active();
+            t.hibernated.get_or_insert_with(now_ms);
+            t.turn_id = None;
+            t.pending.clear();
+            // What it is loaded with the next time.
+            t.permit(preset);
+            t.forget_sandbox_check();
+        }
+        if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
+            log!("could not leave the thread {id} {e}", e = e.logged());
+        }
+        self.save().await;
+        let why = |m: String| format!("選ばれている権限（{}）にできませんでした：{m}", preset.id());
+        Err(match e {
+            RpcError::Failed { message, code, data } => RpcError::Failed {
+                message: why(message),
+                code,
+                data,
+            },
+            RpcError::Other(m) => RpcError::Other(why(m)),
+            closed => closed,
+        })
+    }
+
+    /// Gives the copy that `forked` (thread/fork's answer) has what the person chose for the thread copied
+    /// (`permission`), when Codex says it has anything else. When Codex does not take it, the copy is left, and is no
+    /// session of Gasho's.
+    async fn permit_fork(&self, rpc: &CodexRpc, forked: &Value, permission: &Permission) -> Result<(), String> {
+        let id = forked.get("thread").and_then(|t| str_at(t, "id"));
+        // Without an id, `adopt` says what is wrong with the answer.
+        let (Some(preset), Some(id)) = (permission.due(&Settings::of(forked)), id) else {
+            return Ok(());
+        };
+        let Err(e) = rpc.request(SETTINGS_UPDATE, permission.params(id, preset)).await else {
+            return Ok(());
+        };
+        if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
+            log!("could not leave the thread {id} {e}", e = e.logged());
+        }
+        Err(format!(
+            "フォーク先を、フォーク元で選ばれている権限（{}）にできなかったため、フォークしていません：{}",
+            preset.id(),
+            e.logged()
+        ))
+    }
+
     // ---- sending ----
 
     /// Starts a turn with the next input, if the thread can take it.
@@ -2994,6 +3411,12 @@ impl CodexSessions {
         let me = self.clone();
         Box::pin(async move {
             let mut out = Sent::default();
+            // What is being sent sends the next one itself.
+            if me.lock().thread(&id, serial).is_none_or(|t| t.sending) {
+                return out;
+            }
+            let permitting = me.permitting(&id);
+            let held = permitting.lock().await;
             let (rpc, input, gives, cwd, started, simplify) = {
                 let mut inner = me.lock();
                 let rpc = inner.threads.get(&id).and_then(|t| inner.rpc_of(&t.account));
@@ -3019,15 +3442,46 @@ impl CodexSessions {
                     t.info.simplify = on.then_some(true);
                 }
                 let simplify = t.info.simplify == Some(true);
+                if let Some(on) = input.gassho_mode {
+                    t.gassho_mode = on;
+                }
                 // Not again when an input before it, which waited too, was given them: it asks for nothing more then,
                 // nor does it undo what the person switched since.
                 let gives = input.orchestration == Some(true) && !t.tools.orchestration;
                 (rpc, input, gives, t.info.cwd.clone(), t.turns_started, simplify)
             };
             me.save().await;
+            if let Err(e) = me.settle(&rpc, &id, serial).await {
+                log!(
+                    "Codex's thread {id} is sent nothing with the permissions it has {e}",
+                    e = e.logged()
+                );
+                let closed = matches!(e, RpcError::Closed(_));
+                let again = {
+                    let mut inner = me.lock();
+                    let Some(t) = inner.thread(&id, serial) else {
+                        return out;
+                    };
+                    t.sending = false;
+                    t.sent_text = None;
+                    if !closed {
+                        t.queue.pop_front();
+                    } else if let Some(q) = t.queue.front_mut() {
+                        // Sent once connected again: the thread is given them as it is loaded (permit_again).
+                        q.typing_at = None;
+                    }
+                    !closed && !t.queue.is_empty()
+                };
+                me.save().await;
+                if again {
+                    me.flush_in_background(id.clone(), serial);
+                }
+                out.refused = (!closed).then(|| format!("{NOT_NARROWED}：{e}"));
+                return out;
+            }
             if gives && let Err(why) = me.give_orchestration(&rpc, &id, serial).await {
                 log!("could not give Codex's thread {id} the orchestration tools {why}");
-                out.left.push((SwitchField::Orchestration, not_given(&why)));
+                out.left.push((SwitchField::Orchestration, not_given(&shown(&why))));
                 // Not even loaded again without them: the input waits until it is.
                 let waits = me.lock().thread(&id, serial).is_some_and(|t| {
                     let waits = t.hibernated.is_some();
@@ -3065,6 +3519,7 @@ impl CodexSessions {
                             t.info.simplify = None;
                         }
                     }
+                    me.tell_gassho_mode(&rpc, &id, serial).await;
                     me.tell_orchestration(&rpc, &id, serial).await;
                     let sent = message_input(&rpc, &cwd, &input).await;
                     let mut params = json!({ "threadId": id, "input": sent });
@@ -3144,7 +3599,7 @@ impl CodexSessions {
                     Err(e) => {
                         t.sent_text = None;
                         t.queue.pop_front();
-                        refused = Some(e.to_string());
+                        refused = Some(e.logged());
                     }
                 }
                 t.sending = false;
@@ -3152,12 +3607,13 @@ impl CodexSessions {
                 // meanwhile.
                 !t.queue.is_empty() && t.info.status == SessionStatus::Idle && same
             };
+            drop(held);
             me.save().await;
             // After its turn has started, which Codex goes on from until the goal is reached; also when that has ended.
             if goal {
                 let params = json!({ "threadId": id, "objective": input.text, "status": "active" });
                 if let Err(e) = rpc.request("thread/goal/set", params).await {
-                    log!("could not set the goal of Codex's thread {id} {e}");
+                    log!("could not set the goal of Codex's thread {id} {e}", e = e.logged());
                     out.left.push((
                         SwitchField::Goal,
                         format!("発言は送りましたが、ゴールにできませんでした：{e}"),
@@ -3175,7 +3631,7 @@ impl CodexSessions {
             }
             out.refused = refused.map(|e| {
                 log!("Codex did not take the input for {id} {e}");
-                format!("Codex が発言を受け付けませんでした：{e}")
+                format!("Codex が発言を受け付けませんでした：{}", shown(&e))
             });
             out
         })
@@ -3219,8 +3675,8 @@ impl CodexSessions {
                 Err(e) => left.push((SwitchField::Plan, format!("Plan を切り替えられませんでした：{e}"))),
             }
         }
-        for (_, why) in &left {
-            log!("Codex's thread {id} {why}");
+        for (field, why) in &left {
+            log!("Codex's thread {id} {}{}", aside(why), filed(format!(" ({field:?})")));
         }
         left
     }
@@ -3241,7 +3697,7 @@ impl CodexSessions {
         }
         // Of a thread nothing was said in, Codex has nothing to load again until it is told something.
         if !said {
-            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.to_string())?;
+            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.logged())?;
         }
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = true;
@@ -3259,9 +3715,10 @@ impl CodexSessions {
                 t.orchestration = Switched::default();
             }
             if let Err(e) = self.try_resume(rpc, id, serial).await {
-                log!("could not load the thread {id} {e}");
+                log!("could not load the thread {id} {e}", e = e.logged());
                 if let Some(t) = self.lock().thread(id, serial) {
                     t.hibernated = Some(now_ms());
+                    t.forget_sandbox_check();
                 }
                 self.wake_failed(id, serial, &e.to_string());
             }
@@ -3269,7 +3726,7 @@ impl CodexSessions {
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = false;
         }
-        r.map_err(|e| e.to_string())
+        r.map_err(|e| e.logged())
     }
 
     /// Tells the thread, before a message, what is due of its orchestration tools (Switched::due). With the next one
@@ -3284,7 +3741,50 @@ impl CodexSessions {
                     t.orchestration.tell = None;
                 }
             }
-            Err(e) => log!("could not tell Codex's thread {id} of its orchestration tools {e}"),
+            Err(e) => log!(
+                "could not tell Codex's thread {id} of its orchestration tools {e}",
+                e = e.logged()
+            ),
+        }
+    }
+
+    /// The thread's own (Thread::gassho_telling).
+    fn gassho_telling(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let inner = self.lock();
+        inner
+            .threads
+            .get(id)
+            .map(|t| t.gassho_telling.clone())
+            .unwrap_or_default()
+    }
+
+    /// Tells the thread, before a message, of the Gassho mode when it was switched since Codex was last told: what is
+    /// told stays in the conversation. With the next one when Codex did not take it.
+    async fn tell_gassho_mode(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let telling = self.gassho_telling(id);
+        let held = telling.lock().await;
+        let on = match self.lock().thread(id, serial) {
+            Some(t) if t.gassho_mode != t.gassho_told => t.gassho_mode,
+            _ => return,
+        };
+        let rule = if on {
+            crate::gassho_mode::ON_RULE_KEPT
+        } else {
+            crate::gassho_mode::OFF_RULE
+        };
+        match tell(rpc, id, rule).await {
+            Ok(()) => {
+                if let Some(t) = self.lock().thread(id, serial) {
+                    t.gassho_told = on;
+                }
+                drop(held);
+                // Before the message is sent: a gasho-daemon that starts again meanwhile does not tell it twice.
+                self.save().await;
+            }
+            Err(e) => log!(
+                "could not tell Codex's thread {id} of the Gassho mode {e}",
+                e = e.logged()
+            ),
         }
     }
 
@@ -3310,7 +3810,7 @@ impl CodexSessions {
         let read = match rpc.request("thread/read", json!({ "threadId": id })).await {
             Ok(r) => r,
             Err(e) => {
-                log!("could not read the status of {id} {e}");
+                log!("could not read the status of {id} {e}", e = e.logged());
                 return;
             }
         };
@@ -3453,7 +3953,8 @@ impl CodexSessions {
         ids: &[String],
     ) -> Result<HashMap<String, String>, String> {
         let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
-        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let connected = self.ensure(&account.ok_or("session not found")?).await;
+        let rpc = connected.map_err(|e| shown(&e))?;
         let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
         Ok(items
             .iter()
@@ -3549,8 +4050,21 @@ impl CodexSessions {
         (self.o.event)(hook_event(id, &cwd, event, summary, tool));
     }
 
-    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one.
     async fn save(&self) {
+        if let Err(e) = self.try_save().await {
+            log!("could not save {} {e}", self.o.file.display());
+        }
+    }
+
+    /// save; why it could not be written.
+    async fn try_save(&self) -> Result<(), String> {
+        self.save_with(None).await
+    }
+
+    /// One write at a time, renamed over the file, so that an exit while writing leaves the last one. With `given`, the
+    /// thread of that id (and serial) has those permissions in the file, and then here: until they are written nothing
+    /// sees them, and when they cannot be, the thread has what it had.
+    async fn save_with(&self, given: Option<(&str, u64, Permission)>) -> Result<(), String> {
         let _one = self.saving.lock().await;
         let list: Vec<Value> = self
             .lock()
@@ -3583,6 +4097,9 @@ impl CodexSessions {
                 if t.tools.table {
                     o.insert("tables".into(), json!(true));
                 }
+                if t.tools.browser {
+                    o.insert("browser".into(), json!(true));
+                }
                 if t.tools.g2rusl {
                     o.insert("g2rusl".into(), json!(true));
                 }
@@ -3601,8 +4118,21 @@ impl CodexSessions {
                 if !t.orchestration.is_default() {
                     o.insert("switched".into(), json!(t.orchestration));
                 }
+                if t.gassho_mode {
+                    o.insert("gasshoMode".into(), json!(true));
+                }
+                if t.gassho_told {
+                    o.insert("gasshoTold".into(), json!(true));
+                }
                 if let Some(s) = &t.subtask {
                     o.insert("subtask".into(), json!(s));
+                }
+                let permission = match &given {
+                    Some((id, serial, p)) if *id == t.info.session_id && *serial == t.serial => p,
+                    _ => &t.permission,
+                };
+                if !permission.is_unknown() {
+                    o.insert("permission".into(), json!(permission));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
@@ -3629,12 +4159,13 @@ impl CodexSessions {
         let tmp = PathBuf::from(format!("{}.tmp", file.display()));
         let text = format!("{}\n", stringify_pretty(&Value::Array(list)));
         let written = async {
+            use gasho_os::fs::OpenPrivate;
             use tokio::io::AsyncWriteExt;
             let mut f = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                .private()
                 .open(&tmp)
                 .await?;
             f.write_all(text.as_bytes()).await?;
@@ -3642,9 +4173,15 @@ impl CodexSessions {
             drop(f);
             tokio::fs::rename(&tmp, file).await
         };
-        if let Err(e) = written.await {
-            log!("could not save {} {e}", file.display());
+        written.await.map_err(|e| e.to_string())?;
+        // Before the next write, which has what the thread has here.
+        if let Some((id, serial, permission)) = given
+            && let Some(t) = self.lock().thread(id, serial)
+        {
+            t.access = permission.access();
+            t.permission = permission;
         }
+        Ok(())
     }
 }
 
@@ -3681,7 +4218,10 @@ async fn tell_simplify(rpc: &Arc<CodexRpc>, id: &str) -> bool {
     match tell(rpc, id, crate::g2::simplify::TOLD).await {
         Ok(()) => true,
         Err(e) => {
-            log!("could not tell Codex's thread {id} to simplify its replies {e}");
+            log!(
+                "could not tell Codex's thread {id} to simplify its replies {e}",
+                e = e.logged()
+            );
             false
         }
     }
@@ -3697,7 +4237,7 @@ async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
                     return skill_input(&input.text, &input.images, name, path);
                 }
             }
-            Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
+            Err(e) => log!("could not list Codex's skills for {cwd} {e}", e = e.logged()),
         }
     }
     user_input(&input.text, &input.images)
@@ -3772,10 +4312,8 @@ fn without_fast(models: Option<&[AgentModel]>, t: &Thread, model: Option<&str>) 
 
 /// The person's config of Codex for a thread in `cwd` (config/read). What a thread is started with that depends on it
 /// is all taken from one reading.
-async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, String> {
-    rpc.request("config/read", json!({ "cwd": cwd }))
-        .await
-        .map_err(|e| e.to_string())
+async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, RpcError> {
+    rpc.request("config/read", json!({ "cwd": cwd })).await
 }
 
 /// Gives the params of thread/start, thread/resume or thread/fork what `sub` is kept to in `cwd`; `config`: the answer to
@@ -3798,8 +4336,8 @@ async fn repo_trusted_for(cwd: &Path) -> Option<String> {
         .await
         .ok()?;
     let (own, common) = out.trim_end().split_once('\n')?;
-    let own = tokio::fs::canonicalize(own).await.ok()?;
-    let common = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
+    let own = gasho_os::fs::real_path_async(own).await.ok()?;
+    let common = gasho_os::fs::real_path_async(cwd.join(common)).await.ok()?;
     let main = common.parent()?;
     let dot_git = main.join(".git");
     let its_own = match tokio::fs::read_to_string(&dot_git).await {
@@ -3808,7 +4346,7 @@ async fn repo_trusted_for(cwd: &Path) -> Option<String> {
         Ok(names) => main.join(names.strip_prefix("gitdir:")?.trim()),
         Err(_) => dot_git,
     };
-    (tokio::fs::canonicalize(its_own).await.ok()? == common).then(|| main.to_string_lossy().into_owned())
+    (gasho_os::fs::real_path_async(its_own).await.ok()? == common).then(|| main.to_string_lossy().into_owned())
 }
 
 /// The models Codex offers (model/list, as its own picker lists them: see models_of), up to MODEL_PAGES pages.
@@ -3848,7 +4386,8 @@ fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str,
     (shown, offered)
 }
 
-/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`.
+/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`. As a line
+/// of the log has it (`util::aside`): the files have the model asked for, and not what the agent said it offers.
 pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator<Item = &'a str>) -> Option<String> {
     let offered: Vec<&str> = offered.collect();
     if offered.contains(&model) {
@@ -3859,23 +4398,31 @@ pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator
     } else {
         format!(
             "モデル「{model}」は、この working server の {agent} にありません。あるのは {} です。",
-            offered.join("・")
+            aside(offered.join("・"))
         )
     })
 }
 
-/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.
-fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
-    let (shown, offered) = efforts_on(models, model);
+/// Why a thread of `model` (None: that of the person's config, `configured`, else Codex's default) cannot start at
+/// `effort`, given the `models` Codex offers. As a line of the log has it, as model_problem: a model that was not asked for
+/// is one that Codex named.
+fn effort_problem(
+    models: &[CodexModel],
+    model: Option<&str>,
+    configured: Option<&str>,
+    effort: &str,
+) -> Option<String> {
+    let (on, offered) = efforts_on(models, model.or(configured));
     if offered.iter().any(|o| o == effort) {
         return None;
     }
     Some(if offered.is_empty() {
         format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
     } else {
+        let on = if model.is_some() { on.to_string() } else { aside(on) };
         format!(
-            "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
-            offered.join("・")
+            "Codex（{on}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
+            aside(offered.join("・"))
         )
     })
 }
@@ -3990,8 +4537,17 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         auto_name: false,
         tools: Tools::default(),
         orchestration: Switched::default(),
+        gassho_mode: false,
+        gassho_told: false,
+        gassho_telling: Arc::default(),
         subtask: None,
         access: Access::Read,
+        permission: Permission::default(),
+        permitted: false,
+        permitting: Arc::default(),
+        sandbox_policy: None,
+        sandbox_problem: None,
+        sandbox_check_gen: 0,
         materialized: false,
         hibernated: None,
         leaving: false,
@@ -4086,5 +4642,5 @@ fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: O
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

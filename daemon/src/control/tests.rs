@@ -99,7 +99,9 @@ fn a_socket_left_behind_by_a_daemon_that_ended_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let file = control_socket_of(dir.path());
         // A daemon killed while it listened leaves its socket file, which nobody answers on.
-        drop(std::os::unix::net::UnixListener::bind(&file).unwrap());
+        // Made by a socket that nobody can connect to: a child that another test starts at that moment may get it, and
+        // keep it open (macOS opens no socket that a child does not get).
+        drop(std::os::unix::net::UnixDatagram::bind(&file).unwrap());
         assert!(file.exists());
         let handler: Handler = Arc::new(|_| boxed(async { json!({ "ok": true, "sessions": [] }) }));
         start_control_server(&file, handler).await.unwrap();
@@ -170,6 +172,49 @@ fn the_control_socket_neither_grants_screens_nor_sets_a_senjus_policy() {
     ] {
         assert!(parse_request(&op).unwrap_err().contains("unknown op"), "{op}");
     }
+}
+
+// 4rtofl/Gasho.Epic#1842: a session that runs `gasho-daemon session` would widen its own permissions.
+#[test]
+fn the_control_socket_and_the_session_commands_have_no_way_to_change_the_permissions_of_a_session() {
+    for op in [
+        "session.setPermissions",
+        "session.permissions",
+        "session.set-permissions",
+    ] {
+        let req = json!({ "op": op, "sessionId": "s", "permission": "full-access" });
+        assert!(parse_request(&req).unwrap_err().contains("unknown op"), "{op}");
+    }
+    // Nor do the ops there are pass it on.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.input", "sessionId": "s", "text": "t", "permission": "full-access" })),
+        Ok(json!({ "op": "session.input", "sessionId": "s", "text": "t" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "permission": "full-access" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
+    rt().block_on(async {
+        let asked = RefCell::new(Vec::new());
+        let p = printed();
+        let io = cli(
+            |req| {
+                asked.borrow_mut().push(req);
+                boxed(async { Ok(json!({ "ok": true, "sessions": [] })) })
+            },
+            p,
+        );
+        for name in ["permissions", "permission", "set-permissions", "setPermissions"] {
+            let e = session_command(&args(&[name, "s", "full-access"]), &io)
+                .await
+                .unwrap_err();
+            assert!(e.starts_with("usage:"), "{name}: {e}");
+        }
+        assert!(asked.borrow().is_empty());
+    });
+    let commands: Vec<&str> = SESSION_USAGE.lines().filter(|l| l.starts_with("  session ")).collect();
+    assert!(commands.len() > 1);
+    assert!(!commands.iter().any(|l| l.to_lowercase().contains("permission")));
 }
 
 #[test]

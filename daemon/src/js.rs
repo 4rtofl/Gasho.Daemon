@@ -259,24 +259,12 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 }
 
 /// The offset of local time from UTC at the local time `utc_like` (ms, read as if it were UTC), as Date does.
-// libc's time_t is deprecated on musl (the static build of the package for Linux) only to say it will be 64-bit there,
-// as it is on the 64-bit machines the package is for.
-#[allow(deprecated)]
 fn local_offset_ms(utc_like: i64) -> i64 {
-    let secs = utc_like.div_euclid(1000) as libc::time_t;
-    // SAFETY: localtime_r writes into `tm`, which lives on this stack; both pointers are valid.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+    let Some(guess) = gasho_os::time::offset(utc_like.div_euclid(1000)).map(|s| s * 1000) else {
         return 0;
-    }
+    };
     // A first guess at the offset, from the time as UTC; then the offset at the time it gives.
-    let guess = tm.tm_gmtoff * 1000;
-    let at = (utc_like - guess).div_euclid(1000) as libc::time_t;
-    let mut tm2: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&at, &mut tm2) }.is_null() {
-        return guess;
-    }
-    tm2.tm_gmtoff * 1000
+    gasho_os::time::offset((utc_like - guess).div_euclid(1000)).map_or(guess, |s| s * 1000)
 }
 
 /// `Date.parse(s)` of the date-time format of ECMAScript ("2026-12-01T09:30:00.123Z", "2026-12-01", "…+09:00"):

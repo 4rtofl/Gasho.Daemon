@@ -24,7 +24,7 @@ use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
 use crate::log;
 use crate::managed::random_uuid;
 use crate::terminal::replace_private;
-use crate::util::{iso_time, js_len, now_ms};
+use crate::util::{aside, iso_time, js_len, json_error, now_ms};
 
 /// At most this many failed messages are kept: past it, the one due earliest is let go. The newest failures are the
 /// ones the person has yet to see, and refusing new messages for old failures would stop the feature until someone
@@ -65,8 +65,9 @@ impl Scheduled {
         let messages = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str::<Vec<ScheduledMessage>>(&text).unwrap_or_else(|e| {
                 log!(
-                    "cannot read {}; starting without the scheduled messages {e}",
-                    file.display()
+                    "cannot read {}; starting without the scheduled messages {}",
+                    file.display(),
+                    json_error(&e)
                 );
                 Vec::new()
             }),
@@ -380,7 +381,7 @@ impl Daemon {
             return;
         }
         let why = format!("送れませんでした：{}", r.error.unwrap_or_default());
-        log!("a scheduled message was not sent to {session_id}: {why}");
+        log!("a scheduled message was not sent to {session_id}: {}", aside(&why));
         self.scheduled().failed(m, &why);
         self.emit_scheduled();
     }

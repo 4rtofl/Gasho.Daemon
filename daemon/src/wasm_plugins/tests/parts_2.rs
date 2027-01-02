@@ -246,6 +246,7 @@ fn a_views_context_is_what_the_screen_says() {
         sessions: Mutex::default(),
         launched: Mutex::default(),
         removed: Mutex::default(),
+        commands: Mutex::default(),
         answer: Mutex::default(),
         in_use: Mutex::default(),
         held: Mutex::default(),

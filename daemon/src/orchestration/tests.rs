@@ -91,30 +91,74 @@ fn every_candidate_of_a_role_has_a_note_and_is_there_once() {
     assert!(guide.role("設計").is_some() && guide.role("調査").is_none());
 }
 
-// 4rtofl/Gasho.Daemon#507: as the person chose them (4rtofl/Gasho.Epic#1736).
+// 4rtofl/Gasho.Daemon#655: as the person chose them (4rtofl/Gasho.Epic#2269).
 #[test]
-fn the_roles_have_their_first_models_and_recommended_effort_levels_in_the_order_of_the_work() {
+fn gashos_own_commander_and_the_candidates_of_its_roles_are_those_the_person_chose() {
     let own = serde_json::to_value(defaults()).unwrap();
+    assert_eq!(
+        own["commander"],
+        json!({ "agent": "antigravity", "model": "gemini-4-neon" })
+    );
     let roles: Vec<_> = own["roles"]
         .as_array()
         .unwrap()
         .iter()
         .map(|r| {
-            let first = &r["candidates"][0];
-            json!([r["name"], first["agent"], first["model"], r.get("recommended")])
+            let candidates: Vec<_> = r["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| json!([c["agent"], c["model"], c.get("effort")]))
+                .collect();
+            json!([r["name"], r.get("recommended"), candidates])
         })
         .collect();
+    let neon = json!(["antigravity", "gemini-4-neon", null]);
+    let helium = json!(["antigravity", "gemini-helium", null]);
+    let opus = json!(["claude", "opus", null]);
+    let sol = json!(["codex", "gpt-6.2-sol", null]);
+    let astra = json!(["codex", "gpt-6.3-astra", null]);
     assert_eq!(
         json!(roles),
         json!([
-            ["コード調査", "claude", "opus", { "effort": "low" }],
-            ["設計", "antigravity", "gemini-4-neon", { "effort": "high" }],
-            ["設計レビュー", "codex", "gpt-6.3-astra", { "effort": "medium" }],
-            ["実装", "claude", "opus", { "effort": "medium", "hard": "xhigh" }],
-            ["コードレビュー", "codex", "gpt-6.3-astra", { "effort": "medium" }],
-            ["UI・フロントエンド", "codex", "gpt-6.3-astra", null],
-            ["軽量作業", "claude", "haiku", null],
+            ["コード調査", { "effort": "low" }, [opus, sol, helium]],
+            ["設計", { "effort": "high" }, [neon, ["claude", "opus", "high"], ["codex", "gpt-6.2-sol", "high"]]],
+            ["設計レビュー", { "effort": "medium" }, [astra, opus, neon]],
+            ["実装", { "effort": "medium", "hard": "xhigh" }, [opus, helium, sol]],
+            ["コードレビュー", { "effort": "medium" }, [astra, opus, neon]],
+            ["UI・フロントエンド", null, [opus, sol, neon]],
+            ["軽量作業", null, [
+                ["claude", "sonnet", null],
+                ["codex", "gpt-6-luna", "xhigh"],
+                ["antigravity", "gemini-4-hydrogen", null],
+            ]],
         ])
+    );
+}
+
+/// What the tools go by with these orchestration.settings: the commander, and the candidates of the role "設計".
+fn chosen(settings: Value) -> (Value, Value) {
+    let guide = Guide::new(serde_json::from_value(settings).unwrap());
+    (json!(guide.commander), json!(guide.role("設計").unwrap().candidates))
+}
+
+// 4rtofl/Gasho.Daemon#655
+#[test]
+fn gashos_own_commander_and_candidates_hold_until_the_person_sets_theirs() {
+    let own = serde_json::to_value(defaults()).unwrap();
+    let (commander, candidates) = (&own["commander"], &own["roles"][1]["candidates"]);
+    assert_eq!(chosen(json!({})), (commander.clone(), candidates.clone()));
+
+    // Each replaces its own alone, whole: nothing of Gasho's is left in it.
+    let theirs = json!({ "agent": "claude" });
+    assert_eq!(
+        chosen(json!({ "commander": theirs })),
+        (theirs.clone(), candidates.clone())
+    );
+    let theirs = json!([{ "agent": "claude", "model": "opus" }]);
+    assert_eq!(
+        chosen(json!({ "roles": [{ "name": "設計", "candidates": theirs }] })),
+        (commander.clone(), theirs.clone())
     );
 }
 
@@ -363,6 +407,7 @@ fn a_session_is_told_to_send_the_findings_of_a_review_back_to_the_subtask_that_w
 
 /// What agy's run_command gives of `command`, in its sandbox or outside it. In the sandbox (agy 1.6.7), the folder of
 /// PATH that gasho-daemon is in is there, but not the release that its link goes to.
+#[cfg(unix)]
 fn run_by_agy(command: &str, outside: bool) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
@@ -377,6 +422,7 @@ fn run_by_agy(command: &str, outside: bool) -> std::process::Output {
 }
 
 // 4rtofl/Gasho.Daemon#622: a session of Antigravity was told of the command alone, which its sandbox does not find.
+#[cfg(unix)]
 #[test]
 fn a_session_of_antigravity_is_told_to_send_back_from_outside_its_sandbox_where_gasho_daemon_is_found() {
     let send = "gasho-daemon session send s-2 --text 直して";

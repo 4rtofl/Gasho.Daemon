@@ -161,6 +161,29 @@ jobs:
       - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
         run: node --test scripts/*.test.ts
 
+  # gasho-log, which other repositories take from here at a commit: Gasho.Senju runs it on Windows, whose locks and open
+  # files are not Unix's, and Gasho.GPUI builds it for wasm32 and for phones as well. Its tests run on Windows here
+  # (Linux's and macOS's are among the workspace's), and it is checked for the others. Not a required check.
+  log:
+    name: gasho-log (windows-x64)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy -p gasho-log --all-targets --locked -- -D warnings
+      - run: cargo test -p gasho-log --locked
+      - name: for the other machines
+        shell: bash
+        run: |
+          for target in wasm32-unknown-unknown aarch64-apple-ios aarch64-linux-android; do
+            rustup target add "$target"
+            cargo clippy -p gasho-log --target "$target" --all-targets --locked -- -D warnings
+          done
+
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
   # (on main, only they: a run on main saves their cache, and its pull request checked the rest). A pull request then
   # builds the release's files for darwin-arm64, as native builds them for Linux, and the next version the update
@@ -183,6 +206,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ${{ needs.changes.outputs.light == 'true' && 'ubuntu-latest' || 'macos-15' }}
+    timeout-minutes: 60
     env:
       PR: ${{ github.event_name == 'pull_request' }}
     steps:
@@ -205,8 +229,10 @@ jobs:
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
+      # Tests that hang fail here: a job that its own timeout ends is cancelled, and has not failed.
       - if: needs.changes.outputs.light != 'true'
         name: test
+        timeout-minutes: 40
         run: |
           cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
           cargo test --workspace --locked browser::tests:: -- --test-threads=4
@@ -316,7 +342,7 @@ jobs:
         name: the launchd agent and its log (install.sh)
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 50 ~/Library/Logs/gasho-daemon.log || true
+          tail -n 50 ~/Library/Logs/gasho-daemon.log ~/Library/Logs/gasho/gasho-daemon/*.jsonl || true
       # The update wants a machine without gasho-daemon, as install.sh does.
       - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         name: a machine without gasho-daemon again
@@ -345,7 +371,139 @@ jobs:
         name: the launchd agent and its log (update)
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 80 ~/Library/Logs/gasho-daemon.log || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log ~/Library/Logs/gasho/gasho-daemon/*.jsonl || true
+      # The same two versions without a registration, for a screen connected directly (docs/direct-connection.md,
+      # scripts/check-direct-update.ts): it has launchd's gasho-daemon update itself, which goes back when the new version
+      # is killed on its trial, and stays when it is not; the session and the terminal go on through both.
+      - if: ${{ !cancelled() && steps.releases.outcome == 'success' }}
+        id: unregistered
+        name: a machine without gasho-daemon once more
+        run: sh scripts/ci-darwin-reset.sh
+      - if: ${{ !cancelled() && steps.unregistered.outcome == 'success' }}
+        name: update and terminals of the direct way
+        run: node scripts/check-direct-update.ts dist/releases "$FROM" "$TO"
+      - if: ${{ always() && steps.unregistered.outcome == 'success' }}
+        name: the launchd agent and its log (the direct way)
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log ~/Library/Logs/gasho/gasho-daemon/*.jsonl || true
+
+  # Everything of Windows in one job (4rtofl/Gasho.Epic#1565): the lints and the tests, on the one machine of CI that
+  # shows what Windows does. In a draft too: Windows' runners are not few, as macOS's are. Not a required check yet, so
+  # that the whole job is skipped when light.
+  windows:
+    name: windows-x64
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # A failure of the system said in English, as the tests read it.
+      LC_ALL: C.UTF-8
+    steps:
+      # The files as they are in the repository: the tests compare texts with them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      # Another user of the machine, for the tests that it is refused (os/tests/other_user.rs). Its password lives for
+      # the run alone.
+      - if: ${{ !cancelled() }}
+        name: another user
+        shell: pwsh
+        run: |
+          $password = 'Aa1!' + [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$password"
+          New-LocalUser -Name gasho-other -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "GASHO_OTHER_USER=gasho-other", "GASHO_OTHER_PASSWORD=$password"
+      - if: ${{ !cancelled() }}
+        name: the tests' components
+        run: sh scripts/probes.sh >>"$GITHUB_ENV"
+      # cargo-nextest runs each test in a process of its own, with a time limit (.config/nextest.toml), and says at once
+      # how each ended: one that hangs is ended and named, and does not keep what the others said from the log.
+      - if: ${{ !cancelled() }}
+        name: cargo-nextest
+        env:
+          VERSION: 0.9.155
+          SHA256: b587e0589dc53fab9054eda963897cebc7f8a185732213a61c6e3cc0bd694328
+        run: |
+          file="cargo-nextest-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+          curl -fsSL --retry 3 -o "$file" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$file"
+          echo "$SHA256  $file" | sha256sum -c -
+          tar -xzf "$file" -C ~/.cargo/bin
+          rm "$file"
+      - if: ${{ !cancelled() }}
+        name: test
+        timeout-minutes: 25
+        run: cargo nextest run --workspace --locked --no-fail-fast
+
+  # The release's files for Windows, built as darwin-arm64's are in the job darwin (the profile ci), with the next version
+  # the update updates to; then what a working server does with them (scripts/check-windows.ps1): install.ps1, what starts
+  # with the sign-in, a session, updates, and uninstall. It runs as gasho-other, a user without the rights of an
+  # administrator, as nothing of it may need them. In a draft too. On main, its pull request checked it.
+  windows-release:
+    name: install.ps1 (windows-x64)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' && github.event_name == 'pull_request' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      # With main, which the merge commit is compared with below.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: native and the next version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/native.ts windows-x64
+          node scripts/next-release.ts --platform windows-x64 --out dist/releases
+        env:
+          GASHO_CARGO_PROFILE: ci
+      # For the package job, which packs the release of every machine.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x64
+          path: native/
+          if-no-files-found: error
+          retention-days: 3
+      - name: package
+        run: node scripts/pack.ts
+      - name: tarball
+        run: node scripts/check-release.ts
+      - name: gasho-plugin-host runs a hub part
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          native\windows-x64\gasho-plugin-host.exe check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
+      # Where the agents, Git and the GitHub CLI are installed from their makers (scripts/check-windows-tools.ts): about
+      # 1 GB, and it fails when one of them is out of reach. So only when a pull request changes how that is done.
+      - name: install, update and uninstall, as a user without rights
+        timeout-minutes: 25
+        run: |
+          $tools = @(git diff --name-only HEAD^1 HEAD) -match '^(daemon/src/(daemon/)?tools|scripts/(check-windows|direct-screen))'
+          ./scripts/check-windows-as.ps1 -Tools:([bool]$tools)
 
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with
@@ -387,14 +545,16 @@ jobs:
 
   package:
     name: package
-    needs: [native, darwin]
-    # Without this, a skipped darwin (a draft) would skip this job too; a darwin that failed still does.
+    needs: [native, darwin, windows-release]
+    # Without this, a skipped darwin (a draft) would skip this job too; a darwin that failed still does. So does
+    # windows-release, which main skips.
     if: >-
       ${{ !cancelled() && needs.native.result == 'success' &&
-      (needs.darwin.result == 'success' || github.event.pull_request.draft) }}
+      (needs.darwin.result == 'success' || github.event.pull_request.draft) &&
+      (needs.windows-release.result == 'success' || github.event_name != 'pull_request') }}
     runs-on: ubuntu-latest
     env:
-      # Both machines in a pull request; Linux's alone on main and in a draft (see native).
+      # Every machine in a pull request; Linux's alone on main and in a draft (see native).
       GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
     steps:
       - uses: actions/checkout@v4

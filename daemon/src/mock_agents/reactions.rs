@@ -301,7 +301,8 @@ mod tests {
     #[test]
     fn the_samples_have_each_kind_and_are_put_back_without_more_of_them() {
         let dir = tempfile::tempdir().unwrap();
-        let (automations, runs) = samples("/w", 100 * DAY);
+        let w = &*crate::util::here("/w");
+        let (automations, runs) = samples(w, 100 * DAY);
         // An emoji or not, a draft, a paused one; more than the sidebar shows.
         assert!(automations.iter().any(|a| a.emoji.is_some()));
         assert!(automations.iter().any(|a| a.emoji.is_none() && a.draft.is_none()));
@@ -323,7 +324,7 @@ mod tests {
             assert!(
                 automations.iter().any(|a| matches!(&a.trigger,
                     Some(AutomationTrigger::Session { in_, state: Some(s), .. })
-                        if in_ == "/w" && crate::automations::session_state_word(*s) == state)),
+                        if in_ == w && crate::automations::session_state_word(*s) == state)),
                 "{state}"
             );
             assert!(
@@ -337,7 +338,7 @@ mod tests {
             assert!(crate::automations::is_emoji(e), "{e}");
         }
 
-        put_sample_reactions(dir.path(), "/w").unwrap();
+        put_sample_reactions(dir.path(), w).unwrap();
         // One made while the mocks ran stays; the samples are not doubled.
         let mut store = Store::load(dir.path());
         let mut mine = store.automations[0].clone();
@@ -345,7 +346,7 @@ mod tests {
         mine.name = "mine".into();
         store.automations.push(mine);
         store.save_automations();
-        put_sample_reactions(dir.path(), "/w").unwrap();
+        put_sample_reactions(dir.path(), w).unwrap();
         let store = Store::load(dir.path());
         assert_eq!(store.automations.len(), automations.len() + 1);
         assert_eq!(store.automations.last().unwrap().id, "a1");

@@ -85,6 +85,8 @@ struct FakeHost {
     /// What was asked to be started, and to be removed when it is not used.
     launched: Mutex<Vec<LaunchOptions>>,
     removed: Mutex<Vec<RemoveUnused>>,
+    /// The commands handed to gasho-daemon.
+    commands: Mutex<Vec<Value>>,
     /// The command.result of both and of the commands, and what the worktree is used by.
     answer: Mutex<Value>,
     /// They are answered once this has a permit, when it is set.
@@ -162,7 +164,8 @@ impl PartHost for FakeHost {
             name.into()
         }
     }
-    fn command(&self, _m: Value) -> BoxFuture<'static, CommandResult> {
+    fn command(&self, m: Value) -> BoxFuture<'static, CommandResult> {
+        self.commands.lock().unwrap().push(m);
         self.answered()
     }
 }
@@ -228,6 +231,7 @@ fn held_harness(bytes: Vec<u8>) -> H {
         claude: fake_claude(dir.path()),
         asked: Arc::default(),
         stopped: Arc::default(),
+        commands: Mutex::default(),
         sessions: Mutex::new(vec![Session {
             id: "s1".into(),
             machine: "m1".into(),
@@ -1180,6 +1184,26 @@ async fn the_same_component_is_got_and_compiled_once() {
             .any(|l| l.contains("plugin cached: compiled its component")),
         "{logged:?}"
     );
+}
+
+// 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_part_logs_is_on_stdout_and_not_in_the_files_of_the_log() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("says", &h.sha, &[], &[])]);
+    h.running("says").await;
+    let shown = crate::util::LOGGED.lock().unwrap().clone();
+    assert!(
+        shown.iter().any(|l| l == "plugin says (info): probe: init"),
+        "{shown:?}"
+    );
+    let kept = crate::util::KEPT.lock().unwrap().clone();
+    assert!(
+        kept.iter()
+            .any(|(_, _, l)| l.starts_with("plugin says: its component "))
+    );
+    assert!(!kept.iter().any(|(_, _, l)| l.contains("probe: init")));
 }
 
 // 完了の条件 11: ui-host.refresh tells the Gasho server (plugin.view.refresh), and invalidate the view.

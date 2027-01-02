@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use gasho_os::unix_socket::{UnixListener, UnixStream, listens};
 use serde_json::{Value, json};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -31,6 +31,9 @@ const MODEL: &str = "gpt-5.5-codex-mock";
 const SOCKET_DIR: &str = "app-server-control";
 const SOCKET: &str = "app-server-control.sock";
 const PID_FILE: &str = "mock-app-server.pid";
+/// What a command run in the sandbox (command/exec) fails with on stderr, as where bubblewrap cannot start; without it,
+/// the command ends well. Read from the app-server's own environment.
+const BWRAP_ERROR_ENV: &str = "GASHO_MOCK_CODEX_BWRAP_ERROR";
 
 /// The mock's CODEX_HOME: codex/ in the mocks' folder, where its threads are kept for every account, as the folder of
 /// an account links to "home"'s threads. CODEX_HOME is followed only for an account's own (login.rs): its login and
@@ -98,6 +101,12 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// What command/exec answers, where the sandbox fails with `error` (BWRAP_ERROR_ENV).
+fn ran_in_sandbox(error: Option<String>) -> Value {
+    let error = error.filter(|e| !e.is_empty());
+    json!({ "exitCode": i32::from(error.is_some()), "stdout": "", "stderr": error.unwrap_or_default() })
 }
 
 fn now_s() -> i64 {
@@ -239,7 +248,7 @@ fn socket_of(home: &Path) -> PathBuf {
         });
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        .map_or_else(gasho_os::fs::short_temp, PathBuf::from);
     base.join(format!("gasho-mock-codex-{hash:016x}")).join(SOCKET)
 }
 
@@ -251,7 +260,7 @@ fn daemon_start() -> i32 {
         return 1;
     };
     let socket = socket_of(&home);
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if listens(&socket) {
         println!("{}", json!({ "status": "alreadyRunning", "socketPath": socket }));
         return 0;
     }
@@ -262,22 +271,21 @@ fn daemon_start() -> i32 {
             return 1;
         }
     };
-    use std::os::unix::process::CommandExt;
-    let started = std::process::Command::new(exe)
+    let mut server = std::process::Command::new(exe);
+    server
         .args(["mock-agent", "codex", "app-server", "serve"])
         .arg(&home)
         .arg(&socket)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
+        .stderr(std::process::Stdio::null());
+    let started = gasho_os::process::spawn_group(&mut server);
     if let Err(e) = started {
         eprintln!("could not start the mock app-server: {e}");
         return 1;
     }
     for _ in 0..100 {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if listens(&socket) {
             println!("{}", json!({ "status": "started", "socketPath": socket }));
             return 0;
         }
@@ -296,10 +304,7 @@ fn daemon_stop() -> i32 {
         .ok()
         .and_then(|p| p.trim().parse::<i32>().ok())
     {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
+        gasho_os::process::signal(pid, gasho_os::process::SIGTERM);
     }
     let _ = std::fs::remove_file(dir.join(PID_FILE));
     let _ = std::fs::remove_file(&socket);
@@ -389,12 +394,32 @@ pub struct Server {
     screens: Mutex<HashMap<String, super::screen::ScreenEnv>>,
     /// What thread/settings/update and thread/goal/set switched each thread to, while the app-server runs.
     switched: Mutex<HashMap<String, Switches>>,
+    /// The sandbox and approvals thread/settings/update gave each thread, likewise.
+    permitted: Mutex<HashMap<String, Permitted>>,
 }
 
 type Answer = Result<Value, (i64, String)>;
 
 fn failed(message: impl Into<String>) -> (i64, String) {
     (-32600, message.into())
+}
+
+/// What a thread does without asking, as Codex tells it: at first, Codex's own in a folder it trusts.
+#[derive(Clone)]
+struct Permitted {
+    sandbox: Value,
+    approval: Value,
+    reviewer: Value,
+}
+
+impl Default for Permitted {
+    fn default() -> Permitted {
+        Permitted {
+            sandbox: json!({ "type": "workspaceWrite" }),
+            approval: json!("on-request"),
+            reviewer: json!("user"),
+        }
+    }
 }
 
 impl Server {
@@ -407,6 +432,7 @@ impl Server {
             running: Mutex::new(HashMap::new()),
             screens: Mutex::default(),
             switched: Mutex::default(),
+            permitted: Mutex::default(),
         })
     }
 
@@ -439,13 +465,20 @@ impl Server {
         )
     }
 
+    /// The thread's sandbox and approvals.
+    fn permitted(&self, id: &str) -> Permitted {
+        self.permitted.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
     /// Switches the thread as `change` says, and tells of its settings.
     fn switch(&self, id: &str, change: impl FnOnce(&mut Switches)) {
         change(self.switched.lock().unwrap().entry(id.into()).or_default());
         let (tier, mode) = self.tier_and_mode(id);
+        let permitted = self.permitted(id);
         let settings = json!({
-            "serviceTier": tier, "collaborationMode": mode,
-            "approvalPolicy": "on-request", "sandboxPolicy": { "type": "workspaceWrite" },
+            "serviceTier": tier, "collaborationMode": mode, "activePermissionProfile": null,
+            "approvalPolicy": permitted.approval, "approvalsReviewer": permitted.reviewer,
+            "sandboxPolicy": permitted.sandbox,
         });
         self.notify(
             "thread/settings/updated",
@@ -560,13 +593,16 @@ impl Server {
 
     fn opened(&self, c: &Conversation) -> Value {
         let (tier, mode) = self.tier_and_mode(&c.id);
+        let permitted = self.permitted(&c.id);
         json!({
             "thread": self.thread(c),
             "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
             "reasoningEffort": c.effort.clone().unwrap_or_else(|| "medium".into()),
-            // Codex's own in a folder it trusts: how far a session's subtasks may go (orchestration/access.rs).
-            "approvalPolicy": "on-request",
-            "sandbox": { "type": "workspaceWrite" },
+            // How far a session's subtasks may go (orchestration/access.rs), too.
+            "approvalPolicy": permitted.approval,
+            "approvalsReviewer": permitted.reviewer,
+            "sandbox": permitted.sandbox,
+            "activePermissionProfile": null,
             "serviceTier": tier,
             "collaborationMode": mode,
             "cwd": c.cwd,
@@ -588,6 +624,7 @@ impl Server {
             }], "nextCursor": null })),
             "account/read" => Ok(account(me())),
             "account/rateLimits/read" => Ok(rate_limits_read(me())),
+            "command/exec" => Ok(ran_in_sandbox(std::env::var(BWRAP_ERROR_ENV).ok())),
             "skills/list" => Ok(skills_list(scenario::all(), p)),
             "thread/start" => {
                 let cwd = s("cwd").map(String::from).unwrap_or_else(|| "/".into());
@@ -630,7 +667,18 @@ impl Server {
                 Ok(json!({}))
             }
             "thread/settings/update" => {
-                self.switch(thread_id()?, |switched| {
+                let id = thread_id()?;
+                let given = |key: &str| p.get(key).filter(|v| !v.is_null()).cloned();
+                if let Some(policy) = given("sandboxPolicy") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().sandbox = policy;
+                }
+                if let Some(approval) = given("approvalPolicy") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().approval = approval;
+                }
+                if let Some(reviewer) = given("approvalsReviewer") {
+                    self.permitted.lock().unwrap().entry(id.into()).or_default().reviewer = reviewer;
+                }
+                self.switch(id, |switched| {
                     if let Some(tier) = p.get("serviceTier") {
                         switched.fast = Some(tier.as_str() == Some(FAST_TIER));
                     }
@@ -983,7 +1031,8 @@ impl Server {
                 | Step::SendFile { .. }
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_) => {}
+                | Step::OlderPageError(_)
+                | Step::AutoMode => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }
@@ -1954,6 +2003,62 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Gasho の画面の道具がありません")
+        );
+    }
+
+    // 4rtofl/Gasho.Epic#1842
+    #[tokio::test]
+    async fn the_sandbox_and_approvals_of_a_thread_are_changed_as_codexs_and_told_as_it_is_loaded_again() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].clone();
+        assert_eq!(
+            (&t["sandbox"]["type"], &t["approvalPolicy"], &t["approvalsReviewer"]),
+            (&json!("workspaceWrite"), &json!("on-request"), &json!("user"))
+        );
+        let given = json!({ "threadId": id, "sandboxPolicy": { "type": "readOnly" }, "approvalPolicy": "untrusted",
+            "approvalsReviewer": "auto_review" });
+        let r = rpc.request("thread/settings/update", given).await.unwrap();
+        assert_eq!(r, json!({}));
+        // What is given later leaves it as it is.
+        let fast = json!({ "threadId": id, "serviceTier": FAST_TIER });
+        rpc.request("thread/settings/update", fast).await.unwrap();
+        let told = || -> Vec<Value> {
+            let heard = heard.lock().unwrap();
+            let settings = heard.iter().filter(|(m, _)| m == "thread/settings/updated");
+            settings.map(|(_, p)| p["threadSettings"].clone()).collect()
+        };
+        for _ in 0..200 {
+            if told().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(told().len(), 2);
+        for settings in told() {
+            assert_eq!(settings["sandboxPolicy"], json!({ "type": "readOnly" }));
+            assert_eq!(settings["approvalPolicy"], "untrusted");
+            assert_eq!(settings["approvalsReviewer"], "auto_review");
+        }
+        let again = rpc.request("thread/resume", json!({ "threadId": id })).await.unwrap();
+        assert_eq!(again["sandbox"], json!({ "type": "readOnly" }));
+        assert_eq!(again["approvalPolicy"], "untrusted");
+    }
+
+    // 4rtofl/Gasho.Epic#1841
+    #[tokio::test]
+    async fn a_command_in_the_sandbox_ends_well_or_fails_with_what_the_environment_says() {
+        let (_dir, rpc, _heard) = connected(true).await;
+        let ran = rpc
+            .request("command/exec", json!({ "command": ["/bin/true"] }))
+            .await
+            .unwrap();
+        assert_eq!(ran["exitCode"], 0);
+        assert_eq!(ran_in_sandbox(Some(String::new())), ran);
+        let error = "bwrap: setting up uid map: Permission denied";
+        assert_eq!(
+            ran_in_sandbox(Some(error.into())),
+            json!({ "exitCode": 1, "stdout": "", "stderr": error })
         );
     }
 

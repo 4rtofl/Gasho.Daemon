@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::log;
 use crate::session_args::GashoMcp;
 use crate::terminal::replace_private;
+use crate::util::json_error;
 
 /// The tools a chat of Claude Code has: web search and fetching, allowed without asking. The words are given with "=":
 /// these options take a list, and would take the next argument for one of their tools.
@@ -202,8 +203,9 @@ impl ChatFolders {
                 Ok(list) => list.into_iter().collect(),
                 Err(e) => {
                     log!(
-                        "cannot read {}; starting without the chats' folders {e}",
-                        file.display()
+                        "cannot read {}; starting without the chats' folders {}",
+                        file.display(),
+                        json_error(&e)
                     );
                     BTreeSet::new()
                 }
@@ -253,11 +255,11 @@ impl ChatFolders {
 
 /// `folder` with its symbolic links followed, when that is another name for it.
 fn real(folder: &str) -> Option<String> {
-    let r = std::fs::canonicalize(folder).ok()?.to_string_lossy().into_owned();
+    let r = gasho_os::fs::real_path(folder).ok()?.to_string_lossy().into_owned();
     (r != folder).then_some(r)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Barrier;
 

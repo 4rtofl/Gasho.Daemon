@@ -7,7 +7,6 @@
 // then closed, and answers with `models` before it ends. No model is asked anything, so it uses nothing of the plan's
 // usage. It starts without hooks (whose SessionEnd would reach gasho-daemon as a session that never was), without MCP
 // servers, and keeps no transcript. The models are kept by account in accounts.rs.
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -149,11 +148,7 @@ pub fn has_mythos(models: &[CatalogModel]) -> bool {
 
 /// Makes the empty folder an agent is asked in for the models it offers.
 pub fn make_folder(dir: &Path) -> Result<(), String> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| format!("cannot make {} {e}", dir.display()))
+    gasho_os::fs::create_private_dir_all(dir).map_err(|e| format!("cannot make {} {e}", dir.display()))
 }
 
 /// Asks Claude Code (`bin`, with the account's `env`) for the models it offers, in the empty folder `cwd`.

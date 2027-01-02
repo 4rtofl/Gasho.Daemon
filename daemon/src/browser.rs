@@ -8,15 +8,21 @@
 //
 // Browsers hands the messages of each view to the browser of its session (run.rs), a task of its own that holds the
 // Chromium (process.rs, spoken to with cdp.rs), the tabs (tab.rs) and the views (view.rs). The browser is started when
-// a view opens and let go after a while without one. Its cookies are in a folder of the session's
-// (browser/profiles/), which goes with the session.
+// a view opens or the session's agent uses a tool (agent.rs), and let go after a while without either. Its cookies are
+// in a folder of the session's (browser/profiles/), which goes with the session.
+//
+// The agent's tools (tools.rs) operate the same tabs through the same task: run/agent.rs holds which tab is the
+// agent's and whether the person has taken it over, leave.rs which sites the person lets it see, and read.rs and
+// outline.rs what it sees of a page.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{BrowserRefusalReason, DaemonToHub, HubToDaemon, Int, SessionBrowser};
+use gasho_protocol::{
+    BrowserRefusalReason, DaemonToHub, HubToDaemon, PermissionDecision, PermissionRequestInfo, SessionBrowser,
+};
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -26,20 +32,36 @@ use crate::log;
 use crate::util::now_ms;
 
 mod address;
+mod agent;
 mod cdp;
 mod chromium;
 mod input;
+mod keys;
+mod leave;
+mod outline;
 mod page;
+mod png;
 mod ports;
 mod process;
+mod read;
 mod run;
 mod tab;
+pub mod tools;
 mod view;
 
-#[cfg(test)]
+/// Whether the tests that need a Chromium are to pass without one: never in CI.
+#[cfg(all(test, unix))]
+pub(crate) fn no_chromium() -> bool {
+    tests::program().is_none()
+}
+
+#[cfg(all(test, unix))]
 mod tests;
 
+pub use agent::Answer;
 use chromium::Download;
+pub use leave::QUESTION_PREFIX;
+use outline::Numbers;
 use run::{Msg, Run};
 use view::Size;
 
@@ -79,8 +101,10 @@ struct Slot {
     /// Run::in_use.
     in_use: bool,
     used: Instant,
-    /// The number of its tabs, while it is ready.
-    tabs: Option<usize>,
+    /// SessionInfo.browser, while it is ready.
+    info: Option<SessionBrowser>,
+    /// What its agent's tools ask the person.
+    questions: Vec<PermissionRequestInfo>,
     /// The process group of its Chromium.
     group: Option<i32>,
 }
@@ -124,14 +148,23 @@ impl Ctx {
         true
     }
 
-    fn publish(&self, key: u64, live: bool, in_use: bool, tabs: Option<usize>, group: Option<i32>) {
+    fn publish(
+        &self,
+        key: u64,
+        live: bool,
+        in_use: bool,
+        group: Option<i32>,
+        info: Option<SessionBrowser>,
+        questions: Vec<PermissionRequestInfo>,
+    ) {
         let mut slots = self.slots.lock().unwrap();
         let Some(s) = slots.get_mut(&key) else { return };
         if in_use || s.in_use {
             s.used = Instant::now();
         }
         (s.live, s.in_use, s.group) = (live, in_use, group);
-        let changed = std::mem::replace(&mut s.tabs, tabs) != tabs;
+        let changed = s.info != info || s.questions != questions;
+        (s.info, s.questions) = (info, questions);
         drop(slots);
         if changed {
             (self.changed)();
@@ -149,6 +182,17 @@ fn unique() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
     format!("{}-{:x}-{n}", std::process::id(), now_ms())
+}
+
+/// A word that nobody can guess.
+fn secret() -> String {
+    let mut bytes = [0u8; 16];
+    gasho_os::random::fill(&mut bytes);
+    let hash = Sha256::new().chain_update(bytes).chain_update(unique());
+    if bytes == [0; 16] {
+        log!("browser: this machine gave no random numbers");
+    }
+    hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The view that a message is about.
@@ -200,6 +244,22 @@ struct Browser {
     folder: PathBuf,
     key: Option<u64>,
     missing_since: Option<Instant>,
+    /// Its agent's turn goes on (Browsers::at_work).
+    busy: bool,
+    /// What its agent's tools name the elements by; held by the call that is at work.
+    numbers: Arc<tokio::sync::Mutex<Numbers>>,
+}
+
+impl Browser {
+    fn new(folder: PathBuf) -> Browser {
+        Browser {
+            folder,
+            key: None,
+            missing_since: None,
+            busy: false,
+            numbers: Arc::default(),
+        }
+    }
 }
 
 pub struct Browsers {
@@ -244,12 +304,7 @@ impl Browsers {
             let folder = folder.path();
             match std::fs::read_to_string(folder.join(SESSION_FILE)) {
                 Ok(session) => {
-                    let browser = Browser {
-                        folder,
-                        key: None,
-                        missing_since: None,
-                    };
-                    sessions.insert(session, browser);
+                    sessions.insert(session, Browser::new(folder));
                 }
                 // Nobody's: its making or its removal was cut off.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -315,7 +370,7 @@ impl Browsers {
     }
 
     /// Opens a view whose session is known already.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn open(&self, view: String, session: &str, size: (i64, i64, f64), url: Option<String>) {
         self.open_begun(self.begin(view), session, size, url);
     }
@@ -349,17 +404,14 @@ impl Browsers {
             live: false,
             in_use: false,
             used: Instant::now(),
-            tabs: None,
+            info: None,
+            questions: Vec::new(),
             group: None,
         };
         self.ctx.slots.lock().unwrap().insert(key, slot);
         tokio::spawn(Run::new(self.ctx.clone(), key, folder.clone(), tx, rx).run());
-        let browser = Browser {
-            folder,
-            key: Some(key),
-            missing_since: None,
-        };
-        sessions.insert(session.to_string(), browser);
+        let browser = sessions.entry(session.to_string());
+        browser.or_insert_with(|| Browser::new(folder)).key = Some(key);
         Ok(key)
     }
 
@@ -426,11 +478,93 @@ impl Browsers {
     /// SessionInfo.browser, while the session's browser runs.
     pub fn info(&self, session: &str) -> Option<SessionBrowser> {
         let key = self.sessions.lock().unwrap().get(session)?.key?;
-        let tabs = self.ctx.slots.lock().unwrap().get(&key)?.tabs?;
-        Some(SessionBrowser {
-            agent: None,
-            tabs: Int(i64::try_from(tabs).unwrap_or(i64::MAX)),
-        })
+        self.ctx.slots.lock().unwrap().get(&key)?.info.clone()
+    }
+
+    /// What the tools of the session's agent ask the person, for its permissionRequests.
+    pub fn questions(&self, session: &str) -> Vec<PermissionRequestInfo> {
+        let key = self.sessions.lock().unwrap().get(session).and_then(|b| b.key);
+        let slots = self.ctx.slots.lock().unwrap();
+        let asked = key.and_then(|k| slots.get(&k)).map(|s| s.questions.clone());
+        asked.unwrap_or_default()
+    }
+
+    /// Does what a tool asks of the session's browser, one call after the other. The caller has made sure that the
+    /// session was given the tools.
+    pub async fn call(&self, session: &str, call: tools::Call) -> Answer {
+        let failed = |e: String| Answer {
+            result: agent::refusal(&e),
+            record: "ブラウザーを始められなかった".into(),
+        };
+        let key = match self.key_of(session) {
+            Ok(k) => k,
+            Err(e) => return failed(format!("ブラウザーのフォルダーを作れませんでした：{e}")),
+        };
+        let numbers = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .map(|b| b.numbers.clone())
+            .unwrap_or_default();
+        let tx = self.ctx.slots.lock().unwrap().get(&key).map(|s| s.tx.clone());
+        let Some(tx) = tx else {
+            return failed(NO_SESSION.into());
+        };
+        // One call at a time. The wait for its turn counts too: nothing is done for a caller who has given up.
+        let end = tokio::time::Instant::now() + agent::CALL;
+        let Ok(mut numbers) = tokio::time::timeout_at(end, numbers.lock()).await else {
+            return Answer {
+                result: agent::refusal("前の操作が終わらないので、やめました。まだ何もしていません。"),
+                record: "前の操作が終わらず、しなかった".into(),
+            };
+        };
+        agent::operate(tx, &mut numbers, call, end).await
+    }
+
+    /// The person's answer to a question of `questions`. Err: why it cannot be taken. Ok: a line for the session, when
+    /// the call that asked has stopped waiting.
+    pub async fn answer(
+        &self,
+        session: &str,
+        id: &str,
+        decision: PermissionDecision,
+        message: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let gone = || "この確認は、もうありません。".to_string();
+        let key = self.sessions.lock().unwrap().get(session).and_then(|b| b.key);
+        let (reply, answered) = oneshot::channel();
+        let id = id.to_string();
+        let ask = Msg::Answer {
+            id,
+            decision,
+            message,
+            reply,
+        };
+        self.tell(key.ok_or_else(gone)?, ask);
+        let a = answered.await.map_err(|_| gone())??;
+        Ok(a.late.then(|| a.line()))
+    }
+
+    /// Whether the session's agent is at work, whenever that is read: its hold on the browser ends with its turn.
+    pub fn at_work(&self, session: &str, busy: bool) {
+        let ended = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let Some(b) = sessions.get_mut(session) else { return };
+            let before = std::mem::replace(&mut b.busy, busy);
+            b.key.filter(|_| before && !busy)
+        };
+        if let Some(key) = ended {
+            self.tell(key, Msg::TurnOver);
+        }
+    }
+
+    /// The agent of the session ended its turn.
+    pub fn turn_over(&self, session: &str) {
+        let key = self.sessions.lock().unwrap().get(session).and_then(|b| b.key);
+        if let Some(key) = key {
+            self.tell(key, Msg::TurnOver);
+        }
     }
 
     /// The session has another ID now.
@@ -504,12 +638,13 @@ impl Browsers {
 /// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use.)
 fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+
+    use gasho_os::fs::OpenPrivate;
     let new = file.with_file_name(format!(".new-{}", unique()));
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&new)?;
     out.write_all(text.as_bytes())
         .and_then(|()| std::fs::rename(&new, file))
@@ -520,11 +655,8 @@ fn replace(file: &Path, text: &str) -> std::io::Result<()> {
 
 /// Makes a browser's folder, which only this user may read: a session's cookies are in it.
 fn new_folder(dir: &Path, session: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
     let profiles = dir.join("profiles");
-    builder.recursive(true).create(&profiles)?;
+    gasho_os::fs::create_private_dir_all(&profiles)?;
     let hash = Sha256::digest(session.as_bytes());
     let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     // A session that had this ID before may have kept its folder under another (rekey).
@@ -535,7 +667,7 @@ fn new_folder(dir: &Path, session: &str) -> std::io::Result<PathBuf> {
         })
         .find(|f| !f.exists())
         .unwrap_or_else(|| profiles.join(&name));
-    builder.recursive(false).create(&folder)?;
+    gasho_os::fs::create_private_dir(&folder)?;
     std::fs::write(folder.join(SESSION_FILE), session)?;
     Ok(folder)
 }

@@ -34,22 +34,23 @@
 // and removes its socket, settings, what it kept and its log.
 use std::collections::HashMap;
 use std::io::{BufRead, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::fs::OpenPrivate;
+use gasho_os::ipc::{LocalListener, LocalStream};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Child;
 use tokio::sync::{Notify, mpsc};
 
 use crate::acp_rpc::{AcpRpc, Answer, Handler, Reading};
 use crate::log;
 use crate::terminal::BoxFuture;
+use crate::util::aside;
 
 /// The protocol a relay speaks, and the oldest one this gasho-daemon speaks to.
 pub const PROTOCOL: u64 = 1;
@@ -156,20 +157,20 @@ pub fn relay_command(program: &Path, config: &Path) -> Vec<String> {
 // ---- the relay ----
 
 /// Listens on `socket`, which only its user may open (0600, in a folder that is 0700).
-pub fn listen(socket: &Path) -> std::io::Result<UnixListener> {
+pub fn listen(socket: &Path) -> std::io::Result<LocalListener> {
     if let Some(dir) = socket.parent() {
         private_dir(dir)?;
     }
     // A socket left behind by a relay that died: the name is new to each relay, so nobody else answers on it.
     let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    let listener = LocalListener::bind(socket)?;
+    gasho_os::fs::make_private(socket)?;
     Ok(listener)
 }
 
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    gasho_os::fs::create_private_dir_all(dir)?;
+    gasho_os::fs::make_private_dir(dir)
 }
 
 /// Removes what a relay leaves: its socket, settings, what it kept and its log.
@@ -214,7 +215,7 @@ impl Kept {
             match std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .mode(0o600)
+                .private()
                 .open(&self.file)
             {
                 Ok(f) => self.out = Some(f),
@@ -311,7 +312,7 @@ fn key(id: &Value) -> String {
 pub async fn serve<R, W>(
     agent_out: R,
     mut agent_in: W,
-    listener: UnixListener,
+    listener: LocalListener,
     cfg: &RelayConfig,
     speaks: &Speaks,
     pid: i64,
@@ -436,7 +437,7 @@ fn from_agent(shared: &Shared, line: String) {
 }
 
 /// A connection of a gasho-daemon: it attaches (or closes the relay), then speaks JSON-RPC to the agent through it.
-async fn connection(shared: Arc<Shared>, stream: UnixStream) {
+async fn connection(shared: Arc<Shared>, stream: LocalStream) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let Ok(Some(first)) = lines.next_line().await else {
@@ -631,7 +632,7 @@ pub fn process_launch(program: PathBuf, env: IndexMap<String, String>, scope: Sc
             let log = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .mode(0o600)
+                .private()
                 .open(cfg.log())
                 .map_err(|e| e.to_string())?;
             let mut cmd = tokio::process::Command::new(&command[0]);
@@ -641,16 +642,11 @@ pub fn process_launch(program: PathBuf, env: IndexMap<String, String>, scope: Sc
                 .stdin(std::process::Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
                 .stderr(log);
-            // SAFETY: setsid() in the child before exec: the relay is a session of its own, so that it outlives
-            // gasho-daemon.
-            unsafe {
-                cmd.pre_exec(|| {
-                    libc::setsid();
-                    Ok(())
-                });
-            }
-            // Once dropped, it is not waited for: the relay runs on, and tokio reaps it when it ends.
-            cmd.spawn().map(Some).map_err(|e| e.to_string())
+            // A session of its own, so that it outlives gasho-daemon. Once dropped, it is not waited for: the relay runs
+            // on, and tokio reaps it when it ends.
+            gasho_os::process::spawn_session(&mut cmd)
+                .map(Some)
+                .map_err(|e| e.to_string())
         })
     })
 }
@@ -724,7 +720,8 @@ impl Relays {
         names
     }
 
-    /// Starts `command` in a new relay, and attaches to it: its name, and the connection.
+    /// Starts `command` in a new relay, and attaches to it: its name, and the connection; or why it did not start, as a
+    /// line of the log has it (`util::aside`).
     pub async fn start(
         &self,
         agent: &'static str,
@@ -735,8 +732,7 @@ impl Relays {
         // Short, for the path of its socket: few relays run at once.
         let name = format!("r{}", crate::managed::random_hex(4));
         let mut cfg = self.config_of(&name);
-        // Unix sockets take a path of about 100 bytes at most (104 on macOS).
-        if cfg.socket.as_os_str().len() > 100 {
+        if cfg.socket.as_os_str().len() > gasho_os::ipc::MAX_PATH_BYTES {
             return Err(format!("中継のソケットのパスが長すぎます：{}", cfg.socket.display()));
         }
         cfg.bin = command.bin;
@@ -754,7 +750,7 @@ impl Relays {
         };
         let deadline = tokio::time::Instant::now() + START_WAIT;
         loop {
-            if let Ok(stream) = UnixStream::connect(&cfg.socket).await {
+            if let Ok(stream) = LocalStream::connect(&cfg.socket).await {
                 // A relay this gasho-daemon starts is of its own version.
                 let e = match attach_over(agent, stream, handler.clone(), false).await {
                     Ok(a) => {
@@ -782,7 +778,8 @@ impl Relays {
             if tail.is_empty() {
                 String::new()
             } else {
-                format!("：\n{tail}")
+                // It has what the agent was given.
+                format!("：\n{}", aside(tail))
             }
         ))
     }
@@ -796,9 +793,9 @@ impl Relays {
         {
             log!("the relay {} did not close; killing it and its agent", cfg.name);
             if let Some(pid) = relay.id().and_then(|pid| i32::try_from(pid).ok()) {
-                // SAFETY: kill(2) only sends a signal. To the relay's process group, which its agent is in: the relay
-                // leads a session of its own (process_launch), and is not reaped yet, so the number is still its.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                // To the relay's process group, which its agent is in: the relay leads a session of its own
+                // (process_launch), and is not reaped yet, so the number is still its.
+                gasho_os::process::signal_group(pid, gasho_os::process::SIGKILL);
             }
             let _ = relay.wait().await;
         }
@@ -808,7 +805,7 @@ impl Relays {
     /// Attaches again to the relay `name`.
     pub async fn attach(&self, agent: &'static str, name: &str, handler: Handler) -> Result<Attached, AttachError> {
         let socket = self.socket_of(name);
-        let stream = match UnixStream::connect(&socket).await {
+        let stream = match LocalStream::connect(&socket).await {
             Ok(s) => s,
             Err(e)
                 if matches!(
@@ -826,7 +823,7 @@ impl Relays {
 
     /// Stops the relay `name`, and its agent: every version of the relay takes `close`.
     pub async fn stop(&self, name: &str) {
-        match UnixStream::connect(self.socket_of(name)).await {
+        match LocalStream::connect(self.socket_of(name)).await {
             Ok(mut c) => {
                 let _ = c.write_all(crate::acp_rpc::RELAY_CLOSE.as_bytes()).await;
                 let _ = c.shutdown().await;
@@ -848,7 +845,7 @@ impl Relays {
 /// `check`: refused when the relay speaks a protocol this one does not.
 async fn attach_over(
     agent: &'static str,
-    stream: UnixStream,
+    stream: LocalStream,
     handler: Handler,
     check: bool,
 ) -> Result<Attached, AttachError> {

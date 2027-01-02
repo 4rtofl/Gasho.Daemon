@@ -20,7 +20,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 |---|---|---|
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
-| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）、どのアカウントのログインかの ID（`identities`）とフォルダーの別名（`names`）（下の「同じアカウントへのログインし直し」）、1 つにまとめて消えた行の id と、残した行・そのときの ID（`claude.merged`。下の「同じアカウントの行を 1 つにまとめる」）。認証情報は入らない | 0600 |
+| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）、どのアカウントのログインかの ID（`identities`）とフォルダーの別名（`names`）（下の「同じアカウントへのログインし直し」）、1 つにまとめて消えた行の id と、残した行・そのときの ID（`claude.merged`。下の「同じアカウントの行を 1 つにまとめる」）、`accounts.json` を読めなかったときにあったフォルダーとキーの id（`spared`。下の「起動のときの片付け」）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
@@ -37,6 +37,15 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 - gasho-daemon は、このモードでフォルダーとファイルを作る。起動のたびに、state のフォルダー・`accounts.json`・`accounts/` の下のフォルダー（リンクの先はたどらない）・API 接続のキーのファイルのモードを確かめ、広すぎれば狭めてログに出す（`daemon/src/accounts/guard.rs`）
 - 狭められないとき（ほかの利用者のフォルダーなど）は、ログに出し、`gasho-daemon doctor` の「アカウントの保護」に、そのファイルと直すコマンドを出す
+
+## 起動のときの片付け（4rtofl/Gasho.Epic#2265）
+
+gasho-daemon は、起動のたびに、`accounts.json` に無いアカウントのフォルダーと API 接続のキーを消します。ログインや保存の途中で止まったときの余りです。
+
+- `accounts.json` が無いときは、アカウントが無いものとして片付ける
+- `accounts.json` が壊れているか読めないときは、どれが余りか分からないので消さない。home のアカウントだけで動き、そのときにあったフォルダーとキーの id を、エージェントごとの `spared` に入れる。`spared` は、次に一覧が保存されるときに `accounts.json` に入り、そのあとの起動でも、その id のものは消さない
+- 一覧は元に戻さない。残したフォルダーとキーは、画面のアカウントには出ない
+- `accounts.json` は、一時ファイルに書き終わってから置き換える。書けなかったときは、前のものが残る
 
 ## 初めての起動の答え（4rtofl/Gasho.Epic#1325）
 

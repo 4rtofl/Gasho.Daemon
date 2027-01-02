@@ -7,11 +7,13 @@
 // sessions are AgySessions (antigravity.rs) of the flavor CODEX: one process of codex-acp runs every session of an
 // account, with its CODEX_HOME. What they show is what a session of Codex shows over the app-server: its tools named as
 // codex_map.rs names them, its subagents as calls of Agent, its compactions marked.
-use gasho_protocol::{AgentKind, AgentModel, TranscriptBlock};
+use gasho_protocol::{AgentKind, AgentModel, Int, PermissionOption, SessionPermissions, TranscriptBlock};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::antigravity::Flavor;
 use crate::codex_map::{stringify_pretty, unwrapped};
+use crate::orchestration::access::Access;
 use crate::util::clip;
 
 const MAX_TOOL: usize = 2000;
@@ -187,6 +189,76 @@ pub fn merge_models(acp: Option<Vec<AgentModel>>, server: Option<Vec<AgentModel>
             })
             .collect(),
     )
+}
+
+/// A mode of codex-acp's that a session can be put in (its select of the category "mode"): what it may do without
+/// asking. "permission-profile:<id>" is a permission profile of the person's config.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct ModeOption {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// The place of a mode among codex-acp's, a larger one going further; None of one that Gasho does not know, a
+/// permission profile among them.
+pub fn mode_rank(mode: &str) -> Option<i64> {
+    match mode {
+        "read-only" => Some(0),
+        "default" => Some(1),
+        "workspace-write" => Some(2),
+        "agent" => Some(3),
+        "agent-full-access" | "full-access" => Some(4),
+        _ => None,
+    }
+}
+
+/// Whether the mode `then` is known to narrow a session in the mode `now`: only when the places of both are.
+pub fn narrows(now: Option<&str>, then: &str) -> bool {
+    matches!((now.and_then(mode_rank), mode_rank(then)), (Some(now), Some(then)) if then < now)
+}
+
+/// Whether the mode `then` is known to go further than the mode `now`.
+pub fn widens(now: &str, then: &str) -> bool {
+    match (mode_rank(now), mode_rank(then)) {
+        (Some(now), Some(then)) => then > now,
+        // Nothing goes less far than the narrowest.
+        (Some(0), None) => true,
+        _ => false,
+    }
+}
+
+/// SessionInfo.permissions of a session over codex-acp: in the mode `current`, of those it offers, which it can be
+/// changed to when `changeable`.
+pub fn permissions_of(current: Option<&str>, options: &[ModeOption], changeable: bool) -> SessionPermissions {
+    let rank = |mode: &str| mode_rank(mode).map(Int);
+    let label = |o: &ModeOption| (!o.name.is_empty()).then(|| o.name.clone());
+    let offered = || {
+        let mut all: Vec<PermissionOption> = options
+            .iter()
+            .map(|o| PermissionOption {
+                access: Access::of_acp(Some(&o.id)).into(),
+                // codex-acp does not tell the policies of its modes.
+                approval: None,
+                id: o.id.clone(),
+                label: label(o),
+                rank: rank(&o.id),
+                sandbox: None,
+            })
+            .collect();
+        // Those whose place is not known come last, in codex-acp's order.
+        all.sort_by_key(|o| o.rank.map_or(i64::MAX, |r| r.0));
+        all
+    };
+    SessionPermissions {
+        access: Access::of_acp(current).into(),
+        approval: None,
+        current: current.map(String::from),
+        label: options.iter().find(|o| Some(o.id.as_str()) == current).and_then(label),
+        options: (changeable && !options.is_empty()).then(offered),
+        rank: current.and_then(rank),
+        sandbox: None,
+    }
 }
 
 #[cfg(test)]

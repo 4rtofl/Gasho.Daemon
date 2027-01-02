@@ -7,10 +7,12 @@
 // told the URLs here, so the files can move by changing this Worker alone:
 //
 //   /daemon/install.sh                                 install.sh of the latest release
+//   /daemon/install.ps1                                install.ps1 of the latest release (Windows)
 //   /daemon/latest.json                                manifest.json of the latest release
 //   /daemon/stable/install.sh, …/latest.json           the same as the two above
-//   /daemon/<version>/install.sh, …/manifest.json      the files of the release daemon-v<version> (pre-releases too)
+//   /daemon/<version>/install.sh, …/install.ps1, …/manifest.json   the files of the release daemon-v<version> (pre-releases too)
 //   /daemon/<version>/gasho-daemon-<platform>.tar.gz   302 to the file on GitHub (the tarballs do not pass through here)
+//   /daemon/<version>/gasho-plugin-host-windows-x64.tar.gz   the same: gasho-plugin-host for gasho-hub on Windows
 //
 // install.sh and the JSON are fetched from GitHub and answered with 200, kept for a few minutes in Cloudflare's cache.
 // Anything else is 404, and so is what GitHub has not got: the latest release while there are only pre-releases (GitHub's
@@ -25,7 +27,9 @@
 /** The versions: x.y.z, the way scripts/release.ts makes them. */
 export const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 /** The machines a release has a tarball for (RELEASE_TARGETS in scripts/native.ts). */
-export const PLATFORMS = ["darwin-arm64", "linux-x64"];
+export const PLATFORMS = ["darwin-arm64", "linux-x64", "windows-x64"];
+/** The tarballs of a release. */
+const TARBALLS = [...PLATFORMS.map((p) => `gasho-daemon-${p}.tar.gz`), "gasho-plugin-host-windows-x64.tar.gz"];
 
 /** How long an answer from GitHub is kept, in seconds: a file, and the 404 of one that is not there (yet). */
 export const FOUND_TTL = 300;
@@ -50,14 +54,15 @@ export type Route =
 export function route(pathname: string, releases: string): Route | null {
 	const latest = `${releases}/latest/download`;
 	if (pathname === "/daemon/install.sh" || pathname === "/daemon/stable/install.sh") return { kind: "fetch", url: `${latest}/install.sh`, type: TEXT };
+	if (pathname === "/daemon/install.ps1") return { kind: "fetch", url: `${latest}/install.ps1`, type: TEXT };
 	if (pathname === "/daemon/latest.json" || pathname === "/daemon/stable/latest.json") return { kind: "fetch", url: `${latest}/manifest.json`, type: JSON_TYPE };
 	const m = /^\/daemon\/([^/]+)\/([^/]+)$/.exec(pathname);
 	if (!m || !VERSION_RE.test(m[1]!)) return null;
 	const [, version, file] = m as unknown as [string, string, string];
 	const at = `${releases}/download/daemon-v${version}`;
-	if (file === "install.sh") return { kind: "fetch", url: `${at}/install.sh`, type: TEXT };
+	if (file === "install.sh" || file === "install.ps1") return { kind: "fetch", url: `${at}/${file}`, type: TEXT };
 	if (file === "manifest.json") return { kind: "fetch", url: `${at}/manifest.json`, type: JSON_TYPE };
-	if (PLATFORMS.some((p) => file === `gasho-daemon-${p}.tar.gz`)) return { kind: "redirect", url: `${at}/${file}` };
+	if (TARBALLS.includes(file)) return { kind: "redirect", url: `${at}/${file}` };
 	return null;
 }
 

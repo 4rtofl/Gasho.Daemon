@@ -15,10 +15,7 @@ const NAME: usize = 100;
 /// `not` is the process groups that are left out (the browsers' Chromiums), as gasho-daemon itself is.
 pub async fn listening(not: &[i32]) -> Result<Vec<BrowserPort>, String> {
     let me = std::process::id() as i32;
-    let ours = |pid: i32| {
-        // SAFETY: only asks.
-        pid == me || not.contains(&unsafe { libc::getpgid(pid) })
-    };
+    let ours = |pid: i32| pid == me || gasho_os::process::group_of(pid).is_some_and(|g| not.contains(&g));
     let mut ports: BTreeMap<u16, Option<String>> = BTreeMap::new();
     for (port, process) in found().await? {
         if process.as_ref().is_some_and(|(pid, _)| ours(*pid)) {
@@ -45,7 +42,7 @@ pub async fn listening(not: &[i32]) -> Result<Vec<BrowserPort>, String> {
 /// A port, and the process that listens on it (its ID and name) when it can be told.
 pub(super) type Found = (u16, Option<(i32, String)>);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(super) async fn found() -> Result<Vec<Found>, String> {
     // There may be many processes to look through.
     tokio::task::spawn_blocking(from_proc)
@@ -53,10 +50,9 @@ pub(super) async fn found() -> Result<Vec<Found>, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn from_proc() -> Result<Vec<Found>, String> {
-    // SAFETY: only asks.
-    let me = unsafe { libc::getuid() }.to_string();
+    let me = gasho_os::machine::uid().to_string();
     let mut sockets: Vec<(u16, String)> = Vec::new();
     for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let text = match std::fs::read_to_string(file) {
@@ -96,8 +92,14 @@ fn from_proc() -> Result<Vec<Found>, String> {
         .collect())
 }
 
+/// The browsers of sessions are not for Windows yet (process.rs): nothing asks for what they could open.
+#[cfg(windows)]
+pub(super) async fn found() -> Result<Vec<Found>, String> {
+    Ok(Vec::new())
+}
+
 /// The port and the inode of a line of /proc/net/tcp that is a socket of the user `uid` that listens.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn listener(line: &str, uid: &str) -> Option<(u16, String)> {
     let f: Vec<&str> = line.split_whitespace().collect();
     // 0A: LISTEN.
@@ -111,8 +113,7 @@ fn listener(line: &str, uid: &str) -> Option<(u16, String)> {
 /// Not on a thread of its own: every process is started on the runtime's (runtime() in main.rs).
 #[cfg(target_os = "macos")]
 pub(super) async fn found() -> Result<Vec<Found>, String> {
-    // SAFETY: only asks.
-    let me = unsafe { libc::getuid() }.to_string();
+    let me = gasho_os::machine::uid().to_string();
     let args = ["-nP", "-a", "-u", &me, "-iTCP", "-sTCP:LISTEN", "+c", "0", "-F", "pcn"];
     let out = match crate::util::run("/usr/sbin/lsof", &args, &crate::util::Run::default()).await {
         Ok(out) => out,
@@ -124,7 +125,7 @@ pub(super) async fn found() -> Result<Vec<Found>, String> {
 }
 
 /// `lsof -F pcn`: a process's ID (p) and name (c), then the address (n) of each of its sockets.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn from_lsof(text: &str) -> Vec<Found> {
     let (mut pid, mut name) = (0, String::new());
     let mut out = Vec::new();
@@ -146,5 +147,5 @@ fn from_lsof(text: &str) -> Vec<Found> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

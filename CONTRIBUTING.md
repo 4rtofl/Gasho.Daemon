@@ -15,13 +15,18 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 - `fmt`（`reuse lint` も流す。下の「著作権とライセンスの表示」）
 - `clippy (linux-x64)`
 - `test (linux-x64)`（試験の前に、plugin API 2 の試験の component `wasm-host/probe` を `wasm32-wasip3` で作り、`GASHO_WASM_PROBE` で試験に渡す。plugin API 2.0 と 2.1 の WIT でも作り、`GASHO_WASM_PROBE_2_0`・`GASHO_WASM_PROBE_2_1` で渡す。hub の部分の試験の component `plugin-host/probe` も同じく作り、`GASHO_HUB_PROBE`・`GASHO_HUB_PROBE_2_1` で渡す。作って渡すのは `scripts/probes.sh` で、Chusai の検証（`.github/chusai.json`）も同じものを使う。CI では、これらが無いと試験が落ちる）
-- `darwin-arm64`（macOS の job はこれ 1 つ。clippy と test（その前に試験の component を作る）のあと、PR では、darwin-arm64 の release と次の版を release より軽い `ci` の profile で作り、署名した gasho-daemon が試験の component を動かすか（`gasho-daemon wasm-check`。entitlement は `scripts/gasho-daemon.entitlements`。CI の Mac では entitlement が足りなくても動くので、entitlement か wasmtime の版を変えたら、SIP が有効な Mac でも流す。`docs/wasm-plugins.md` の「確かめる」）、tarball・install.sh・update を続けて確かめる。main への push では clippy と test だけを流す。Draft の PR では流れず、Draft を外すと流れる。`.github/workflows/ci.yml`）
+- `darwin-arm64`（macOS の job はこれ 1 つ。clippy と test（その前に試験の component を作る）のあと、PR では、darwin-arm64 の release と次の版を release より軽い `ci` の profile で作り、署名した gasho-daemon が試験の component を動かすか（`gasho-daemon wasm-check`。entitlement は `scripts/gasho-daemon.entitlements`。CI の Mac では entitlement が足りなくても動くので、entitlement か wasmtime の版を変えたら、SIP が有効な Mac でも流す。`docs/wasm-plugins.md` の「確かめる」）、tarball・install.sh・update・直接の通り道からの更新とターミナル（`scripts/check-direct-update.ts`）を続けて確かめる。main への push では clippy と test だけを流す。Draft の PR では流れず、Draft を外すと流れる。`.github/workflows/ci.yml`）
 - `protocol`（`protocol/generate.sh` で作り直した `protocol/schema/protocol.schema.json`・`protocol/schema/client.schema.json`・`protocol/src/generated.rs`・`protocol-client/src/generated.rs` が、リポジトリにあるものと同じか。`daemon/src/plugins.rs` の `PLUGIN_API` が、Gasho.Web の main のプラグインの SDK の `PLUGIN_API` より古くないか。プラグインの WIT の写し `wasm-host/wit` が、Gasho.Plugins の main か、開いている PR（fork からのものを除く）のどれかの `wit/` と同じか（どれとも同じでなければ落ちる。main に `wit/` が無いときは、それも違いに数える。`scripts/check-wit.ts`））
 - `epic-approved`（承認の要る Epic の sub PR を、その Epic の PR が承認されるまで main に入れない。[4rtofl/Gasho.Epic#894](https://github.com/4rtofl/Gasho.Epic/issues/894)）
   - 承認の要る Epic（Epic の bot が、その Epic の PR に承認を求めるもの）の sub PR には、Gasho.Epic の sub PR の bot（Gasho Triage の App）が pending を付けます。Epic の PR が承認されると、Epic の bot が success にします。それまで、必須のチェックが通っても、人の手でもマージできません
   - ほかの PR（承認の要らない Epic の sub PR、sub PR でない PR）には、sub PR の bot がすぐ success を付けます。マージは今までどおりです
   - fork からの PR には付かないので、マージできません（fork からは PR を出さない決まりです）
   - 中身は、`.github/workflows/sub-pr-auto-merge.yml` が呼ぶ Gasho.Epic の `scripts/sub-pr/` にあります。決まりは [Gasho.Epic の README の「承認の要る Epic の sub PR」](https://github.com/4rtofl/Gasho.Epic#承認の要る-epic-の-sub-prepic-approved)にあります
+
+必須ではありませんが、CI は Windows（`windows-latest`）でも次を流します（[4rtofl/Gasho.Epic#1565](https://github.com/4rtofl/Gasho.Epic/issues/1565)）。どちらも Draft でも流れます。落ちたら直します。
+
+- `windows-x64`：clippy と試験。試験は `cargo nextest` が 1 つずつ別のプロセスで流し、名前と結果をその場でログに出す。3 分で終わらない試験は止めて、失敗にする（`.config/nextest.toml`）。sh や Unix の権限を使う試験は、`#[cfg(unix)]` で外している。Windows の動きの試験は `daemon/tests/windows.rs`・`terminal-host/tests/windows.rs`・`os/` にある。`os/tests/other_user.rs` は、同じマシンのほかの利用者を作って、パイプとファイルを開けないことを見る
+- `install.ps1 (windows-x64)`：リリースのファイルを `ci` の profile で作り、管理者でない利用者で `scripts/check-windows.ps1` を流す（入れる・サインインのときの起動・セッション・更新・巻き戻し・取り除く）。続けて、登録していないマシンで、直接の通り道からの更新とターミナル（`scripts/check-direct-update.ts`）を確かめる。エージェント・Git・GitHub CLI の入れ方（`daemon/src/tools*`・`daemon/src/daemon/tools*`）か、この確かめを変えた PR では、それぞれの公式の配布元から本当に入れて、版を読めることも確かめる（`scripts/check-windows-tools.ts`。約 1 GB を落とし、ログインはしない）
 
 ### 製品コードに触れない PR
 
@@ -33,7 +38,7 @@ PR が変えるファイルが、次の一覧に入るものだけのときは�
 
 一覧は `scripts/light.ts` の `LIGHT` にあり、CI の `changes` が判定します。
 
-- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`（job ごと飛ばす）
+- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`gasho-log (windows-x64)`・`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`・`windows-x64`・`install.ps1 (windows-x64)`（job ごと飛ばす）
 - **省かないもの**：`fmt`（`reuse lint` も）・`install-worker`・`protocol`。`scripts/*.test.ts` は、省いたときは `test (linux-x64)` の中で流す
 - **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push、base が main でない PR
 - base が main でない PR（ほかの PR に積んだ PR）では判定しません。下の PR との差だけで省くと、base を main に変えたあとも（CI は流れ直さない）、下のコードを確かめていない成功のチェックが残るためです

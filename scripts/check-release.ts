@@ -6,8 +6,10 @@
 //
 //   - manifest.json has the version in the source, and a SHA-256 and size that match each
 //     tarball; with GASHO_NATIVE_REQUIRED=1, a tarball for each of RELEASE_TARGETS
-//   - each tarball has gasho-daemon, gasho-terminal-host and claude-plugin/ at its top, and nothing else
-//   - install.sh has the version and the SHA-256 of each tarball of manifest.json, and is scripts/install.sh with them
+//   - each tarball has gasho-daemon, gasho-terminal-host and claude-plugin/ at its top (on Windows, the programs with
+//     .exe and gasho-daemon-service.exe too), and nothing else; gasho-plugin-host's has it alone
+//   - install.sh has the version and the SHA-256 of each tarball of manifest.json, and is scripts/install.sh with them;
+//     so is install.ps1 scripts/install.ps1
 //   - the tarball of this machine, unpacked, runs: `gasho-daemon version` says the version, and
 //     `gasho-terminal-host --version` works
 //   - on macOS, the designated requirement (`codesign -d -r-`) of gasho-daemon and gasho-terminal-host is said. With
@@ -21,9 +23,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RELEASE_TARGETS } from "./native.ts";
+import { isWindows, MACHINE, PLUGIN_HOST, programFile, RELEASE_TARGETS } from "./native.ts";
 import { designated, developerIdProblem, display, SIGNED, signatureProblems, trialProblem } from "./sign.ts";
-import { CONTENTS, daemonVersion, INSTALL_SH, INSTALL_TEMPLATE, installScript, MANIFEST, OUT, readInstallScript, readManifest, sha256, tarballName } from "./pack.ts";
+import { type Asset, contentsOf, daemonVersion, INSTALL_PS1, INSTALL_PS1_TEMPLATE, INSTALL_SH, INSTALL_TEMPLATE, installScript, MANIFEST, OUT, pluginHostName, readInstallScript, readManifest, sha256, TAR, tarballName } from "./pack.ts";
 
 /** What is wrong with the signatures of the programs unpacked in <into>, as GASHO_SIGNING_REQUIRED asks (see the top). */
 function signingProblems(into: string, here: string, env: NodeJS.ProcessEnv): string[] {
@@ -56,22 +58,26 @@ function check(dir: string): void {
   const missing = Object.keys(RELEASE_TARGETS).filter((p) => !platforms.includes(p));
   if (process.env.GASHO_NATIVE_REQUIRED === "1" && missing.length > 0) problems.push(`no tarball for ${missing.join(", ")}`);
 
-  for (const platform of platforms) {
-    const p = manifest.platforms[platform];
+  /** The tarball `p` of `platform`: its name, its size and SHA-256, and what it has at its top. */
+  const checkTarball = (platform: string, p: Asset, name: string, contents: string[]) => {
     const file = path.join(dir, p.file);
-    if (p.file !== tarballName(platform)) problems.push(`${platform}: the file is ${p.file}, not ${tarballName(platform)}`);
+    if (p.file !== name) problems.push(`${platform}: the file is ${p.file}, not ${name}`);
     if (!fs.existsSync(file)) {
       problems.push(`${platform}: ${p.file} is not there`);
-      continue;
+      return;
     }
     const size = fs.statSync(file).size;
     const hash = sha256(file);
     if (size !== p.size) problems.push(`${platform}: ${p.file} is ${size} bytes, ${MANIFEST} says ${p.size}`);
     if (hash !== p.sha256) problems.push(`${platform}: ${p.file} has sha256 ${hash}, ${MANIFEST} says ${p.sha256}`);
-    const tops = [...new Set(execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean).map((e) => e.replace(/^\.\//, "").split("/")[0]))].sort();
-    if (tops.join(" ") !== [...CONTENTS].sort().join(" ")) problems.push(`${platform}: ${p.file} has ${tops.join(", ")} at its top, not ${CONTENTS.join(", ")}`);
+    const tops = [...new Set(execFileSync(TAR, ["-tzf", file], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean).map((e) => e.replace(/^\.\//, "").split("/")[0]))].sort();
+    if (tops.join(" ") !== [...contents].sort().join(" ")) problems.push(`${platform}: ${p.file} has ${tops.join(", ")} at its top, not ${contents.join(", ")}`);
     console.log(`${platform}: ${p.file} ${size} bytes, sha256 ${hash}`);
-  }
+  };
+  for (const platform of platforms) checkTarball(platform, manifest.platforms[platform], tarballName(platform), contentsOf(platform));
+  const hosts = manifest.pluginHost ?? {};
+  for (const platform of platforms.filter((p) => isWindows(p) && !hosts[p])) problems.push(`${platform}: ${MANIFEST} has no ${PLUGIN_HOST}`);
+  for (const [platform, p] of Object.entries(hosts)) checkTarball(platform, p, pluginHostName(platform), [programFile(PLUGIN_HOST, platform)]);
 
   const script = path.join(dir, INSTALL_SH);
   if (!fs.existsSync(script)) {
@@ -88,16 +94,20 @@ function check(dir: string): void {
     console.log(`${INSTALL_SH}: ${said.version}, ${Object.entries(said.sha256).filter(([, h]) => h).map(([p]) => p).join(", ")}`);
   }
 
-  const here = `${process.platform}-${process.arch}`;
+  const ps1 = path.join(dir, INSTALL_PS1);
+  if (!fs.existsSync(ps1)) problems.push(`${INSTALL_PS1} is not there`);
+  else if (fs.readFileSync(ps1, "utf8") !== installScript(fs.readFileSync(INSTALL_PS1_TEMPLATE, "utf8"), manifest)) problems.push(`${INSTALL_PS1} is not scripts/${INSTALL_PS1} with the version and the SHA-256 written into it`);
+
+  const here = MACHINE;
   const mine = manifest.platforms[here];
   if (mine && fs.existsSync(path.join(dir, mine.file))) {
     const into = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-daemon-release-"));
     try {
-      execFileSync("tar", ["-xzf", path.join(dir, mine.file), "-C", into]);
-      const said = execFileSync(path.join(into, "gasho-daemon"), ["version"], { encoding: "utf8" }).trim();
+      execFileSync(TAR, ["-xzf", path.join(dir, mine.file), "-C", into]);
+      const said = execFileSync(path.join(into, programFile("gasho-daemon", here)), ["version"], { encoding: "utf8" }).trim();
       console.log(`${here}: gasho-daemon version: ${said}`);
       if (said !== want) problems.push(`${here}: gasho-daemon version says ${said}, not ${want}`);
-      const host = execFileSync(path.join(into, "gasho-terminal-host"), ["--version"], { encoding: "utf8" }).trim();
+      const host = execFileSync(path.join(into, programFile("gasho-terminal-host", here)), ["--version"], { encoding: "utf8" }).trim();
       console.log(`${here}: gasho-terminal-host --version: ${host}`);
       if (!fs.existsSync(path.join(into, "claude-plugin/.claude-plugin/plugin.json"))) problems.push(`${here}: claude-plugin/.claude-plugin/plugin.json is not there`);
       if (process.platform === "darwin") problems.push(...signingProblems(into, here, process.env));

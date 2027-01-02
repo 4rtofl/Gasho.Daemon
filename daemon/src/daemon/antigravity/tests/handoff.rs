@@ -158,6 +158,32 @@ async fn the_person_is_asked_with_the_models_that_can_go_on_and_no_session_is_st
     assert_eq!(d.plugin_sessions().len(), 1);
 }
 
+// 4rtofl/Gasho.Daemon#655
+#[tokio::test]
+async fn the_model_gasho_starts_such_sessions_with_is_suggested_first_until_the_person_chooses_one() {
+    for (commander, first) in [
+        (None, NEON),
+        (
+            Some(json!({ "agent": "antigravity", "model": "claude-opus-5-5" })),
+            "claude-opus-5-5",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+        let role = |name: &str, model: &str| json!({ "name": name, "candidates": [{ "agent": "antigravity", "model": model }] });
+        let mut set = json!({ "roles": [role("設計", HYDROGEN), role("実装", CARBON)] });
+        if let Some(c) = commander {
+            set["commander"] = c;
+        }
+        settings(&d, set);
+        claude_commander(&f, &d).await;
+        d.commander_ended("claude-1", false);
+        until(|| asked(&d, "claude-1").is_some()).await;
+        assert_eq!(models(&asked(&d, "claude-1").unwrap()), [first, HYDROGEN, CARBON]);
+    }
+}
+
 #[tokio::test]
 async fn once_the_person_answers_that_it_is_not_handed_on_they_are_not_asked_about_that_again() {
     let mut f = Fixture::new();
@@ -459,6 +485,30 @@ async fn the_new_session_asks_the_person_about_all_that_the_one_before_asked_abo
         let t = delegated(&d, &key, task).await;
         let subtask = f.agy.conversation(t[0]["session"].as_str().unwrap()).unwrap();
         assert_eq!(subtask.mode, looks, "{mode}");
+    }
+}
+
+// 4rtofl/Gasho.Daemon#430: it goes on with the same work, in a browser of its own. A subtask is given none.
+#[tokio::test]
+async fn the_new_session_has_the_browser_tools_only_if_the_one_before_had_them() {
+    for browser in [true, false] {
+        let mut f = Fixture::new();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+        let launch = json!({ "type": "session.launch", "requestId": "giver", "cwd": f.folder, "agent": "antigravity",
+            "orchestration": true, "browser": browser });
+        let r = ask(&d, &mut sent, &mut Vec::new(), serde_json::from_value(launch).unwrap()).await;
+        let old = r["sessionId"].as_str().unwrap();
+        assert_eq!(d.has_browser(old), browser);
+        agy_used(&d, &[(NEON_NAME, 96.0, 2)]);
+        let h = asked_after(&d, &mut sent, old, "続けて").await.unwrap();
+        let (new, _) = handed_on(&f, &d, &mut sent, old, &h).await;
+        assert_eq!(d.has_browser(&new), browser);
+        let server = f.agy.received("session/new").last().unwrap()["params"]["mcpServers"][0].clone();
+        assert_eq!(server["args"][2].as_str().unwrap().contains("browser"), browser);
+        let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
+        let t = delegated(&d, &server["env"][0]["value"], task).await;
+        assert!(!d.has_browser(t[0]["session"].as_str().unwrap()));
     }
 }
 

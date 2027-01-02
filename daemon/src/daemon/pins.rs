@@ -14,6 +14,7 @@ use super::Daemon;
 use crate::launch::{error, result};
 use crate::log;
 use crate::terminal::replace_private;
+use crate::util::json_error;
 
 /// At most this many ids are kept, the latest pinned last: a session that ended outside Gasho is not told of, so its
 /// id stays until it is pushed out.
@@ -33,7 +34,11 @@ impl Pins {
     pub(crate) fn load(file: PathBuf) -> Pins {
         let ids = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|e| {
-                log!("cannot read {}; starting without the pinned tabs {e}", file.display());
+                log!(
+                    "cannot read {}; starting without the pinned tabs {}",
+                    file.display(),
+                    json_error(&e)
+                );
                 Vec::new()
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),

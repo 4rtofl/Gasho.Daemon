@@ -238,7 +238,7 @@ impl Daemon {
                     .launch_with_profile(
                         &o.cwd,
                         o.name.as_deref(),
-                        o.trust,
+                        o.trust.into(),
                         agent,
                         false,
                         effort.as_ref().and_then(word).as_deref(),

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
+use crate::agent_commands::{hook, hook_or_denied};
 use crate::log;
 pub use crate::mcp::Tools;
 use crate::util::{Run, run};
@@ -152,7 +153,7 @@ pub async fn session_commands(native: &Path) -> SessionCommands {
     if let Err(e) = run(&host, &["statusline-relay"], &o).await {
         log!(
             "the terminal host {host} does not run the status line here ({}); the sessions' status lines and hooks may fail",
-            e.message
+            e.logged()
         );
     }
     SessionCommands {
@@ -236,7 +237,7 @@ pub fn status_line_launch(
 ) -> (Vec<String>, IndexMap<String, String>) {
     let mut status_line = Map::new();
     status_line.insert("type".into(), json!("command"));
-    status_line.insert("command".into(), json!(command_of(relay)));
+    status_line.insert("command".into(), json!(crate::agent_commands::status_line(relay)));
     if let Some(u) = user {
         if let Some(p) = &u.padding {
             status_line.insert("padding".into(), Value::Number(p.clone()));
@@ -270,7 +271,7 @@ pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
     let mut hooks = Map::new();
     hooks.insert(
         "PreToolUse".into(),
-        json!([{ "matcher": GUARD_MATCHER, "hooks": [{ "type": "command", "command": command_of(command), "timeout": 10 }] }]),
+        json!([{ "matcher": GUARD_MATCHER, "hooks": [hook(command, 10)] }]),
     );
     hooks
 }
@@ -278,15 +279,14 @@ pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
 /// The PreToolUse hook of a chat that is given Read (chat::claude_chat_args): it lets the chat read the files attached
 /// to it, in its folder of `attachments`, and no other, running `command` (its words). It stands in for guard_hooks: a
 /// chat has none of those tools. Claude Code goes on with its own rules when a hook fails, and they let the files of
-/// the session's folder be read without asking (2.1.352); `|| exit 2` denies the call instead.
+/// the session's folder be read without asking (2.1.352): a hook that fails denies the call instead (hook_or_denied).
 pub fn chat_read_hooks(command: &[String], attachments: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
     words.push(attachments.to_string_lossy().into_owned());
-    let command = format!("{} || exit 2", command_of(&words));
     let mut hooks = Map::new();
     hooks.insert(
         "PreToolUse".into(),
-        json!([{ "matcher": "Read", "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }]),
+        json!([{ "matcher": "Read", "hooks": [hook_or_denied(&words, 10)] }]),
     );
     hooks
 }
@@ -305,7 +305,7 @@ pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut hooks = Map::new();
     hooks.insert(
         "PermissionRequest".into(),
-        json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": command_of(&words), "timeout": PERMISSION_TIMEOUT_S }] }]),
+        json!([{ "matcher": "AskUserQuestion", "hooks": [hook(&words, PERMISSION_TIMEOUT_S)] }]),
     );
     hooks
 }
@@ -317,10 +317,7 @@ pub fn prompt_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
     words.push(socket.to_string_lossy().into_owned());
     let mut hooks = Map::new();
-    hooks.insert(
-        "UserPromptSubmit".into(),
-        json!([{ "hooks": [{ "type": "command", "command": command_of(&words), "timeout": 10 }] }]),
-    );
+    hooks.insert("UserPromptSubmit".into(), json!([{ "hooks": [hook(&words, 10)] }]));
     hooks
 }
 
@@ -408,6 +405,22 @@ pub trait ScreenKeys: Send + Sync {
     fn bind(&self, key: &str, session: &str);
 }
 
+/// Keys that are bound to nothing, for the tests of the agents' sessions.
+#[cfg(test)]
+pub(crate) struct FakeKeys;
+
+#[cfg(test)]
+impl ScreenKeys for FakeKeys {
+    fn make(&self, _: Option<&str>) -> Option<ScreenEnv> {
+        Some(ScreenEnv {
+            key: "k".into(),
+            socket: "/s".into(),
+        })
+    }
+
+    fn bind(&self, _: &str, _: &str) {}
+}
+
 impl GashoMcp {
     /// The server with `tools`: none when there is no tool to give. The key is not kept: each start is given one of its
     /// own (with_screen).
@@ -433,6 +446,7 @@ impl GashoMcp {
         let env = tools.needs_key().then(|| keys.and_then(|k| k.make(session))).flatten();
         let tools = Tools {
             screen: tools.screen && env.is_some(),
+            browser: tools.browser && env.is_some(),
             orchestration: tools.orchestration && env.is_some(),
             ..tools
         };
@@ -502,9 +516,10 @@ impl GashoMcp {
         }
         let mut server = self.stdio();
         if self.tools.needs_key() {
-            // The screen tools are not asked for in Codex: gasho-daemon asks the person (senju.rs). Nor are the
-            // orchestration tools: a subtask may do no more than the session (daemon/orchestration.rs). Their calls wait
-            // for the person's answer, for the Senju, for the subtasks: longer than Codex waits for a tool by default.
+            // The screen and the browser tools are not asked for in Codex: gasho-daemon asks the person (senju.rs,
+            // browser/leave.rs). Nor are the orchestration tools: a subtask may do no more than the session
+            // (daemon/orchestration.rs). Their calls wait for the person's answer, for the Senju, for the page, for the
+            // subtasks: longer than Codex waits for a tool by default.
             server["default_tools_approval_mode"] = json!("approve");
             server["tool_timeout_sec"] = json!(crate::senju::tools::TOOL_TIMEOUT.as_secs());
         }
@@ -626,11 +641,12 @@ pub(crate) mod tests {
             ]
         );
         // Without a status line of the user's, and without a secret.
+        let line = if cfg!(windows) { "node /r.js" } else { "'node' '/r.js'" };
         let relay = ["node".to_string(), "/r.js".to_string()];
         let (args, env) = status_line_launch(socket, None, None, &relay, Map::new());
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
-            json!({ "statusLine": { "type": "command", "command": "'node' '/r.js'" } })
+            json!({ "statusLine": { "type": "command", "command": line } })
         );
         assert_eq!(env.len(), 1);
         // Other settings go in the same --settings, before the status line.
@@ -639,14 +655,19 @@ pub(crate) mod tests {
         let (args, _) = status_line_launch(socket, None, None, &relay, more);
         assert_eq!(
             args[1],
-            r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
+            format!(r#"{{"hooks":{{"Stop":[]}},"statusLine":{{"type":"command","command":"{line}"}}}}"#)
         );
     }
 
     #[test]
     fn shell_quote_keeps_quotes_and_dollar_signs_as_they_are() {
         let word = "it's $HOME";
-        let out = std::process::Command::new("bash")
+        #[cfg(unix)]
+        let bash = "bash";
+        // bash.exe of Windows itself is WSL's.
+        #[cfg(windows)]
+        let bash = gasho_os::process::git_bash().unwrap();
+        let out = std::process::Command::new(bash)
             .args(["-c", &format!("printf %s {}", shell_quote(word))])
             .output()
             .unwrap();
@@ -655,17 +676,25 @@ pub(crate) mod tests {
 
     #[test]
     fn the_hook_stops_work_in_a_worktree_and_the_rule_points_to_the_skill() {
+        // A line for the shell, or, on Windows, the program and its arguments (agent_commands.rs).
+        let hook = |line: &str, words: &[&str], timeout: u64| {
+            if cfg!(windows) {
+                json!({ "type": "command", "command": words[0], "args": words[1..], "timeout": timeout })
+            } else {
+                json!({ "type": "command", "command": line, "timeout": timeout })
+            }
+        };
         assert_eq!(
             Value::Object(question_hooks(
                 &["/x/gasho-terminal-host".into(), "question-hook".into()],
                 Path::new("/state/hooks-7741.sock")
             )),
-            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", "timeout": 3600 }] }] })
+            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [hook("'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", &["/x/gasho-terminal-host", "question-hook", "/state/hooks-7741.sock"], 3600)] }] })
         );
         let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
         assert_eq!(
             Value::Object(hooks),
-            json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'worktree-guard-hook'", "timeout": 10 }] }] })
+            json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [hook("'/x/gasho-terminal-host' 'worktree-guard-hook'", &["/x/gasho-terminal-host", "worktree-guard-hook"], 10)] }] })
         );
         // A chat's hook of Read denies the call when it cannot run.
         let hooks = chat_read_hooks(
@@ -674,7 +703,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             Value::Object(hooks),
-            json!({ "PreToolUse": [{ "matcher": "Read", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'chat-read-hook' '/state/it'\\''s/attachments' || exit 2", "timeout": 10 }] }] })
+            json!({ "PreToolUse": [{ "matcher": "Read", "hooks": [hook("'/x/gasho-terminal-host' 'chat-read-hook' '/state/it'\\''s/attachments' || exit 2", &["/x/gasho-terminal-host", "chat-read-hook", "/state/it's/attachments"], 10)] }] })
         );
         let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")), None);
         assert_eq!(
@@ -687,7 +716,10 @@ pub(crate) mod tests {
         assert_eq!(agent_worktree_args(None, None)[0], "--append-system-prompt");
         // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
         let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), NONE);
-        assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
+        let skill: std::path::PathBuf = ["/pkg/claude-plugin", "skills", "launch-gasho-session", "SKILL.md"]
+            .iter()
+            .collect();
+        assert!(codex.contains(&*skill.to_string_lossy()));
         assert!(codex.contains("gasho-daemon session launch"));
         assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
         assert!(!codex_instructions(None, NONE).contains("SKILL.md"));

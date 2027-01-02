@@ -118,7 +118,8 @@ fn relative_paths_dots_and_links_are_taken_as_the_file_system_takes_them() {
         );
     }
     // A file URI is a path.
-    let uri = format!("file://{}/z.txt", work.display());
+    let root = if cfg!(windows) { "/" } else { "" };
+    let uri = format!("file://{root}{}/z.txt", work.display());
     assert_eq!(decision(&call("write_file", &uri, &work)), "allow");
 }
 

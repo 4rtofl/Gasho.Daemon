@@ -94,7 +94,8 @@ impl<F: Fake> SessionTerminal for Term<F> {
         let failed = f.paste_fails();
         Box::pin(async move {
             if failed {
-                Err("the pane did not answer".to_string())
+                // As the error of a command that is given the text.
+                Err(format!("Command failed: paste {text}"))
             } else {
                 Ok(())
             }
@@ -183,6 +184,7 @@ impl Fixture {
             server: None,
             machine_id: "m".into(),
             token: "t".into(),
+            direct: false,
             hook_port: 0,
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
@@ -1501,6 +1503,16 @@ fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at
         d.poll_tails().await;
         settled(&d).await;
         assert_eq!(name_of(&d), "セッション名の自動設定");
+        // A name made from a conversation is on stdout as before, and not in the files of the log
+        // (4rtofl/Gasho.Daemon#637), which have the session's id.
+        let of_name = |l: &str| l.starts_with(SID) && l.contains(" is named ");
+        let shown = crate::util::LOGGED.lock().unwrap().clone();
+        assert!(shown.iter().any(|l| of_name(l) && l.contains("セッション名の自動設定")));
+        let kept = crate::util::KEPT.lock().unwrap().clone();
+        assert!(kept.iter().any(|(_, _, l)| of_name(l)));
+        assert!(!kept.iter().any(|(_, _, l)| l.contains("セッション名の自動設定")));
+        let label = d.session_label(SID);
+        assert_eq!(crate::util::shown(&label), format!("セッション名の自動設定 ({SID})"));
         // Busy with the first message: the /rename waits, and is no input of anyone's waiting.
         assert!(submitted(&c).is_empty());
         let sessions = d.launched_view(d.state.lock().unwrap().tracked.values().cloned().collect());
@@ -1953,6 +1965,13 @@ fn an_input_whose_typing_failed_is_looked_for_in_the_transcript_before_it_is_typ
         c.0.lock().unwrap().paste_error = true;
         let r = send(&d, "届いたかわからない指示", Switches::default()).await;
         assert!(r.warning.unwrap().contains("あとで送ります"));
+        let shown = crate::util::shown_with("Command failed: paste 届いたかわからない指示");
+        assert!(!shown.is_empty());
+        assert_eq!(
+            crate::util::kept_with("届いたかわからない指示"),
+            Vec::<String>::new(),
+            "{shown:?}"
+        );
         let back = d.managed().waiting(SID)[0].clone();
         assert!(back.recheck && back.typing_at.is_some());
         // As saved before its first key: a restart now would look for it as well.
@@ -2681,6 +2700,8 @@ struct Dialog {
     /// The command its dialog asks about once a key is pressed.
     after_key: Option<&'static str>,
     not_a_dialog: bool,
+    /// No key reaches it.
+    stuck: bool,
 }
 
 impl Fake for Dialog {
@@ -2705,6 +2726,10 @@ impl Fake for Dialog {
         if let Some(c) = self.after_key {
             self.command = c;
         }
+    }
+
+    fn keys_fail(&mut self, _keys: &[&str]) -> bool {
+        self.stuck
     }
 
     fn ansi(&mut self) -> String {
@@ -2747,6 +2772,7 @@ fn dialog_setup(f: &Fixture, cursor: usize) -> (Arc<Daemon>, Arc<Term<Dialog>>) 
         answered: None,
         after_key: None,
         not_a_dialog: false,
+        stuck: false,
     })));
     let d = f.daemon(c.clone(), "waiting");
     d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("permission prompt".into());
@@ -2792,8 +2818,13 @@ fn allowing_puts_the_cursor_on_yes_and_presses_enter() {
     rt().block_on(async {
         let f = Fixture::new();
         let (d, c) = dialog_setup(&f, 2);
+        d.managed().get_mut(SID).unwrap().name = "許可を待つセッション".into();
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
         assert!(r.ok, "{:?}", r.error);
+        crate::util::assert_logged(
+            "許可を待つセッション: answered Claude Code's permission dialog (allow) by its keys",
+            &format!("… ({SID}): answered Claude Code's permission dialog (allow) by its keys"),
+        );
         assert_eq!(r.queued, None);
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up", "Enter"]);
         assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
@@ -2939,6 +2970,150 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         d.saw_status(SID, SessionStatus::Waiting);
         assert!(d.saw_status(SID, SessionStatus::Busy));
         assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+// ---- a permission dialog answered by its keys, whose hook comes as well (4rtofl/Gasho.Epic#2271) ----
+
+/// A hook about a command, with the input Claude Code gives it: more than its dialog shows.
+fn of_command(event: &str, command: &str) -> Value {
+    hook(
+        event,
+        json!({ "tool_name": "Bash", "tool_input": { "command": command, "description": "Create a file" } }),
+    )
+}
+
+/// The session's state as its file has it from now on, read as after a hook of its.
+async fn state_read(f: &Fixture, d: &Arc<Daemon>, state: Value) {
+    d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+    let mut file = json!({ "pid": own_pid(), "sessionId": SID });
+    file.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+    f.registry(file);
+    d.read_statuses(None).await;
+}
+
+/// The commands on the session's cards.
+fn commands_asked(d: &Arc<Daemon>) -> Vec<String> {
+    let cards = requests(d).unwrap_or_default();
+    cards.into_iter().filter_map(|r| r.summary).collect()
+}
+
+/// The card comes from the transcript; the hook of its dialog comes just before the card is answered, and the dialog
+/// closes before the session was read as waiting.
+async fn answered_just_after_its_hook_came(decision: PermissionDecision, key: &str, then: &str) {
+    let f = Fixture::new();
+    let (d, c) = dialog_setup(&f, 0);
+    let card = requests(&d).unwrap().remove(0).id;
+    assert_eq!(card, "dialog:toolu_3");
+    let mut hold = d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap();
+    let r = answer(&d, &card, decision, None, None).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(c.0.lock().unwrap().keys, [key]);
+    state_read(&f, &d, json!({ "status": then })).await;
+    assert_eq!(requests(&d), None);
+    // The keys answered: the hook decides nothing.
+    assert_eq!(hold.reply.try_recv(), Ok(None));
+}
+
+#[test]
+fn a_dialog_denied_by_its_keys_just_after_its_hook_came_leaves_no_card() {
+    rt().block_on(answered_just_after_its_hook_came(
+        PermissionDecision::Deny,
+        "Esc",
+        "idle",
+    ));
+}
+
+#[test]
+fn a_dialog_allowed_by_its_keys_just_after_its_hook_came_leaves_no_card() {
+    rt().block_on(answered_just_after_its_hook_came(
+        PermissionDecision::Allow,
+        "Enter",
+        "busy",
+    ));
+}
+
+#[test]
+fn a_hook_that_comes_just_after_its_dialog_was_answered_by_its_keys_leaves_no_card() {
+    rt().block_on(async {
+        for (decision, then) in [(PermissionDecision::Deny, "idle"), (PermissionDecision::Allow, "busy")] {
+            let f = Fixture::new();
+            let (d, _c) = dialog_setup(&f, 0);
+            let r = answer(&d, "dialog:toolu_3", decision, None, None).await;
+            assert!(r.ok, "{:?}", r.error);
+            let mut late = d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap();
+            state_read(&f, &d, json!({ "status": then })).await;
+            assert_eq!(requests(&d), None, "{decision:?}");
+            assert_eq!(late.reply.try_recv(), Ok(None), "{decision:?}");
+        }
+    });
+}
+
+#[test]
+fn the_requests_that_come_after_a_dialog_was_answered_by_its_keys_stay_also_for_the_same_command_again() {
+    rt().block_on(async {
+        // The hook of the dialog answered came before the key, or never does.
+        for came in [true, false] {
+            let f = Fixture::new();
+            let (d, _c) = dialog_setup(&f, 0);
+            let _hold = came.then(|| d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap());
+            // Claude asks for two at once: the other waits behind the dialog.
+            let mut behind = d.hold_hook(&of_command("PermissionRequest", SECOND)).unwrap();
+            let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+            assert!(r.ok, "{:?}", r.error);
+            d.hook_seen(&of_command("PostToolUse", FIRST));
+            // Claude goes on, and asks for the same command once more, and for another.
+            let third = "touch third-ccc.txt";
+            let mut after = Vec::new();
+            for command in [FIRST, third] {
+                d.hook_seen(&of_command("PreToolUse", command));
+                after.push(d.hold_hook(&of_command("PermissionRequest", command)).unwrap());
+            }
+            let waiting = json!({ "status": "waiting", "waitingFor": "permission prompt" });
+            state_read(&f, &d, waiting).await;
+            assert_eq!(commands_asked(&d), [SECOND, FIRST, third], "came: {came}");
+            // Each is answered through its hook.
+            for hold in [&mut behind].into_iter().chain(&mut after) {
+                assert!(hold.reply.try_recv().is_err(), "it still waits");
+                let card = requests(&d).unwrap().remove(0).id;
+                let r = answer(&d, &card, PermissionDecision::Allow, None, None).await;
+                assert!(r.ok, "{:?}", r.error);
+                let reply = hold.reply.try_recv().unwrap().unwrap();
+                assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+            }
+        }
+    });
+}
+
+#[test]
+fn of_the_same_request_made_twice_at_once_the_keys_of_its_dialog_answer_one() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = dialog_setup(&f, 0);
+        let [mut first, mut second] = [(); 2].map(|()| d.hold_hook(&of_command("PermissionRequest", FIRST)).unwrap());
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(first.reply.try_recv(), Ok(None));
+        assert!(second.reply.try_recv().is_err(), "it still waits");
+        assert_eq!(commands_asked(&d), [FIRST]);
+    });
+}
+
+#[test]
+fn a_dialog_whose_keys_could_not_be_pressed_keeps_its_card_whenever_its_hook_comes() {
+    rt().block_on(async {
+        for before in [true, false] {
+            let f = Fixture::new();
+            let (d, c) = dialog_setup(&f, 0);
+            c.0.lock().unwrap().stuck = true;
+            let hook = of_command("PermissionRequest", FIRST);
+            let early = before.then(|| d.hold_hook(&hook).unwrap());
+            let r = answer(&d, "dialog:toolu_3", PermissionDecision::Deny, None, None).await;
+            assert!(r.error.unwrap().contains("答えを送れませんでした"));
+            let mut hold = early.unwrap_or_else(|| d.hold_hook(&hook).unwrap());
+            assert!(hold.reply.try_recv().is_err(), "it still waits");
+            assert!(!requests(&d).unwrap()[0].id.starts_with("dialog:"));
+        }
     });
 }
 
@@ -3903,7 +4078,12 @@ fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_
         b.turn = true;
         b.lost_key = Some("Esc");
         let (d, c) = background(&f, b, "busy");
+        d.managed().get_mut(SID).unwrap().name = "止める前のセッション".into();
         assert!(!d.interrupt(SID).await.ok);
+        crate::util::assert_logged(
+            "止める前のセッション: could not press Esc the pane did not answer",
+            &format!("… ({SID}): could not press Esc …"),
+        );
         assert!(c.0.lock().unwrap().harm.is_empty());
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));
